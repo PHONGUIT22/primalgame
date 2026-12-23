@@ -1,0 +1,25 @@
+# Godot 4 generated cache
+.godot/
+demo_godot/.godot/
+*.translation
+
+# Blender auto-backups
+*.blend1
+*.blend2
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Temporary scripts, renders & logs
+_tmp_*
+_verify_*.gd
+_probe_*.gd
+*.log
+*.tmp
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

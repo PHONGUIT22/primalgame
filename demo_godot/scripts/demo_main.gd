@@ -1,0 +1,2523 @@
+extends Node3D
+
+# ==============================================================================
+# PRIMAL PS1 — PLAYABLE OROS VALLEY CHARACTER DEMO (GODOT 4.7.2)
+# Loads real exported map_valley.glb, player_caveman_animated.glb,
+# stone weapons, and all 6 prehistoric mobs with crisp PS1 Nearest filtering.
+# ==============================================================================
+
+const CavemanPlayerScript := preload("res://scripts/caveman_player.gd")
+
+const MAP_PATH := "res://assets/map_valley.glb"
+const BASE_TERRAIN_PATH := "res://assets/base_terrain.glb"
+const BACKDROP_PATH := "res://assets/backdrop_mountains.glb"
+const LEGACY_PROPS_PATH := "res://assets/map_legacy_props.glb"
+const ZONE_SCENES := [
+	"res://scenes/zones/zone_glacier_canyon.tscn",
+]
+const SPAWN_X := 110.0
+const SPAWN_Z := 96.0  # Compact 1km Oros Village trail facing Bonfire Pyre, East Overlook Bluff, River & Asymmetric Glacier Peaks (-Z)!
+const ZONE1_TELEPORT_X := 26.0
+const ZONE1_TELEPORT_Z := -236.0  # Quick test vantage right before Zone 1 Glacier Canyon Gate!
+
+var player: CharacterBody3D
+var status_label: Label
+var anim_label: Label
+var weapon_label: Label
+var time_label: Label
+var help_panel: PanelContainer
+var crosshair_root: Control
+var crosshair_dot: ColorRect
+var crosshair_ticks: Array[ColorRect] = []
+var mob_anim_players: Array[AnimationPlayer] = []
+var mob_anim_modes := ["Idle", "Walk", "Run", "Attack", "Graze", "Charge", "Death"]
+var mob_mode_idx: int = 0
+var stealth_grass_grid: Dictionary = {}
+var zone_grass_exclusions: Array[Vector3] = []  # (godot_x, godot_z, radius) collected from mounted Zones
+var active_zone_areas: Array[Area3D] = []
+var flicker_lights: Array[Dictionary] = []  # {light: OmniLight3D, base_energy: float, phase: float}
+var fire_time: float = 0.0
+var stealth_label: Label
+var stealth_vignette: Panel
+var underwater_overlay: Panel
+var underwater_silt: CPUParticles3D
+var is_hidden_in_grass: bool = false
+var cur_water_type: String = ""
+var world_env: Environment
+var sky_mat: ProceduralSkyMaterial
+var sun_light: DirectionalLight3D
+var celestial_root: Node3D
+var moon_disc: MeshInstance3D
+var moon_mat: StandardMaterial3D
+var star_field: MultiMeshInstance3D
+var star_mat: StandardMaterial3D
+var time_of_day: float = 8.5      # Hours [0..24), starts at fresh slightly brighter morning 08:30!
+var time_paused: bool = false
+var cur_night_factor: float = 0.0
+const DAY_LENGTH_SECONDS := 480.0 # 1 full 24h day = 8 real minutes (~20s per game hour)
+const TIME_PRESETS := [7.5, 12.5, 17.5, 22.5]
+const WATER_LEVEL := 10.0
+const MARSH_WATER_LEVEL := 9.85
+const CENTRAL_LAKE_SPEC := Vector4(-8.0, 14.0, 64.0 * 1.15, 76.0 * 1.15)  # bx, by, rx, ry
+const MARSH_LAGOON_SPECS := [
+	Vector4(-145.0, -275.0, 56.0 * 1.40, 42.0 * 1.40),
+	Vector4(-245.0, -205.0, 48.0 * 1.40, 38.0 * 1.40),
+	Vector4( -48.0, -332.0, 44.0 * 1.40, 34.0 * 1.40),
+]
+const HOT_SPRING_SPECS := [
+	{"bx": 265.0, "by": 102.0, "rx": 28.0 * 1.35, "ry": 22.0 * 1.35, "wy": 27.0},
+	{"bx": 345.0, "by":  42.0, "rx": 24.0 * 1.35, "ry": 19.0 * 1.35, "wy": 31.0},
+	{"bx": 238.0, "by": 192.0, "rx": 22.0 * 1.35, "ry": 18.0 * 1.35, "wy": 29.0},
+]
+var shared_rock_tex: ImageTexture
+var shared_rock_mats: Dictionary = {}
+
+
+func _ready() -> void:
+	_setup_environment()
+	_load_oros_map()
+	_build_hud()
+	# Wait for StaticBody3D trimesh collider to register in physics space before raycasting spawn heights!
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_spawn_demo_mobs()
+	_spawn_player()
+
+
+func _setup_environment() -> void:
+	var we := WorldEnvironment.new()
+	we.name = "WorldEnvironment"
+	var env := Environment.new()
+
+	# Fresh overcast prehistoric morning sky (slightly brightened morning clarity)
+	var sky := Sky.new()
+	sky_mat = ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.23, 0.29, 0.36)
+	sky_mat.sky_horizon_color = Color(0.51, 0.54, 0.52)
+	sky_mat.ground_horizon_color = Color(0.33, 0.35, 0.31)
+	sky_mat.ground_bottom_color = Color(0.11, 0.12, 0.10)
+	sky_mat.sky_curve = 0.22
+	sky_mat.sun_angle_max = 14.0
+	sky.sky_material = sky_mat
+
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_sky_contribution = 0.72
+	env.ambient_light_energy = 0.39
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 0.91
+	env.tonemap_white = 2.6
+
+	# Subtle restrained desaturation & contrast so grass and sky feel somber/earthy instead of bright neon
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 0.96
+	env.adjustment_contrast = 1.07
+	env.adjustment_saturation = 0.85
+
+	# Restrained glow so only incandescent campfires & embers softly bloom (zero blown-out sky/grass!)
+	env.glow_enabled = true
+	env.glow_normalized = false
+	env.glow_intensity = 0.28
+	env.glow_strength = 0.65
+	env.glow_bloom = 0.08
+	env.glow_hdr_threshold = 1.15
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+
+	# Cool-slate morning mist (dynamically shifts per biome & underwater in _process)
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_light_color = Color(0.52, 0.56, 0.54)
+	env.fog_light_energy = 0.80
+	env.fog_sun_scatter = 0.16
+	env.fog_density = 0.0022
+	env.fog_sky_affect = 0.48
+
+	world_env = env
+	we.environment = env
+	add_child(we)
+
+	# Soft morning sun filtering through light overcast clouds (orbits smoothly for Day/Night!)
+	sun_light = DirectionalLight3D.new()
+	sun_light.name = "Sun_Demo"
+	sun_light.light_color = Color(0.91, 0.87, 0.79)
+	sun_light.light_energy = 0.82
+	sun_light.shadow_enabled = true
+	sun_light.shadow_opacity = 0.76
+	sun_light.directional_shadow_max_distance = 220.0
+	sun_light.rotation_degrees = Vector3(-24.0, -38.0, 0.0)
+	add_child(sun_light)
+
+	_setup_celestial_dome()
+	_setup_underwater_silt()
+
+
+func _setup_celestial_dome() -> void:
+	celestial_root = Node3D.new()
+	celestial_root.name = "CelestialDome"
+	add_child(celestial_root)
+
+	# Glowing pale silver-blue Moon disc orbiting opposite the Sun (behind backdrop mountains!)
+	moon_mat = StandardMaterial3D.new()
+	moon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	moon_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	moon_mat.disable_fog = true
+	moon_mat.albedo_color = Color(0.86, 0.91, 1.0, 0.0)
+
+	var moon_mesh := SphereMesh.new()
+	moon_mesh.radius = 72.0
+	moon_mesh.height = 144.0
+	moon_mesh.radial_segments = 16
+	moon_mesh.rings = 10
+
+	moon_disc = MeshInstance3D.new()
+	moon_disc.name = "MoonDisc"
+	moon_disc.mesh = moon_mesh
+	moon_disc.material_override = moon_mat
+	moon_disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	moon_disc.extra_cull_margin = 3000.0
+	moon_disc.visible = false
+	celestial_root.add_child(moon_disc)
+
+	# Subtle crisp starfield (260 tiny unshaded billboard quads, zero CPU cost per frame!)
+	star_mat = StandardMaterial3D.new()
+	star_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	star_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	star_mat.vertex_color_use_as_albedo = true
+	star_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	star_mat.billboard_keep_scale = true
+	star_mat.disable_fog = true
+	star_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.0)
+
+	var star_quad := QuadMesh.new()
+	star_quad.size = Vector2(1.0, 1.0)
+	star_quad.material = star_mat
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = star_quad
+	mm.instance_count = 260
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9001
+	const SKY_R := 2450.0
+	for i in range(mm.instance_count):
+		var az: float = rng.randf_range(0.0, TAU)
+		var el: float = asin(rng.randf_range(0.10, 0.99))
+		var pos := Vector3(
+			cos(el) * cos(az) * SKY_R,
+			sin(el) * SKY_R,
+			cos(el) * sin(az) * SKY_R
+		)
+		var sz: float = rng.randf_range(4.5, 11.5)
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sz), pos))
+		var warm: float = rng.randf()
+		var sc: Color = Color(0.76, 0.85, 1.0, 1.0) if warm < 0.45 else (Color(1.0, 0.96, 0.88, 1.0) if warm > 0.80 else Color(0.92, 0.95, 1.0, 1.0))
+		sc.a = rng.randf_range(0.55, 1.0)
+		mm.set_instance_color(i, sc)
+
+	star_field = MultiMeshInstance3D.new()
+	star_field.name = "StarField"
+	star_field.multimesh = mm
+	star_field.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	star_field.extra_cull_margin = 3000.0
+	star_field.visible = false
+	celestial_root.add_child(star_field)
+
+
+const _BAYER4 := [
+	0, 8, 2, 10,
+	12, 4, 14, 6,
+	3, 11, 1, 9,
+	15, 7, 13, 5,
+]
+
+
+func _quantize_ps1_byte(val: float, _x: int, _y: int, _levels: int = 16) -> int:
+	# Smooth continuous 8-bit color (no Bayer checkerboard dithering)
+	return int(clampf(val * 255.0, 0.0, 255.0))
+
+
+func _sample_periodic_grid(grid: PackedFloat32Array, gsize: int, u: float, v: float) -> float:
+	var fx: float = fposmod(u, 1.0) * float(gsize)
+	var fy: float = fposmod(v, 1.0) * float(gsize)
+	var x0: int = int(floor(fx)) % gsize
+	var y0: int = int(floor(fy)) % gsize
+	var x1: int = (x0 + 1) % gsize
+	var y1: int = (y0 + 1) % gsize
+	var tx: float = fx - floor(fx)
+	var ty: float = fy - floor(fy)
+	tx = tx * tx * (3.0 - 2.0 * tx)
+	ty = ty * ty * (3.0 - 2.0 * ty)
+	var a: float = grid[y0 * gsize + x0]
+	var b: float = grid[y0 * gsize + x1]
+	var c: float = grid[y1 * gsize + x0]
+	var d: float = grid[y1 * gsize + x1]
+	return lerpf(lerpf(a, b, tx), lerpf(c, d, tx), ty)
+
+
+func _generate_ps1_terrain_texture(kind: String, size: int = 128, seed_val: int = 101) -> ImageTexture:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+
+	var g16 := PackedFloat32Array()
+	g16.resize(16 * 16)
+	for i in range(g16.size()):
+		g16[i] = rng.randf()
+
+	var g32 := PackedFloat32Array()
+	g32.resize(32 * 32)
+	for i in range(g32.size()):
+		g32[i] = rng.randf()
+
+	# Pre-generate pebble / tuft centers for seamless organic detail
+	var specks: Array[Vector4] = []
+	var speck_count: int = 42 if kind == "dirt" else (28 if kind == "rock" else 24)
+	for _i in range(speck_count):
+		specks.append(Vector4(rng.randf(), rng.randf(), rng.randf_range(0.014, 0.036), rng.randf()))
+
+	var buf := PackedByteArray()
+	buf.resize(size * size * 3)
+	var inv_sz: float = 1.0 / float(size)
+
+	for y in range(size):
+		var v: float = float(y) * inv_sz
+		for x in range(size):
+			var u: float = float(x) * inv_sz
+			var n1: float = _sample_periodic_grid(g16, 16, u, v)
+			var n2: float = _sample_periodic_grid(g32, 32, u, v)
+			var grain: float = rng.randf_range(-0.07, 0.07)
+
+			var r: float = 0.5
+			var g: float = 0.5
+			var b: float = 0.5
+
+			if kind == "grass":
+				# Layered prehistoric grass blades, moss tufts & occasional dry straw wisps
+				var blade_u: float = _sample_periodic_grid(g32, 32, u * 2.0, v * 0.5)
+				var blade_v: float = _sample_periodic_grid(g32, 32, u * 0.5 + 0.37, v * 2.0)
+				var blades: float = maxf(blade_u, blade_v)
+				var base_t: float = clampf(n1 * 0.45 + blades * 0.55 + grain, 0.0, 1.0)
+				# Rich green variation: deep mossy shadow -> vibrant meadow -> warm sunlit tip
+				r = lerpf(0.32, 0.74, base_t)
+				g = lerpf(0.46, 0.90, base_t)
+				b = lerpf(0.24, 0.44, base_t)
+				if n2 > 0.76 and blade_u > 0.62:
+					# Golden-dry steppe grass wisps
+					r = lerpf(r, 0.88, 0.55)
+					g = lerpf(g, 0.78, 0.45)
+					b = lerpf(b, 0.36, 0.55)
+				elif n1 < 0.24 and n2 < 0.38:
+					# Dark soil peeking beneath grass clumps
+					r *= 0.68
+					g *= 0.62
+					b *= 0.55
+
+			elif kind == "dirt":
+				# Packed tribal soil with loam variations & crisp scattered stone pebbles
+				var soil: float = clampf(n1 * 0.55 + n2 * 0.45 + grain * 1.15, 0.0, 1.0)
+				r = lerpf(0.46, 0.82, soil)
+				g = lerpf(0.38, 0.70, soil)
+				b = lerpf(0.28, 0.54, soil)
+				# Subtle organic cracks / dark loam
+				if n2 < 0.22:
+					r *= 0.74
+					g *= 0.70
+					b *= 0.66
+				# Seamless wrapped pebbles
+				for sp in specks:
+					var du: float = absf(u - sp.x)
+					if du > 0.5:
+						du = 1.0 - du
+					var dv: float = absf(v - sp.y)
+					if dv > 0.5:
+						dv = 1.0 - dv
+					var d2: float = du * du + dv * dv
+					var rad2: float = sp.z * sp.z
+					if d2 < rad2:
+						var shade: float = lerpf(0.58, 0.92, sp.w) * (1.0 - (d2 / rad2) * 0.28)
+						r = shade * 1.02
+						g = shade * 0.98
+						b = shade * 0.92
+						break
+
+			elif kind == "rock":
+				# Natural gritty dark granite (ZERO sinusoidal checkerboard/caro grid!)
+				var g8 := PackedFloat32Array()
+				g8.resize(8 * 8)
+				for k in range(g8.size()):
+					g8[k] = rng.randf()
+				var n0: float = _sample_periodic_grid(g8, 8, u, v)
+				var wu: float = u + (n0 - 0.5) * 0.22 + (n1 - 0.5) * 0.12
+				var wv: float = v + (n1 - 0.5) * 0.22 - (n0 - 0.5) * 0.12
+				var nw: float = _sample_periodic_grid(g16, 16, wu, wv)
+				var nv: float = _sample_periodic_grid(g32, 32, wu * 1.7 + 0.31, wv * 1.7 - 0.19)
+				var fbm: float = n0 * 0.30 + n1 * 0.28 + n2 * 0.24 + nw * 0.18
+				var rock_t: float = clampf(fbm + grain * 1.15, 0.0, 1.0)
+				r = lerpf(0.24, 0.78, rock_t)
+				g = lerpf(0.21, 0.71, rock_t)
+				b = lerpf(0.19, 0.64, rock_t)
+				# Organic hairline mineral fractures (domain-warped, never horizontal/vertical grid!)
+				var ra: float = absf(nw - 0.5) * 2.0
+				var rb: float = absf(nv - 0.5) * 2.0
+				if ra < 0.06:
+					var cf: float = lerpf(0.58, 1.0, ra / 0.06)
+					r *= cf
+					g *= cf
+					b *= cf
+				elif rb < 0.045:
+					var cf2: float = lerpf(0.70, 1.0, rb / 0.045)
+					r *= cf2
+					g *= cf2
+					b *= cf2
+				# Fine dusty quartz & dark mica speckles for gritty realism
+				var spk: float = rng.randf()
+				if spk > 0.985 and n2 > 0.42:
+					r = lerpf(r, 0.88, 0.62)
+					g = lerpf(g, 0.82, 0.62)
+					b = lerpf(b, 0.74, 0.62)
+				elif spk < 0.025:
+					r *= 0.58
+					g *= 0.56
+					b *= 0.55
+
+			else:
+				# Windswept alpine snow / frosted gravel crust
+				var drift: float = sin((u * 3.0 + v * 5.0 + n1 * 0.9) * TAU) * 0.5 + 0.5
+				var snow_t: float = clampf(0.58 + drift * 0.22 + n2 * 0.20 + grain * 0.6, 0.0, 1.0)
+				r = lerpf(0.74, 0.98, snow_t)
+				g = lerpf(0.80, 0.99, snow_t)
+				b = lerpf(0.88, 1.00, snow_t)
+
+			var idx: int = (y * size + x) * 3
+			buf[idx] = _quantize_ps1_byte(r, x, y, 16)
+			buf[idx + 1] = _quantize_ps1_byte(g, x, y, 16)
+			buf[idx + 2] = _quantize_ps1_byte(b, x, y, 16)
+
+	var img := Image.create_from_data(size, size, false, Image.FORMAT_RGB8, buf)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+func _make_ps1_terrain_shader_mat(_albedo_tex: Texture2D) -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode diffuse_lambert, specular_disabled;
+
+uniform sampler2D tex_grass : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D tex_dirt  : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D tex_rock  : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D tex_snow  : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+
+uniform float tile_scale = 0.45;
+uniform float rock_tile_scale = 0.2;
+
+varying vec3 v_world_pos;
+varying vec3 v_world_normal;
+
+float hash21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+vec3 triplanar_rock(vec3 wpos, vec3 wnorm, float scale) {
+	vec3 blend = pow(abs(wnorm), vec3(4.0));
+	blend /= max(blend.x + blend.y + blend.z, 0.0001);
+	vec3 cx = texture(tex_rock, wpos.zy * scale).rgb;
+	vec3 cy = texture(tex_rock, wpos.xz * scale).rgb;
+	vec3 cz = texture(tex_rock, wpos.xy * scale).rgb;
+	return cx * blend.x + cy * blend.y + cz * blend.z;
+}
+
+void vertex() {
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+
+void fragment() {
+	// Restore sRGB gamma on glTF 2.0 linear vertex colors to preserve Blender biome palette
+	vec3 vcol = pow(max(COLOR.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+	vec3 wn = normalize(v_world_normal);
+	float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
+
+	// Multi-scale world-space noise to break up tiling & flat single-color zones
+	float n_fine = vnoise(v_world_pos.xz * 0.45);
+	float n_mid  = vnoise(v_world_pos.xz * 0.13);
+	float n_big  = vnoise(v_world_pos.xz * 0.032);
+	float patch_n = n_mid * 0.65 + n_fine * 0.35;
+
+	// 4-texture PS1 splatmap sampling (world-space UVs = crisp 2.3cm PS1 texels, zero stretching!)
+	vec3 c_grass = texture(tex_grass, v_world_pos.xz * tile_scale).rgb;
+	vec3 c_dirt  = texture(tex_dirt,  v_world_pos.xz * tile_scale * 0.92).rgb;
+	vec3 c_snow  = texture(tex_snow,  v_world_pos.xz * tile_scale * 0.72).rgb;
+	vec3 c_rock  = triplanar_rock(v_world_pos, wn, rock_tile_scale);
+
+	// 1. Slope-driven cliff rock weight (exposes stratified stone on hillsides, cliffs & riverbanks)
+	float w_rock = smoothstep(0.10, 0.27, slope + (patch_n - 0.5) * 0.09);
+	// Occasional exposed rock outcrops in dry canyon/volcanic zones
+	float rocky_outcrop = smoothstep(0.72, 0.88, patch_n) * smoothstep(0.10, 0.25, vcol.r - vcol.g);
+	w_rock = clamp(max(w_rock, rocky_outcrop * 0.65), 0.0, 1.0);
+
+	// 2. Alpine snow weight (bright neutral vertex color, kept off sheer vertical rock faces)
+	float min_c = min(vcol.r, min(vcol.g, vcol.b));
+	float snow_slope_keep = 1.0 - smoothstep(0.30, 0.50, slope);
+	float w_snow = smoothstep(0.54, 0.78, min_c + (patch_n - 0.5) * 0.14) * snow_slope_keep;
+
+	// 3. Grass vs. Dirt weight: honors green biomes AND weaves wild grass patches into flat dirt pads!
+	float greenness = clamp((vcol.g - vcol.r * 0.78) * 3.4 + 0.52, 0.0, 1.0);
+	float w_grass = smoothstep(0.30, 0.66, greenness + (patch_n - 0.40) * 0.78);
+
+	// Sunlit golden-olive meadow & warm dirt trail tints (high contrast for dappled tree shadows!)
+	vec3 grass_tint = mix(vec3(0.32, 0.38, 0.18), vcol * 1.04, 0.48);
+	vec3 dirt_tint  = mix(vec3(0.46, 0.35, 0.24), vcol * 1.02, 0.56);
+	vec3 rock_tint  = mix(vec3(0.48, 0.47, 0.46), vcol * 1.02, 0.40);
+	vec3 snow_tint  = mix(vec3(0.80, 0.85, 0.90), vcol * 0.94, 0.50);
+
+	vec3 ground_col = mix(c_dirt * dirt_tint, c_grass * grass_tint, w_grass);
+	vec3 final_col  = mix(ground_col, c_rock * rock_tint, w_rock);
+	final_col = mix(final_col, c_snow * snow_tint, w_snow);
+
+	// Macro light/shadow organic earth variation (prevents repetition across wide plains)
+	final_col *= (0.86 + n_big * 0.26);
+
+	// Preserve warm campfire vertex glow around tribal bonfires
+	float fire_glow = max(vcol.r - 0.78, 0.0) * max(1.0 - w_snow, 0.0);
+	final_col += vec3(0.45, 0.20, 0.04) * fire_glow;
+
+	ALBEDO = clamp(final_col, vec3(0.0), vec3(1.0));
+	ROUGHNESS = 0.96;
+	SPECULAR = 0.0;
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	if shared_rock_tex == null:
+		shared_rock_tex = _generate_ps1_terrain_texture("rock", 256, 303)
+	sm.set_shader_parameter("tex_grass", _generate_ps1_terrain_texture("grass", 256, 101))
+	sm.set_shader_parameter("tex_dirt",  _generate_ps1_terrain_texture("dirt",  256, 202))
+	sm.set_shader_parameter("tex_rock",  shared_rock_tex)
+	sm.set_shader_parameter("tex_snow",  _generate_ps1_terrain_texture("snow",  256, 404))
+	return sm
+
+
+func _get_triplanar_rock_mat(variant: String) -> ShaderMaterial:
+	if shared_rock_mats.has(variant):
+		return shared_rock_mats[variant]
+	if shared_rock_tex == null:
+		shared_rock_tex = _generate_ps1_terrain_texture("rock", 256, 303)
+
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode diffuse_lambert;
+
+uniform sampler2D rock_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform vec3 dark_tint  = vec3(0.26, 0.22, 0.19);
+uniform vec3 mid_tint   = vec3(0.56, 0.48, 0.41);
+uniform vec3 top_dust   = vec3(0.46, 0.44, 0.33);
+uniform float dust_amt  = 0.22;
+uniform float tex_scale = 0.34;
+uniform float rough_val = 0.90;
+uniform float spec_val  = 0.14;
+
+varying vec3 v_wpos;
+varying vec3 v_wnorm;
+
+float hash21(vec2 p) {
+	p = fract(p * vec2(127.1, 311.7));
+	p += dot(p, p + 34.53);
+	return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+	           mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+vec3 sample_triplanar(vec3 p, vec3 n, float s) {
+	vec3 b = pow(abs(n), vec3(5.0));
+	b /= max(b.x + b.y + b.z, 0.0001);
+	return texture(rock_tex, p.zy * s).rgb * b.x
+	     + texture(rock_tex, p.xz * s).rgb * b.y
+	     + texture(rock_tex, p.xy * s).rgb * b.z;
+}
+
+void vertex() {
+	v_wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_wnorm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+
+void fragment() {
+	vec3 wn = normalize(v_wnorm);
+	// Dual-scale world-space triplanar granite -> ZERO UV stretching, ZERO caro grid, ZERO seams!
+	vec3 c_near = sample_triplanar(v_wpos, wn, tex_scale);
+	vec3 c_far  = sample_triplanar(v_wpos + vec3(13.7, 5.3, 9.1), wn, tex_scale * 0.28);
+	float lum = dot(mix(c_near, c_far, 0.36), vec3(0.30, 0.59, 0.11));
+	float macro_var = 0.84 + 0.32 * vnoise(v_wpos.xz * 0.18 + v_wpos.y * 0.12);
+
+	vec3 col = mix(dark_tint, mid_tint, smoothstep(0.18, 0.82, lum)) * (0.65 + lum * 0.90) * macro_var;
+	// Subtle weathered dust/lichen resting ONLY on upward-facing planes (no smeared purple/green blobs!)
+	float up_mask = smoothstep(0.58, 0.90, wn.y + (vnoise(v_wpos.xz * 0.48) - 0.5) * 0.28);
+	col = mix(col, top_dust * (0.72 + lum * 0.65), up_mask * dust_amt);
+
+	ALBEDO = clamp(col, vec3(0.0), vec3(1.0));
+	ROUGHNESS = rough_val;
+	SPECULAR = spec_val;
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	sm.set_shader_parameter("rock_tex", shared_rock_tex)
+	if variant == "obsidian":
+		sm.set_shader_parameter("dark_tint", Vector3(0.07, 0.07, 0.09))
+		sm.set_shader_parameter("mid_tint",  Vector3(0.24, 0.22, 0.27))
+		sm.set_shader_parameter("top_dust",  Vector3(0.34, 0.32, 0.36))
+		sm.set_shader_parameter("dust_amt",  0.14)
+		sm.set_shader_parameter("tex_scale", 0.36)
+		sm.set_shader_parameter("rough_val", 0.52)
+		sm.set_shader_parameter("spec_val",  0.38)
+	elif variant == "glacier_rock":
+		sm.set_shader_parameter("dark_tint", Vector3(0.20, 0.25, 0.31))
+		sm.set_shader_parameter("mid_tint",  Vector3(0.45, 0.51, 0.59))
+		sm.set_shader_parameter("top_dust",  Vector3(0.86, 0.91, 0.96))
+		sm.set_shader_parameter("dust_amt",  0.55)
+		sm.set_shader_parameter("tex_scale", 0.32)
+		sm.set_shader_parameter("rough_val", 0.88)
+		sm.set_shader_parameter("spec_val",  0.16)
+	else:  # Crisp earthy brown-charcoal granite boulder matching user reference!
+		sm.set_shader_parameter("dark_tint", Vector3(0.19, 0.16, 0.14))
+		sm.set_shader_parameter("mid_tint",  Vector3(0.49, 0.41, 0.34))
+		sm.set_shader_parameter("top_dust",  Vector3(0.42, 0.42, 0.32))
+		sm.set_shader_parameter("dust_amt",  0.18 if variant == "granite" else 0.36)
+		sm.set_shader_parameter("tex_scale", 0.34)
+		sm.set_shader_parameter("rough_val", 0.90)
+		sm.set_shader_parameter("spec_val",  0.14)
+	shared_rock_mats[variant] = sm
+	return sm
+
+
+func _apply_ps1_materials_recursive(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh is ArrayMesh:
+			for i in range(mi.mesh.get_surface_count()):
+				var mat := mi.get_active_material(i)
+				if mat is StandardMaterial3D:
+					var orig := mat as StandardMaterial3D
+					var fmt: int = (mi.mesh as ArrayMesh).surface_get_format(i)
+					if "Terrain" in node.name and (fmt & Mesh.ARRAY_FORMAT_COLOR) != 0:
+						mi.set_surface_override_material(i, _make_ps1_terrain_shader_mat(orig.albedo_texture))
+						continue
+					# World-space triplanar granite for ALL boulders, cave rocks & obsidian (ZERO caro/stretching!)
+					if orig.resource_name == "PS1_Rock_Oros":
+						mi.set_surface_override_material(i, _get_triplanar_rock_mat("granite"))
+						continue
+					elif orig.resource_name == "PS1_Rock_Mossy":
+						mi.set_surface_override_material(i, _get_triplanar_rock_mat("mossy"))
+						continue
+					elif orig.resource_name == "PS1_Obsidian_Dark":
+						mi.set_surface_override_material(i, _get_triplanar_rock_mat("obsidian"))
+						continue
+					elif orig.resource_name == "Mat_Glacier_Rock":
+						mi.set_surface_override_material(i, _get_triplanar_rock_mat("glacier_rock"))
+						continue
+					var sm := orig.duplicate() as StandardMaterial3D
+					if (fmt & Mesh.ARRAY_FORMAT_COLOR) != 0:
+						sm.vertex_color_use_as_albedo = true
+						sm.vertex_color_is_srgb = false
+					sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+					if "Leaf" in orig.resource_name or ("Tree" in node.name and orig.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED) or ("Pine" in node.name and orig.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED):
+						# Crisp double-sided PS1 alpha-scissor leaves casting dappled sunlight shadows!
+						sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+						sm.alpha_scissor_threshold = 0.42
+						sm.cull_mode = BaseMaterial3D.CULL_DISABLED
+						sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+						sm.roughness = 0.92
+						mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+					elif "Glacier_Ice" in orig.resource_name:
+						# Translucent-feel faceted glacier ice with crisp cold specular rim!
+						sm.roughness = 0.34
+						sm.metallic_specular = 0.52
+						sm.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+					elif "Ember_Coals" in orig.resource_name:
+						# Glowing hot cracked charcoal bed beneath living animated flames!
+						sm.emission_enabled = true
+						sm.emission = Color(1.0, 0.34, 0.04)
+						sm.emission_energy_multiplier = 2.2
+						sm.roughness = 0.88
+					elif "Water" in node.name:
+						sm.roughness = 0.22
+						sm.cull_mode = BaseMaterial3D.CULL_DISABLED
+						sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+						sm.albedo_color = Color(sm.albedo_color.r, sm.albedo_color.g, sm.albedo_color.b, 0.80 if "HotSpring" in node.name else 0.86)
+					else:
+						sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+						sm.roughness = 0.96
+					# Double-sided interiors so huts & tents render solid walls when player walks inside!
+					if ("_Hut_" in node.name or "_Tent_" in node.name) and not ("Mat" in node.name):
+						sm.cull_mode = BaseMaterial3D.CULL_DISABLED
+					mi.set_surface_override_material(i, sm)
+	for child in node.get_children():
+		_apply_ps1_materials_recursive(child)
+
+
+func _find_terrain_mesh(node: Node) -> MeshInstance3D:
+	if node is MeshInstance3D and "Terrain" in node.name and not ("Backdrop" in node.name):
+		return node as MeshInstance3D
+	for child in node.get_children():
+		var found := _find_terrain_mesh(child)
+		if found != null:
+			return found
+	return null
+
+
+func _strip_imported_lights(node: Node) -> void:
+	if node is Light3D:
+		# Keep warm campfire/pyre point lights, tone down imported Blender sun so lighting isn't blown out
+		if node is DirectionalLight3D:
+			node.queue_free()
+			return
+		elif node is OmniLight3D:
+			var ol := node as OmniLight3D
+			ol.light_energy = clamp(ol.light_energy * 0.04, 2.2, 8.5)
+			ol.omni_range = 26.0
+			ol.light_color = Color(1.0, 0.48, 0.14)
+			flicker_lights.append({"light": ol, "base_energy": ol.light_energy, "base_range": ol.omni_range, "phase": randf() * TAU})
+	for child in node.get_children():
+		_strip_imported_lights(child)
+
+
+func _register_zone_node(zone_root: Node) -> void:
+	# Collect grass exclusions (Vector3(godot_x, godot_z, radius)) from zone root metadata
+	if zone_root.has_meta("grass_exclusions"):
+		var raw_excl = zone_root.get_meta("grass_exclusions")
+		if raw_excl is Array:
+			for item in raw_excl:
+				if item is Vector3:
+					zone_grass_exclusions.append(item)
+
+	# Wire all Zone Atmosphere Area3D volumes & verify native -colonly StaticBody3D colliders!
+	var zone_col_bodies: int = 0
+	var stack: Array[Node] = [zone_root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if n is StaticBody3D:
+			zone_col_bodies += 1
+		elif n is OmniLight3D and ("Hearth" in String(n.name) or "Fire" in String(n.name)):
+			var ol := n as OmniLight3D
+			flicker_lights.append({"light": ol, "base_energy": ol.light_energy, "base_range": ol.omni_range, "phase": randf() * TAU})
+		elif n is Area3D and n.is_in_group("zone_atmosphere"):
+			var area := n as Area3D
+			area.body_entered.connect(_on_zone_area_entered.bind(area))
+			area.body_exited.connect(_on_zone_area_exited.bind(area))
+	print("ZONE READY [", zone_root.name, "]: static_colliders=", zone_col_bodies, " grass_exclusions=", zone_grass_exclusions.size())
+
+
+func _on_zone_area_entered(body: Node3D, area: Area3D) -> void:
+	if body == player and not active_zone_areas.has(area):
+		active_zone_areas.append(area)
+
+
+func _on_zone_area_exited(body: Node3D, area: Area3D) -> void:
+	if body == player:
+		active_zone_areas.erase(area)
+
+
+func _load_oros_map() -> void:
+	zone_grass_exclusions.clear()
+	active_zone_areas.clear()
+
+	# Prefer separated modular architecture (base_terrain + backdrop + legacy_props + handcrafted zones)!
+	if ResourceLoader.exists(BASE_TERRAIN_PATH):
+		var world_root := Node3D.new()
+		world_root.name = "OrosValley"
+		add_child(world_root)
+
+		var base_ps := load(BASE_TERRAIN_PATH) as PackedScene
+		var terrain_mi: MeshInstance3D = null
+		if base_ps != null:
+			var base_inst := base_ps.instantiate()
+			base_inst.name = "BaseTerrain"
+			world_root.add_child(base_inst)
+			_apply_ps1_materials_recursive(base_inst)
+			terrain_mi = _find_terrain_mesh(base_inst)
+			if terrain_mi != null:
+				terrain_mi.create_trimesh_collision()
+
+		# Separate 360-degree Asymmetric Alpine Backdrop (zero physics collision!)
+		if ResourceLoader.exists(BACKDROP_PATH):
+			var bd_ps := load(BACKDROP_PATH) as PackedScene
+			if bd_ps != null:
+				var bd_inst := bd_ps.instantiate()
+				bd_inst.name = "BackdropMountains"
+				world_root.add_child(bd_inst)
+				_apply_ps1_materials_recursive(bd_inst)
+
+		# Mount handcrafted modular Zone scenes (each comes with native `-colonly` colliders, particles & Area3D!)
+		var zones_root := Node3D.new()
+		zones_root.name = "HandcraftedZones"
+		world_root.add_child(zones_root)
+		for zpath in ZONE_SCENES:
+			if not ResourceLoader.exists(zpath):
+				continue
+			var zps := load(zpath) as PackedScene
+			if zps == null:
+				continue
+			var zinst := zps.instantiate()
+			zones_root.add_child(zinst)
+			_apply_ps1_materials_recursive(zinst)
+			_register_zone_node(zinst)
+			print("MOUNTED HANDCRAFTED ZONE: ", zinst.name)
+
+		# Legacy valley props outside manual zone exclusions (camps, trees, rocks)
+		if ResourceLoader.exists(LEGACY_PROPS_PATH):
+			var lp_ps := load(LEGACY_PROPS_PATH) as PackedScene
+			if lp_ps != null:
+				var lp_inst := lp_ps.instantiate()
+				lp_inst.name = "LegacyValleyProps"
+				world_root.add_child(lp_inst)
+				_apply_ps1_materials_recursive(lp_inst)
+				_strip_imported_lights(lp_inst)
+				_build_map_prop_collisions(lp_inst)
+
+		# Spawn living animated shader flames, ember sparks & smoke across ALL campfires/pyres (legacy + zones)!
+		_spawn_camp_fire_and_smoke(world_root)
+
+		if terrain_mi != null:
+			_scatter_ps1_grass_multimeshes(terrain_mi)
+		else:
+			_create_fallback_ground()
+		return
+
+	# Fallback to monolithic legacy map_valley.glb
+	if not ResourceLoader.exists(MAP_PATH):
+		push_warning("Neither base_terrain.glb nor map_valley.glb found, creating flat fallback ground.")
+		_create_fallback_ground()
+		return
+
+	var map_scene := load(MAP_PATH) as PackedScene
+	if map_scene == null:
+		_create_fallback_ground()
+		return
+
+	var map_inst := map_scene.instantiate()
+	map_inst.name = "OrosValley"
+	add_child(map_inst)
+
+	_apply_ps1_materials_recursive(map_inst)
+	_strip_imported_lights(map_inst)
+
+	var terrain_mi := _find_terrain_mesh(map_inst)
+	if terrain_mi != null:
+		terrain_mi.create_trimesh_collision()
+		_scatter_ps1_grass_multimeshes(terrain_mi)
+	else:
+		_create_fallback_ground()
+	_build_map_prop_collisions(map_inst)
+	_spawn_camp_fire_and_smoke(map_inst)
+
+
+func _build_map_prop_collisions(map_root: Node3D) -> void:
+	# Pack all fast primitive colliders (trees, huts, pyres, campfires, stakes, totems, rocks)
+	# into ONE StaticBody3D so physics stays rock-solid & 60+ FPS across the entire 3.8km valley!
+	var sb := StaticBody3D.new()
+	sb.name = "PropColliders"
+	add_child(sb)
+
+	var shape_count: int = 0
+	var trimesh_count: int = 0
+	var stack: Array[Node] = [map_root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if not (n is MeshInstance3D):
+			continue
+		var mi := n as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		var mname: String = String(mi.name)
+
+		# Skip terrain (already collided), walk-through bushes/grass, sleeping mats, small loot, and water!
+		if "Terrain" in mname or "Flora" in mname or "Loot" in mname or "Water" in mname or "Mat" in mname:
+			continue
+
+		# Exact trimesh collision for hollow walkable structures AND all boulders/rocks
+		# (eliminates BoxShape3D sinking knee-deep into rocks & floating box corners on tilted stones!).
+		if "Cave_" in mname or "Mammoth_Skeleton_" in mname or "_Hut_" in mname or "_Tent_" in mname or "Rock" in mname:
+			mi.create_trimesh_collision()
+			trimesh_count += 1
+			continue
+
+		var local_aabb: AABB = mi.mesh.get_aabb()
+		var gxform: Transform3D = mi.global_transform
+		var gscale: Vector3 = gxform.basis.get_scale()
+		var abs_sx: float = absf(gscale.x)
+		var abs_sy: float = absf(gscale.y)
+		var abs_sz: float = absf(gscale.z)
+		var w_sz := Vector3(local_aabb.size.x * abs_sx, local_aabb.size.y * abs_sy, local_aabb.size.z * abs_sz)
+		var g_center: Vector3 = gxform * local_aabb.get_center()
+		var g_bottom_y: float = (gxform * Vector3(local_aabb.get_center().x, local_aabb.position.y, local_aabb.get_center().z)).y
+		var yaw_basis: Basis = Basis(Vector3.UP, gxform.basis.get_euler().y)
+
+		var cs := CollisionShape3D.new()
+		if "Tree" in mname:
+			# Measure actual bark trunk radius directly from base ring vertices & anchor at gxform.origin
+			# (avoids asymmetric canopy AABB shift and undersized 0.52m caps that swallowed knives!).
+			var trunk_r: float = 0.0
+			var avg_sx: float = (abs_sx + abs_sz) * 0.5
+			var trunk_arr: Array = mi.mesh.surface_get_arrays(0)
+			if not trunk_arr.is_empty():
+				var t_verts: PackedVector3Array = trunk_arr[Mesh.ARRAY_VERTEX]
+				var base_max: float = 0.0
+				for tv in t_verts:
+					if tv.y < 0.05:
+						var vr: float = Vector2(tv.x, tv.z).length() * avg_sx
+						if vr > base_max:
+							base_max = vr
+				if base_max > 0.05:
+					# Slight taper from flared root base to chest height (deadwood has flared snag roots)
+					trunk_r = clampf(base_max * 0.78, 0.24, 1.15)
+			if trunk_r <= 0.0:
+				trunk_r = clampf(minf(w_sz.x, w_sz.z) * 0.075, 0.28, 0.95)
+			var cyl := CylinderShape3D.new()
+			cyl.radius = trunk_r
+			cyl.height = maxf(w_sz.y * 0.65, 3.2)
+			cs.shape = cyl
+			var trunk_basis: Basis = gxform.basis.orthonormalized()
+			var trunk_pos: Vector3 = gxform.origin + trunk_basis.y * (cyl.height * 0.5)
+			cs.transform = Transform3D(trunk_basis, trunk_pos)
+		elif "Pyre" in mname:
+			var cyl_p := CylinderShape3D.new()
+			cyl_p.radius = maxf(minf(w_sz.x, w_sz.z) * 0.45, 1.8)
+			cyl_p.height = maxf(w_sz.y * 0.62, 3.2)
+			cs.shape = cyl_p
+			cs.transform = Transform3D(Basis.IDENTITY, Vector3(g_center.x, g_bottom_y + cyl_p.height * 0.5, g_center.z))
+		elif "Campfire" in mname or "SideFire" in mname or "_Fire" in mname:
+			var cyl_f := CylinderShape3D.new()
+			cyl_f.radius = maxf(minf(w_sz.x, w_sz.z) * 0.40, 0.75)
+			cyl_f.height = 1.0
+			cs.shape = cyl_f
+			cs.transform = Transform3D(Basis.IDENTITY, Vector3(g_center.x, g_bottom_y + cyl_f.height * 0.5, g_center.z))
+		elif "Totem" in mname:
+			var cyl_t := CylinderShape3D.new()
+			cyl_t.radius = 0.42
+			cyl_t.height = maxf(w_sz.y * 0.90, 3.0)
+			cs.shape = cyl_t
+			cs.transform = Transform3D(Basis.IDENTITY, Vector3(g_center.x, g_bottom_y + cyl_t.height * 0.5, g_center.z))
+		elif "Stake" in mname:
+			var box_s := BoxShape3D.new()
+			box_s.size = Vector3(maxf(w_sz.x * 0.94, 0.42), maxf(w_sz.y * 0.95, 2.2), maxf(w_sz.z * 0.94, 0.42))
+			cs.shape = box_s
+			cs.transform = Transform3D(yaw_basis, g_center)
+		else:
+			cs.free()
+			continue
+
+		sb.add_child(cs)
+		shape_count += 1
+	print("COLLIDERS READY: primitive_shapes=", shape_count, " trimesh_hollow=", trimesh_count)
+
+
+func _build_flame_cluster_mesh(width: float, height: float) -> ArrayMesh:
+	# 3-plane crossed volumetric star (0, 60, 120 deg) with slight inward tip taper for 360-deg organic fire!
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw: float = width * 0.5
+	for k in range(3):
+		var ang: float = float(k) * (PI / 3.0)
+		var dir := Vector3(cos(ang), 0.0, sin(ang))
+		var bl := -dir * hw
+		var br :=  dir * hw
+		var tl := -dir * (hw * 0.86) + Vector3(0.0, height, 0.0)
+		var tr :=  dir * (hw * 0.86) + Vector3(0.0, height, 0.0)
+		# UV.y = 1.0 at bottom base, 0.0 at flickering flame tip
+		st.set_uv(Vector2(0.0, 1.0))
+		st.add_vertex(bl)
+		st.set_uv(Vector2(1.0, 1.0))
+		st.add_vertex(br)
+		st.set_uv(Vector2(1.0, 0.0))
+		st.add_vertex(tr)
+		st.set_uv(Vector2(0.0, 1.0))
+		st.add_vertex(bl)
+		st.set_uv(Vector2(1.0, 0.0))
+		st.add_vertex(tr)
+		st.set_uv(Vector2(0.0, 0.0))
+		st.add_vertex(tl)
+	return st.commit()
+
+
+func _make_animated_fire_shader_mat(seed_phase: float = 0.0, speed: float = 2.4, intensity: float = 1.85) -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode blend_add, unshaded, cull_disabled, depth_draw_never;
+
+uniform float phase = 0.0;
+uniform float speed = 2.4;
+uniform float intensity = 1.85;
+
+float hash21(vec2 p) {
+	p = fract(p * vec2(127.1, 311.7));
+	p += dot(p, p + 34.53);
+	return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+	float v = 0.0;
+	v += vnoise(p) * 0.55;
+	v += vnoise(p * 2.13 + vec2(1.7, 3.1)) * 0.30;
+	v += vnoise(p * 4.35 + vec2(-2.4, 5.2)) * 0.15;
+	return v;
+}
+
+void vertex() {
+	// Gentle organic wind sway & heat flicker rising toward the flame tips (UV.y = 0 at top)
+	float h = clamp(1.0 - UV.y, 0.0, 1.0);
+	float t = TIME * speed + phase;
+	VERTEX.x += sin(t * 2.7 + h * 3.8) * 0.14 * h * h;
+	VERTEX.z += cos(t * 2.2 + h * 3.1) * 0.12 * h * h;
+	VERTEX.y += sin(t * 4.1) * 0.06 * h;
+}
+
+void fragment() {
+	float h = clamp(1.0 - UV.y, 0.0, 1.0);  // 0 at coal base -> 1 at top tip
+	float cx = abs(UV.x - 0.5) * 2.0;       // 0 at center -> 1 at outer card edge
+	float t = TIME * speed + phase;
+
+	// Rising dual-octave turbulent fire distortion
+	float n1 = fbm(vec2(UV.x * 3.4, UV.y * 2.8 + t * 0.95));
+	float n2 = fbm(vec2(UV.x * 6.2 - t * 0.25, UV.y * 4.8 + t * 1.65));
+	float turb = n1 * 0.65 + n2 * 0.35;
+
+	// Sculpted teardrop flame envelope that narrows into licking tongues at the top!
+	float width_env = mix(0.92, 0.14, pow(h, 0.78));
+	float lateral = 1.0 - smoothstep(width_env * 0.25, width_env, cx + (turb - 0.48) * 0.42 * (0.3 + h));
+	float vert_fade = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.42, 0.98, h + (0.48 - turb) * 0.58));
+	float flame = clamp(lateral * vert_fade * (0.75 + turb * 0.85), 0.0, 1.0);
+
+	if (flame < 0.03) {
+		discard;
+	}
+
+	// Incandescent blackbody fire ramp: white-gold core -> bright orange body -> deep crimson tips!
+	float core_mask = smoothstep(0.45, 0.92, flame * (1.0 - h * 0.55));
+	vec3 col_tip  = vec3(0.88, 0.12, 0.02);
+	vec3 col_mid  = vec3(1.00, 0.46, 0.06);
+	vec3 col_core = vec3(1.00, 0.94, 0.58);
+	vec3 col = mix(col_tip, col_mid, smoothstep(0.12, 0.58, flame));
+	col = mix(col, col_core, core_mask);
+
+	ALBEDO = col * intensity;
+	ALPHA = smoothstep(0.03, 0.42, flame) * 0.92;
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	sm.set_shader_parameter("phase", seed_phase)
+	sm.set_shader_parameter("speed", speed)
+	sm.set_shader_parameter("intensity", intensity)
+	return sm
+
+
+func _make_smoke_puff_texture() -> ImageTexture:
+	var sz: int = 64
+	var buf := PackedByteArray()
+	buf.resize(sz * sz * 4)
+	var half: float = (float(sz) - 1.0) * 0.5
+	for y in range(sz):
+		for x in range(sz):
+			var nx: float = (float(x) - half) / half
+			var ny: float = (float(y) - half) / half
+			var d: float = sqrt(nx * nx + ny * ny)
+			var a: float = pow(clampf(1.0 - d, 0.0, 1.0), 1.65)
+			var shade: float = clampf(0.18 + (1.0 - d) * 0.14 - ny * 0.06, 0.08, 0.36)
+			var idx: int = (y * sz + x) * 4
+			buf[idx] = int(shade * 255.0)
+			buf[idx + 1] = int(shade * 0.96 * 255.0)
+			buf[idx + 2] = int(shade * 0.94 * 255.0)
+			buf[idx + 3] = int(a * 255.0)
+	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, buf)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+func _make_spark_texture() -> ImageTexture:
+	var sz: int = 16
+	var buf := PackedByteArray()
+	buf.resize(sz * sz * 4)
+	var half: float = (float(sz) - 1.0) * 0.5
+	for y in range(sz):
+		for x in range(sz):
+			var nx: float = (float(x) - half) / half
+			var ny: float = (float(y) - half) / half
+			var d: float = sqrt(nx * nx + ny * ny)
+			var glow: float = pow(clampf(1.0 - d, 0.0, 1.0), 1.8)
+			var idx: int = (y * sz + x) * 4
+			buf[idx] = 255
+			buf[idx + 1] = int(lerpf(120.0, 245.0, glow))
+			buf[idx + 2] = int(lerpf(20.0, 140.0, glow))
+			buf[idx + 3] = int(glow * 255.0)
+	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, buf)
+	return ImageTexture.create_from_image(img)
+
+
+func _spawn_camp_fire_and_smoke(map_root: Node3D) -> void:
+	var fx_root := Node3D.new()
+	fx_root.name = "Tribal_Fire_And_Smoke"
+	add_child(fx_root)
+
+	# 1. Soft rising smoke material & mesh
+	var puff_tex: ImageTexture = _make_smoke_puff_texture()
+	var mat_smoke := StandardMaterial3D.new()
+	mat_smoke.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat_smoke.albedo_texture = puff_tex
+	mat_smoke.vertex_color_use_as_albedo = true
+	mat_smoke.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat_smoke.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat_smoke.billboard_keep_scale = true
+	mat_smoke.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat_smoke.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+
+	var quad_smoke := QuadMesh.new()
+	quad_smoke.size = Vector2(1.0, 1.0)
+	quad_smoke.material = mat_smoke
+
+	var grad_smoke := Gradient.new()
+	grad_smoke.colors = PackedColorArray([
+		Color(0.14, 0.12, 0.11, 0.0),
+		Color(0.15, 0.13, 0.12, 0.68),
+		Color(0.19, 0.18, 0.18, 0.48),
+		Color(0.24, 0.23, 0.23, 0.0),
+	])
+	grad_smoke.offsets = PackedFloat32Array([0.0, 0.12, 0.62, 1.0])
+
+	# 2. Glowing ember spark particle material & mesh
+	var spark_mat := StandardMaterial3D.new()
+	spark_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	spark_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	spark_mat.albedo_texture = _make_spark_texture()
+	spark_mat.vertex_color_use_as_albedo = true
+	spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	spark_mat.billboard_keep_scale = true
+	spark_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+
+	var quad_spark := QuadMesh.new()
+	quad_spark.size = Vector2(0.14, 0.14)
+	quad_spark.material = spark_mat
+
+	var grad_spark := Gradient.new()
+	grad_spark.colors = PackedColorArray([
+		Color(1.0, 0.94, 0.55, 0.0),
+		Color(1.0, 0.72, 0.18, 1.0),
+		Color(1.0, 0.34, 0.05, 0.85),
+		Color(0.7, 0.10, 0.02, 0.0),
+	])
+	grad_spark.offsets = PackedFloat32Array([0.0, 0.15, 0.65, 1.0])
+
+	# Shared crossed volumetric flame meshes
+	var flame_mesh_camp := _build_flame_cluster_mesh(1.32, 1.72)
+	var flame_mesh_pyre := _build_flame_cluster_mesh(2.55, 3.65)
+	var flame_mesh_side := _build_flame_cluster_mesh(1.15, 1.55)
+
+	var fire_count: int = 0
+	var stack: Array[Node] = [map_root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if not (n is MeshInstance3D):
+			continue
+		var mi := n as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		var mname: String = String(mi.name)
+		var pname: String = String(mi.get_parent().name) if mi.get_parent() != null else ""
+		var is_pyre: bool = ("Pyre" in mname) or ("Pyre" in pname)
+		var is_side: bool = ("SideFire" in mname)
+		var is_fire: bool = ("Campfire" in mname) or ("Campfire" in pname) or ("_Fire" in mname) or is_side
+		if not (is_pyre or is_fire):
+			continue
+
+		var aabb: AABB = mi.mesh.get_aabb()
+		var gxform: Transform3D = mi.global_transform
+		var base_center: Vector3 = gxform * Vector3(aabb.get_center().x, aabb.position.y, aabb.get_center().z)
+		var top_pos: Vector3 = gxform * Vector3(aabb.get_center().x, aabb.end.y, aabb.get_center().z)
+		var flame_origin: Vector3 = (gxform * Vector3(aabb.get_center().x, aabb.position.y + aabb.size.y * 0.62, aabb.get_center().z)) if is_pyre else (base_center + Vector3(0.0, 0.16, 0.0))
+
+		# A. Multi-layered Animated Shader Flame Cluster!
+		var fmi := MeshInstance3D.new()
+		fmi.name = "AnimatedFlame_%d" % fire_count
+		fmi.position = flame_origin
+		fmi.mesh = flame_mesh_pyre if is_pyre else flame_mesh_camp
+		fmi.material_override = _make_animated_fire_shader_mat(float(fire_count) * 1.73, 2.55 if is_pyre else 2.25, 1.95 if is_pyre else 1.75)
+		fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fx_root.add_child(fmi)
+
+		# Extra secondary licking flames around giant Bonfire Pyres
+		if is_pyre:
+			for s_i in range(2):
+				var side_ang: float = float(s_i) * PI + 0.6
+				var smi := MeshInstance3D.new()
+				smi.position = flame_origin + Vector3(cos(side_ang) * 0.85, -1.15, sin(side_ang) * 0.85)
+				smi.mesh = flame_mesh_side
+				smi.material_override = _make_animated_fire_shader_mat(float(fire_count) * 2.1 + float(s_i) * 1.9, 2.8, 1.65)
+				smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				fx_root.add_child(smi)
+
+		# B. Rising Glowing Ember Sparks!
+		var sp := CPUParticles3D.new()
+		sp.name = "Embers_%d" % fire_count
+		sp.position = flame_origin + Vector3(0.0, 0.35, 0.0)
+		sp.mesh = quad_spark
+		sp.amount = 28 if is_pyre else 16
+		sp.lifetime = 2.6 if is_pyre else 2.0
+		sp.preprocess = 2.0
+		sp.extra_cull_margin = 60.0
+		sp.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		sp.emission_sphere_radius = 0.85 if is_pyre else 0.42
+		sp.direction = Vector3(0.05, 1.0, -0.04).normalized()
+		sp.spread = 28.0
+		sp.gravity = Vector3(0.18, 0.45, -0.15)
+		sp.initial_velocity_min = 1.6 if is_pyre else 1.1
+		sp.initial_velocity_max = 3.4 if is_pyre else 2.2
+		sp.scale_amount_min = 0.65
+		sp.scale_amount_max = 1.45 if is_pyre else 1.15
+		sp.color_ramp = grad_spark
+		fx_root.add_child(sp)
+
+		# C. Add warm local flickering OmniLight on side campfires without a dedicated light
+		if is_side:
+			var ol := OmniLight3D.new()
+			ol.position = flame_origin + Vector3(0.0, 1.1, 0.0)
+			ol.light_color = Color(1.0, 0.48, 0.14)
+			ol.light_energy = 3.2
+			ol.omni_range = 16.0
+			fx_root.add_child(ol)
+			flicker_lights.append({"light": ol, "base_energy": ol.light_energy, "base_range": ol.omni_range, "phase": float(fire_count) * 1.3})
+
+		# D. Rising Smoke Plume (starts softly above animated flames)
+		if not is_side:
+			var p := CPUParticles3D.new()
+			p.name = "Smoke_%d" % fire_count
+			p.position = (top_pos + Vector3(0.0, 1.1, 0.0)) if is_pyre else (flame_origin + Vector3(0.0, 1.25, 0.0))
+			p.mesh = quad_smoke
+			p.amount = 24 if is_pyre else 12
+			p.lifetime = 13.5 if is_pyre else 8.5
+			p.preprocess = 10.0
+			p.extra_cull_margin = 120.0
+			p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+			p.emission_sphere_radius = 1.1 if is_pyre else 0.45
+			p.direction = Vector3(0.08, 1.0, -0.05).normalized()
+			p.spread = 9.0
+			p.gravity = Vector3(0.35, 0.25, -0.22)
+			p.initial_velocity_min = 4.2 if is_pyre else 2.6
+			p.initial_velocity_max = 5.8 if is_pyre else 3.8
+			p.scale_amount_min = 2.8 if is_pyre else 1.4
+			p.scale_amount_max = 8.0 if is_pyre else 4.0
+			p.color_ramp = grad_smoke
+			fx_root.add_child(p)
+		fire_count += 1
+	print("LIVING CAMPFIRE VFX SPAWNED: fires=", fire_count, " flicker_lights=", flicker_lights.size())
+
+
+func _create_fallback_ground() -> void:
+	var sb := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(200, 1, 200)
+	cs.shape = box
+	cs.position = Vector3(0, -0.5, 0)
+	sb.add_child(cs)
+	var mi := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(200, 200)
+	mi.mesh = pm
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.42, 0.28, 0.16)
+	m.roughness = 0.96
+	mi.material_override = m
+	sb.add_child(mi)
+	add_child(sb)
+
+
+func _ground_height_at(x: float, z: float, fallback_y: float = 28.0) -> float:
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(Vector3(x, 900.0, z), Vector3(x, -100.0, z))
+	var hit := space.intersect_ray(q)
+	if not hit.is_empty():
+		return (hit["position"] as Vector3).y
+	return fallback_y
+
+
+func _spawn_demo_mobs() -> void:
+	# Place all 6 animated prehistoric beasts around the Central Plains Village entrance!
+	var specs := [
+		["res://assets/mobs/mob_grizzly_bear.glb",   Vector2( 96.0,  89.0),   40.0],
+		["res://assets/mobs/mob_sabertooth.glb",     Vector2(124.0,  89.0),  -45.0],
+		["res://assets/mobs/mob_mountain_goat.glb",  Vector2(106.0,  82.0),   65.0],
+		["res://assets/mobs/mob_mountain_lion.glb",  Vector2(125.0,  98.0), -110.0],
+		["res://assets/mobs/mob_rhino.glb",          Vector2( 95.0,  99.0),   55.0],
+		["res://assets/mobs/mob_mammoth.glb",        Vector2(101.0, 109.0),   20.0],
+	]
+	for spec in specs:
+		var path: String = spec[0]
+		if not ResourceLoader.exists(path):
+			continue
+		var ps := load(path) as PackedScene
+		if ps == null:
+			continue
+		var inst := ps.instantiate() as Node3D
+		var pos2: Vector2 = spec[1]
+		var gy := _ground_height_at(pos2.x, pos2.y, 27.5)
+		inst.position = Vector3(pos2.x, gy, pos2.y)
+		inst.rotation_degrees = Vector3(0.0, spec[2], 0.0)
+		inst.add_to_group("demo_mobs")
+		inst.set_meta("base_y", gy)
+		add_child(inst)
+		_apply_ps1_materials_recursive(inst)
+		_attach_mob_collider(inst)
+		var ap := _find_anim_player(inst)
+		if ap != null:
+			for ln in ["Idle", "Walk", "Run", "Graze"]:
+				if ap.has_animation(ln):
+					ap.get_animation(ln).loop_mode = Animation.LOOP_LINEAR
+			for on in ["Attack", "Charge", "Death"]:
+				if ap.has_animation(on):
+					ap.get_animation(on).loop_mode = Animation.LOOP_NONE
+			if ap.has_animation("Idle"):
+				ap.play("Idle")
+			mob_anim_players.append(ap)
+
+
+func _attach_mob_collider(mob: Node3D) -> void:
+	# Multi-shape anatomical collider built from actual Skeleton3D rest bones + mesh AABB:
+	#   1) Torso horizontal capsule (body/shoulders/flanks)
+	#   2) Head & neck capsule (face/neck/ears/horns so headshots never pass through!)
+	#   3) Lower leg support box (prevents throws passing cleanly between legs/belly)
+	var has_aabb: bool = false
+	var aabb := AABB()
+	var skel: Skeleton3D = null
+	var stack: Array[Node] = [mob]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is Skeleton3D and skel == null:
+			skel = n as Skeleton3D
+		elif n is MeshInstance3D:
+			var mmi := n as MeshInstance3D
+			if mmi.mesh != null:
+				var ma: AABB = mmi.mesh.get_aabb()
+				if not has_aabb:
+					aabb = ma
+					has_aabb = true
+				else:
+					aabb = aabb.merge(ma)
+		for ch in n.get_children():
+			stack.append(ch)
+	if not has_aabb:
+		return
+
+	var sb := StaticBody3D.new()
+	sb.name = "MobBody"
+	mob.add_child(sb)
+
+	var body_half_w: float = aabb.size.x * 0.5
+	var torso_r: float = clampf(body_half_w * 1.05, 0.25, 0.90)
+	var torso_z0: float = aabb.position.z + aabb.size.z * 0.16
+	var torso_z1: float = aabb.end.z - aabb.size.z * 0.28
+	var torso_y: float = aabb.size.y * 0.54
+	var neck_pos := Vector3(aabb.get_center().x, aabb.size.y * 0.62, aabb.end.z - aabb.size.z * 0.30)
+	var head_pos := Vector3(aabb.get_center().x, aabb.size.y * 0.72, aabb.end.z - aabb.size.z * 0.14)
+
+	if skel != null:
+		var bi_root: int = skel.find_bone("Root")
+		var bi_neck: int = skel.find_bone("Neck")
+		var bi_head: int = skel.find_bone("Head")
+		var bi_fl: int = skel.find_bone("Leg_FL_U")
+		var bi_bl: int = skel.find_bone("Leg_BL_U")
+		if bi_root != -1:
+			torso_y = skel.get_bone_global_rest(bi_root).origin.y
+		if bi_fl != -1 and bi_bl != -1:
+			torso_z0 = skel.get_bone_global_rest(bi_bl).origin.z - torso_r * 0.35
+			torso_z1 = skel.get_bone_global_rest(bi_fl).origin.z + torso_r * 0.35
+		if bi_neck != -1:
+			neck_pos = skel.get_bone_global_rest(bi_neck).origin
+		if bi_head != -1:
+			head_pos = skel.get_bone_global_rest(bi_head).origin
+
+	# 1. Torso horizontal capsule
+	var cs_torso := CollisionShape3D.new()
+	cs_torso.name = "TorsoCollider"
+	var cap_t := CapsuleShape3D.new()
+	cap_t.radius = torso_r
+	cap_t.height = maxf(absf(torso_z1 - torso_z0) + torso_r * 0.85, torso_r * 2.1)
+	cs_torso.shape = cap_t
+	cs_torso.position = Vector3(aabb.get_center().x, torso_y, (torso_z0 + torso_z1) * 0.5)
+	cs_torso.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	sb.add_child(cs_torso)
+
+	# 2. Head & neck capsule (angled from neck base slightly past snout tip!)
+	var h_dir: Vector3 = head_pos - neck_pos
+	var h_fwd: Vector3 = h_dir.normalized() if h_dir.length() > 0.05 else Vector3.BACK
+	var head_r: float = clampf(body_half_w * 0.82, 0.21, 0.68)
+	var neck_start: Vector3 = neck_pos - Vector3(0.0, head_r * 0.15, 0.0)
+	var head_end: Vector3 = head_pos + h_fwd * (head_r * 0.55) + Vector3(0.0, head_r * 0.28, 0.0)
+	var seg_vec: Vector3 = head_end - neck_start
+	var cs_head := CollisionShape3D.new()
+	cs_head.name = "HeadNeckCollider"
+	var cap_h := CapsuleShape3D.new()
+	cap_h.radius = head_r
+	cap_h.height = maxf(seg_vec.length() + head_r * 1.4, head_r * 2.05)
+	cs_head.shape = cap_h
+	var y_ax: Vector3 = seg_vec.normalized() if seg_vec.length() > 0.05 else Vector3.UP
+	var x_ref: Vector3 = Vector3.RIGHT if absf(y_ax.dot(Vector3.RIGHT)) < 0.9 else Vector3.FORWARD
+	var z_ax: Vector3 = x_ref.cross(y_ax).normalized()
+	var x_ax: Vector3 = y_ax.cross(z_ax).normalized()
+	cs_head.transform = Transform3D(Basis(x_ax, y_ax, z_ax), (neck_start + head_end) * 0.5)
+	sb.add_child(cs_head)
+
+	# 3. Lower leg / stance box (so ankle/belly throws hit cleanly down to the hooves/paws!)
+	var leg_h: float = maxf(torso_y - torso_r * 0.25, 0.25)
+	var cs_legs := CollisionShape3D.new()
+	cs_legs.name = "LegsCollider"
+	var box_l := BoxShape3D.new()
+	box_l.size = Vector3(maxf(body_half_w * 1.62, 0.34), leg_h, maxf(absf(torso_z1 - torso_z0) + 0.18, 0.55))
+	cs_legs.shape = box_l
+	cs_legs.position = Vector3(aabb.get_center().x, leg_h * 0.5, (torso_z0 + torso_z1) * 0.5)
+	sb.add_child(cs_legs)
+
+
+func _find_anim_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node as AnimationPlayer
+	for ch in node.get_children():
+		var f := _find_anim_player(ch)
+		if f != null:
+			return f
+	return null
+
+
+func _spawn_player() -> void:
+	player = CharacterBody3D.new()
+	player.name = "CavemanPlayer"
+	player.set_script(CavemanPlayerScript)
+	var sy := _ground_height_at(SPAWN_X, SPAWN_Z, 27.5)
+	player.position = Vector3(SPAWN_X, sy + 0.08, SPAWN_Z)
+	player.set("spawn_point", Vector3(SPAWN_X, sy + 0.08, SPAWN_Z))
+	add_child(player)
+
+
+func _build_hud() -> void:
+	var canvas := CanvasLayer.new()
+	canvas.name = "HUD"
+	add_child(canvas)
+
+	# Top-left status card
+	var top_panel := PanelContainer.new()
+	top_panel.position = Vector2(14, 14)
+	var sb_top := StyleBoxFlat.new()
+	sb_top.bg_color = Color(0.08, 0.06, 0.05, 0.72)
+	sb_top.border_color = Color(0.76, 0.52, 0.28, 0.85)
+	sb_top.set_border_width_all(2)
+	sb_top.set_content_margin_all(10)
+	top_panel.add_theme_stylebox_override("panel", sb_top)
+	canvas.add_child(top_panel)
+
+	var tv := VBoxContainer.new()
+	tv.add_theme_constant_override("separation", 4)
+	top_panel.add_child(tv)
+
+	var title := Label.new()
+	title.text = "PRIMAL PS1 — THUNG LŨNG OROS CHI TIẾT CAO (1 KM + NÚI TUYẾT 360°)"
+	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_color_override("font_color", Color(1.0, 0.82, 0.52))
+	tv.add_child(title)
+
+	anim_label = Label.new()
+	anim_label.text = "Animation: Idle"
+	anim_label.add_theme_font_size_override("font_size", 14)
+	tv.add_child(anim_label)
+
+	weapon_label = Label.new()
+	weapon_label.text = "Vũ khí: Lao đá"
+	weapon_label.add_theme_font_size_override("font_size", 14)
+	tv.add_child(weapon_label)
+
+	time_label = Label.new()
+	time_label.text = "Thời gian: 08:30 — Sáng"
+	time_label.add_theme_font_size_override("font_size", 13)
+	time_label.add_theme_color_override("font_color", Color(0.86, 0.90, 0.96))
+	tv.add_child(time_label)
+
+	status_label = Label.new()
+	status_label.text = "Camera: Kéo chuột / phím [M] khóa chuột | [F1] ẩn hướng dẫn"
+	status_label.add_theme_font_size_override("font_size", 12)
+	status_label.add_theme_color_override("font_color", Color(0.84, 0.80, 0.74))
+	tv.add_child(status_label)
+
+	# Bottom-left controls guide (compact height so it never clips off 720p!)
+	help_panel = PanelContainer.new()
+	help_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	help_panel.position = Vector2(14, -228)
+	help_panel.add_theme_stylebox_override("panel", sb_top)
+	canvas.add_child(help_panel)
+
+	var guide := Label.new()
+	guide.text = (
+		"ĐIỀU KHIỂN (GÓC NHÌN THỨ NHẤT):\n" +
+		"  WASD / Mũi tên   : Di chuyển | Shift : Chạy\n" +
+		"  C : Ngồi | Ctrl  : Nằm | Space : Nhảy / Đứng dậy\n" +
+		"  1/2/3 / Con lăn  : Dao đá / Lao đá / Đá cuội (0: Tay không)\n" +
+		"  Chuột phải (giữ) : Ngắm phi dao / ném lao / ném đá\n" +
+		"  Chuột trái       : Ném (khi ngắm) | Đánh / Ném nhanh\n" +
+		"  T : Đổi anim 6 thú | F : Chạy x4 | V : Đổi góc 1P/3P | G : Tới Hẻm Băng (Zone 1)\n" +
+		"  N : Đổi buổi (Sáng/Trưa/Chiều/Tối) | B : Dừng giờ | R : Về Làng | F1 : Ẩn HUD"
+	)
+	guide.add_theme_font_size_override("font_size", 12)
+	guide.add_theme_color_override("font_color", Color(0.95, 0.91, 0.84))
+	help_panel.add_child(guide)
+
+	# Dynamic First-Person aiming crosshair (tightens & turns amber-gold while Right-Click aiming!)
+	crosshair_root = Control.new()
+	crosshair_root.name = "Crosshair"
+	crosshair_root.set_anchors_preset(Control.PRESET_CENTER)
+	crosshair_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	canvas.add_child(crosshair_root)
+
+	crosshair_dot = ColorRect.new()
+	crosshair_dot.color = Color(1.0, 0.94, 0.80, 0.82)
+	crosshair_dot.size = Vector2(4, 4)
+	crosshair_dot.position = Vector2(-2, -2)
+	crosshair_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	crosshair_root.add_child(crosshair_dot)
+
+	for i in range(4):
+		var tick := ColorRect.new()
+		tick.color = Color(1.0, 0.92, 0.72, 0.65)
+		tick.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		crosshair_root.add_child(tick)
+		crosshair_ticks.append(tick)
+	_update_crosshair(false, 0)
+
+	# Subtle dark-olive stealth vignette when crouching/prone inside tall grass or shrubs
+	stealth_vignette = Panel.new()
+	stealth_vignette.name = "StealthVignette"
+	stealth_vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
+	stealth_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb_vig := StyleBoxFlat.new()
+	sb_vig.bg_color = Color(0.02, 0.04, 0.01, 0.14)
+	sb_vig.border_color = Color(0.03, 0.06, 0.02, 0.72)
+	sb_vig.set_border_width_all(26)
+	sb_vig.border_blend = true
+	stealth_vignette.add_theme_stylebox_override("panel", sb_vig)
+	stealth_vignette.visible = false
+	canvas.add_child(stealth_vignette)
+
+	stealth_label = Label.new()
+	stealth_label.text = "ĐANG ẨN NẤP TRONG CỎ CAO"
+	stealth_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stealth_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	stealth_label.position = Vector2(-130, 18)
+	stealth_label.size = Vector2(260, 28)
+	stealth_label.add_theme_font_size_override("font_size", 15)
+	stealth_label.add_theme_color_override("font_color", Color(0.76, 0.94, 0.52))
+	stealth_label.add_theme_color_override("font_outline_color", Color(0.04, 0.06, 0.02, 0.9))
+	stealth_label.add_theme_constant_override("outline_size", 4)
+	stealth_label.visible = false
+	canvas.add_child(stealth_label)
+
+	# Translucent murky teal-olive underwater tint overlay (Far Cry Primal submerged feel)
+	underwater_overlay = Panel.new()
+	underwater_overlay.name = "UnderwaterOverlay"
+	underwater_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	underwater_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb_uw := StyleBoxFlat.new()
+	sb_uw.bg_color = Color(0.08, 0.22, 0.18, 0.34)
+	sb_uw.border_color = Color(0.03, 0.10, 0.08, 0.56)
+	sb_uw.set_border_width_all(36)
+	sb_uw.border_blend = true
+	underwater_overlay.add_theme_stylebox_override("panel", sb_uw)
+	underwater_overlay.visible = false
+	canvas.add_child(underwater_overlay)
+
+
+func _biome_name_at(pos: Vector3) -> String:
+	if not active_zone_areas.is_empty():
+		var top_area: Area3D = active_zone_areas.back()
+		if is_instance_valid(top_area) and top_area.has_meta("zone_name"):
+			return String(top_area.get_meta("zone_name"))
+	var bx: float = pos.x
+	var by: float = -pos.z
+	var r: float = Vector2(bx, by).length()
+	if r > 365.0:
+		return "Chân núi tuyết / Lãnh nguyên băng hà"
+	if r < 215.0:
+		return "Đồng bằng & Sông Oros trung tâm"
+	if bx < -95.0 and by > -120.0:
+		return "Rừng tùng & Cự sam cổ đại (Taiga)"
+	if bx < 80.0 and by < -145.0:
+		return "Đầm lầy than bùn & Lau sậy"
+	if bx > 140.0 and by > -55.0:
+		return "Suối nước nóng địa nhiệt & Đá Obsidian"
+	if bx > 105.0 and by < -105.0:
+		return "Hẻm núi đá đỏ & Hang đá vôi"
+	return "Thảo nguyên Voi Ma Mút"
+
+
+func _update_crosshair(aiming: bool, stance_id: int) -> void:
+	if crosshair_dot == null or crosshair_ticks.size() < 4:
+		return
+	var gap: float = 6.0 if aiming else (9.0 if stance_id == 2 else (11.0 if stance_id == 1 else 14.0))
+	var tick_len: float = 9.0 if aiming else 6.0
+	var thick: float = 2.0
+	var col: Color = Color(1.0, 0.80, 0.30, 1.0) if aiming else Color(1.0, 0.96, 0.84, 0.85)
+	crosshair_dot.color = col
+	# Top, Bottom, Left, Right ticks
+	crosshair_ticks[0].position = Vector2(-thick * 0.5, -gap - tick_len)
+	crosshair_ticks[0].size = Vector2(thick, tick_len)
+	crosshair_ticks[1].position = Vector2(-thick * 0.5, gap)
+	crosshair_ticks[1].size = Vector2(thick, tick_len)
+	crosshair_ticks[2].position = Vector2(-gap - tick_len, -thick * 0.5)
+	crosshair_ticks[2].size = Vector2(tick_len, thick)
+	crosshair_ticks[3].position = Vector2(gap, -thick * 0.5)
+	crosshair_ticks[3].size = Vector2(tick_len, thick)
+	for tick in crosshair_ticks:
+		tick.color = col
+
+
+func _get_biome_atmosphere(pos: Vector3) -> Dictionary:
+	# Priority 1: Explicit Area3D atmosphere volume from handcrafted Zone scene!
+	if not active_zone_areas.is_empty():
+		var area: Area3D = active_zone_areas.back()
+		if is_instance_valid(area) and area.has_meta("fog_col"):
+			return {
+				"fog_col": area.get_meta("fog_col"),
+				"fog_den": float(area.get_meta("fog_den")),
+				"fog_scat": float(area.get_meta("fog_scat")),
+				"sun_col": area.get_meta("sun_col"),
+				"sun_eng": float(area.get_meta("sun_eng")),
+				"amb_eng": float(area.get_meta("amb_eng")),
+				"sky_top": area.get_meta("sky_top"),
+				"sky_hor": area.get_meta("sky_hor"),
+			}
+
+	var bx: float = pos.x
+	var by: float = -pos.z
+	var r: float = Vector2(bx, by).length()
+	if r > 365.0:
+		# Freezing alpine snow & glacial tundra — bleak stormy slate-blue fog
+		return {
+			"fog_col": Color(0.44, 0.52, 0.60), "fog_den": 0.0044, "fog_scat": 0.10,
+			"sun_col": Color(0.76, 0.83, 0.92), "sun_eng": 0.58, "amb_eng": 0.34,
+			"sky_top": Color(0.16, 0.22, 0.30), "sky_hor": Color(0.44, 0.52, 0.60),
+		}
+	if r < 215.0:
+		# Somber overcast central Oros valley — low cloud cover, rich warm campfire contrast
+		return {
+			"fog_col": Color(0.44, 0.48, 0.47), "fog_den": 0.0024, "fog_scat": 0.14,
+			"sun_col": Color(0.84, 0.82, 0.76), "sun_eng": 0.68, "amb_eng": 0.34,
+			"sky_top": Color(0.18, 0.22, 0.27), "sky_hor": Color(0.42, 0.45, 0.44),
+		}
+	if bx < -95.0 and by > -120.0:
+		# Giant ancient Taiga redwood forest — dark emerald-charcoal brooding mist
+		return {
+			"fog_col": Color(0.26, 0.33, 0.32), "fog_den": 0.0042, "fog_scat": 0.08,
+			"sun_col": Color(0.74, 0.80, 0.76), "sun_eng": 0.50, "amb_eng": 0.28,
+			"sky_top": Color(0.12, 0.18, 0.24), "sky_hor": Color(0.32, 0.38, 0.37),
+		}
+	if bx < 80.0 and by < -145.0:
+		# Murky damp Peat Marsh — heavy oppressive greenish-ash bog fog
+		return {
+			"fog_col": Color(0.25, 0.29, 0.23), "fog_den": 0.0056, "fog_scat": 0.06,
+			"sun_col": Color(0.70, 0.72, 0.62), "sun_eng": 0.44, "amb_eng": 0.26,
+			"sky_top": Color(0.14, 0.17, 0.15), "sky_hor": Color(0.29, 0.33, 0.27),
+		}
+	if bx > 140.0 and by > -55.0:
+		# Geothermal Hot Springs & Obsidian — smoky overcast volcanic ash haze
+		return {
+			"fog_col": Color(0.36, 0.32, 0.29), "fog_den": 0.0045, "fog_scat": 0.14,
+			"sun_col": Color(0.86, 0.74, 0.62), "sun_eng": 0.62, "amb_eng": 0.30,
+			"sky_top": Color(0.19, 0.17, 0.20), "sky_hor": Color(0.42, 0.35, 0.31),
+		}
+	if bx > 105.0 and by < -105.0:
+		# Red-Rock Canyon & Limestone Caves — muted dusty overcast ochre
+		return {
+			"fog_col": Color(0.50, 0.42, 0.35), "fog_den": 0.0031, "fog_scat": 0.16,
+			"sun_col": Color(0.88, 0.78, 0.66), "sun_eng": 0.76, "amb_eng": 0.32,
+			"sky_top": Color(0.20, 0.24, 0.30), "sky_hor": Color(0.52, 0.44, 0.38),
+		}
+	# Open Mammoth Steppe — dim windswept overcast grey-amber
+	return {
+		"fog_col": Color(0.44, 0.46, 0.43), "fog_den": 0.0028, "fog_scat": 0.12,
+		"sun_col": Color(0.82, 0.79, 0.72), "sun_eng": 0.64, "amb_eng": 0.32,
+		"sky_top": Color(0.18, 0.22, 0.27), "sky_hor": Color(0.44, 0.45, 0.42),
+	}
+
+
+func _time_phase_name(h: float) -> String:
+	if h >= 5.2 and h < 7.8:
+		return "Bình minh"
+	if h >= 7.8 and h < 11.0:
+		return "Buổi sáng"
+	if h >= 11.0 and h < 15.2:
+		return "Buổi trưa (âm u)"
+	if h >= 15.2 and h < 17.6:
+		return "Buổi chiều"
+	if h >= 17.6 and h < 19.6:
+		return "Hoàng hôn"
+	return "Ban đêm"
+
+
+func _setup_underwater_silt() -> void:
+	# Floating pale olive-teal silt/plankton particles around camera when diving underwater
+	var mat_silt := StandardMaterial3D.new()
+	mat_silt.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat_silt.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat_silt.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat_silt.billboard_keep_scale = true
+	mat_silt.vertex_color_use_as_albedo = true
+	mat_silt.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat_silt.albedo_texture = _make_smoke_puff_texture()
+
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.08, 0.08)
+	quad.material = mat_silt
+
+	var grad := Gradient.new()
+	grad.colors = PackedColorArray([
+		Color(0.62, 0.80, 0.72, 0.0),
+		Color(0.62, 0.80, 0.72, 0.48),
+		Color(0.55, 0.74, 0.65, 0.38),
+		Color(0.50, 0.68, 0.60, 0.0),
+	])
+	grad.offsets = PackedFloat32Array([0.0, 0.25, 0.75, 1.0])
+
+	underwater_silt = CPUParticles3D.new()
+	underwater_silt.name = "UnderwaterSilt"
+	underwater_silt.mesh = quad
+	underwater_silt.amount = 65
+	underwater_silt.lifetime = 3.2
+	underwater_silt.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	underwater_silt.emission_box_extents = Vector3(6.5, 4.0, 6.5)
+	underwater_silt.gravity = Vector3(0.04, 0.06, -0.03)
+	underwater_silt.initial_velocity_min = 0.05
+	underwater_silt.initial_velocity_max = 0.20
+	underwater_silt.scale_amount_min = 0.55
+	underwater_silt.scale_amount_max = 1.45
+	underwater_silt.color_ramp = grad
+	underwater_silt.emitting = false
+	underwater_silt.visible = false
+	add_child(underwater_silt)
+
+
+func _main_river_bx(by: float) -> float:
+	return -24.0 + 66.0 * sin(by * 0.0074 + 0.34) + 0.10 * by
+
+
+func _trib_river_by(bx: float) -> float:
+	return 78.0 + 22.0 * sin((bx - 35.0) * 0.022) + 0.05 * (bx - 35.0)
+
+
+func get_water_info(pos: Vector3) -> Dictionary:
+	# Exact match with scripts/generate_map.py build_waters() (bx = x, by = -z)
+	var bx: float = pos.x
+	var by: float = -pos.z
+
+	for hs in HOT_SPRING_SPECS:
+		var dx: float = (bx - float(hs["bx"])) / float(hs["rx"])
+		var dy: float = (by - float(hs["by"])) / float(hs["ry"])
+		if dx * dx + dy * dy <= 1.0:
+			return {"y": float(hs["wy"]), "type": "hotspring"}
+
+	if by >= -475.0 and by <= 475.0:
+		if absf(bx - _main_river_bx(by)) <= 38.0:
+			return {"y": WATER_LEVEL, "type": "river"}
+
+	var lx: float = (bx - CENTRAL_LAKE_SPEC.x) / CENTRAL_LAKE_SPEC.z
+	var ly: float = (by - CENTRAL_LAKE_SPEC.y) / CENTRAL_LAKE_SPEC.w
+	if lx * lx + ly * ly <= 1.0:
+		return {"y": WATER_LEVEL, "type": "river"}
+
+	if bx >= 25.0 and bx <= 275.0:
+		if absf(by - _trib_river_by(bx)) <= 22.0:
+			return {"y": WATER_LEVEL, "type": "river"}
+
+	for ml in MARSH_LAGOON_SPECS:
+		var mx: float = (bx - ml.x) / ml.z
+		var my: float = (by - ml.y) / ml.w
+		if mx * mx + my * my <= 1.0:
+			return {"y": MARSH_WATER_LEVEL, "type": "marsh"}
+
+	return {"y": -9999.0, "type": ""}
+
+
+func get_water_surface_y(pos: Vector3) -> float:
+	return float(get_water_info(pos)["y"])
+
+
+func _sample_time_of_day_palette(h: float) -> Dictionary:
+	# 24h smooth cyclic keyframes: fresh brighter morning while preserving moody overcast noon, warm dusk & moonlit night!
+	var keys := [
+		{"h": 0.0,  "sky_top": Color(0.025, 0.035, 0.075), "sky_hor": Color(0.075, 0.095, 0.145), "gnd_hor": Color(0.04, 0.05, 0.07), "fog_col": Color(0.08, 0.10, 0.15), "fog_mul": 1.28, "fog_en": 0.45, "sun_col": Color(0.50, 0.60, 0.86), "sun_eng": 0.00, "moon_eng": 0.30, "amb_eng": 0.17, "exp": 0.90, "sat": 0.72, "night": 1.00},
+		{"h": 5.0,  "sky_top": Color(0.055, 0.072, 0.130), "sky_hor": Color(0.180, 0.185, 0.240), "gnd_hor": Color(0.10, 0.10, 0.12), "fog_col": Color(0.19, 0.21, 0.25), "fog_mul": 1.28, "fog_en": 0.59, "sun_col": Color(0.82, 0.65, 0.56), "sun_eng": 0.06, "moon_eng": 0.18, "amb_eng": 0.22, "exp": 0.89, "sat": 0.79, "night": 0.78},
+		{"h": 6.8,  "sky_top": Color(0.190, 0.230, 0.300), "sky_hor": Color(0.570, 0.430, 0.360), "gnd_hor": Color(0.33, 0.28, 0.23), "fog_col": Color(0.50, 0.44, 0.40), "fog_mul": 1.10, "fog_en": 0.78, "sun_col": Color(0.98, 0.77, 0.57), "sun_eng": 0.62, "moon_eng": 0.01, "amb_eng": 0.34, "exp": 0.90, "sat": 0.85, "night": 0.22},
+		{"h": 9.0,  "sky_top": Color(0.240, 0.300, 0.370), "sky_hor": Color(0.520, 0.550, 0.530), "gnd_hor": Color(0.34, 0.36, 0.32), "fog_col": Color(0.53, 0.57, 0.55), "fog_mul": 0.94, "fog_en": 0.82, "sun_col": Color(0.92, 0.88, 0.80), "sun_eng": 0.86, "moon_eng": 0.00, "amb_eng": 0.40, "exp": 0.92, "sat": 0.86, "night": 0.00},
+		{"h": 12.5, "sky_top": Color(0.210, 0.255, 0.305), "sky_hor": Color(0.475, 0.500, 0.490), "gnd_hor": Color(0.31, 0.33, 0.30), "fog_col": Color(0.475, 0.505, 0.495), "fog_mul": 0.94, "fog_en": 0.77, "sun_col": Color(0.89, 0.87, 0.81), "sun_eng": 0.80, "moon_eng": 0.00, "amb_eng": 0.38, "exp": 0.89, "sat": 0.85, "night": 0.00},
+		{"h": 16.2, "sky_top": Color(0.175, 0.195, 0.250), "sky_hor": Color(0.510, 0.385, 0.310), "gnd_hor": Color(0.30, 0.25, 0.20), "fog_col": Color(0.46, 0.39, 0.34), "fog_mul": 1.06, "fog_en": 0.74, "sun_col": Color(0.98, 0.70, 0.46), "sun_eng": 0.62, "moon_eng": 0.00, "amb_eng": 0.30, "exp": 0.86, "sat": 0.88, "night": 0.04},
+		{"h": 18.0, "sky_top": Color(0.105, 0.115, 0.185), "sky_hor": Color(0.530, 0.285, 0.195), "gnd_hor": Color(0.24, 0.15, 0.12), "fog_col": Color(0.36, 0.25, 0.22), "fog_mul": 1.20, "fog_en": 0.66, "sun_col": Color(1.00, 0.48, 0.22), "sun_eng": 0.38, "moon_eng": 0.05, "amb_eng": 0.23, "exp": 0.86, "sat": 0.86, "night": 0.42},
+		{"h": 19.6, "sky_top": Color(0.045, 0.055, 0.110), "sky_hor": Color(0.170, 0.140, 0.190), "gnd_hor": Color(0.09, 0.08, 0.10), "fog_col": Color(0.16, 0.15, 0.20), "fog_mul": 1.26, "fog_en": 0.52, "sun_col": Color(0.68, 0.46, 0.42), "sun_eng": 0.04, "moon_eng": 0.19, "amb_eng": 0.18, "exp": 0.88, "sat": 0.76, "night": 0.84},
+		{"h": 21.4, "sky_top": Color(0.025, 0.035, 0.075), "sky_hor": Color(0.075, 0.095, 0.145), "gnd_hor": Color(0.04, 0.05, 0.07), "fog_col": Color(0.08, 0.10, 0.15), "fog_mul": 1.28, "fog_en": 0.45, "sun_col": Color(0.50, 0.60, 0.86), "sun_eng": 0.00, "moon_eng": 0.30, "amb_eng": 0.17, "exp": 0.90, "sat": 0.72, "night": 1.00},
+		{"h": 24.0, "sky_top": Color(0.025, 0.035, 0.075), "sky_hor": Color(0.075, 0.095, 0.145), "gnd_hor": Color(0.04, 0.05, 0.07), "fog_col": Color(0.08, 0.10, 0.15), "fog_mul": 1.28, "fog_en": 0.45, "sun_col": Color(0.50, 0.60, 0.86), "sun_eng": 0.00, "moon_eng": 0.30, "amb_eng": 0.17, "exp": 0.90, "sat": 0.72, "night": 1.00},
+	]
+	var hh: float = fposmod(h, 24.0)
+	var a: Dictionary = keys[0]
+	var b: Dictionary = keys[1]
+	for i in range(keys.size() - 1):
+		if hh >= float(keys[i]["h"]) and hh <= float(keys[i + 1]["h"]):
+			a = keys[i]
+			b = keys[i + 1]
+			break
+	var span: float = maxf(float(b["h"]) - float(a["h"]), 0.001)
+	var f: float = clampf((hh - float(a["h"])) / span, 0.0, 1.0)
+	f = f * f * (3.0 - 2.0 * f)
+	return {
+		"sky_top": (a["sky_top"] as Color).lerp(b["sky_top"], f),
+		"sky_hor": (a["sky_hor"] as Color).lerp(b["sky_hor"], f),
+		"gnd_hor": (a["gnd_hor"] as Color).lerp(b["gnd_hor"], f),
+		"fog_col": (a["fog_col"] as Color).lerp(b["fog_col"], f),
+		"fog_mul": lerpf(float(a["fog_mul"]), float(b["fog_mul"]), f),
+		"fog_en": lerpf(float(a["fog_en"]), float(b["fog_en"]), f),
+		"sun_col": (a["sun_col"] as Color).lerp(b["sun_col"], f),
+		"sun_eng": lerpf(float(a["sun_eng"]), float(b["sun_eng"]), f),
+		"moon_eng": lerpf(float(a["moon_eng"]), float(b["moon_eng"]), f),
+		"amb_eng": lerpf(float(a["amb_eng"]), float(b["amb_eng"]), f),
+		"exp": lerpf(float(a["exp"]), float(b["exp"]), f),
+		"sat": lerpf(float(a["sat"]), float(b["sat"]), f),
+		"night": lerpf(float(a["night"]), float(b["night"]), f),
+	}
+
+
+func _update_biome_atmosphere(pos: Vector3, delta: float) -> void:
+	if world_env == null or sun_light == null or sky_mat == null:
+		return
+	var biome: Dictionary = _get_biome_atmosphere(pos)
+	var tod: Dictionary = _sample_time_of_day_palette(time_of_day)
+	var night_f: float = float(tod["night"])
+	cur_night_factor = lerpf(cur_night_factor, night_f, clampf(delta * 2.5, 0.0, 1.0))
+
+	# Combine Time-of-Day lighting with Biome color mood & mist density (keeps Zone 1 cold, Marsh murky, etc.!)
+	var b_fog_col: Color = biome["fog_col"]
+	var b_sky_top: Color = biome["sky_top"]
+	var b_sky_hor: Color = biome["sky_hor"]
+	var b_sun_col: Color = biome["sun_col"]
+	var b_fog_den: float = float(biome["fog_den"])
+	var b_fog_scat: float = float(biome["fog_scat"])
+	var b_sun_ratio: float = clampf(float(biome["sun_eng"]) / 0.68, 0.62, 1.18)
+	var b_amb_ratio: float = clampf(float(biome["amb_eng"]) / 0.34, 0.72, 1.12)
+
+	var biome_tint_w: float = lerpf(0.42, 0.22, night_f)
+	var b_fog_lit := Color(b_fog_col.r, b_fog_col.g, b_fog_col.b, 1.0) * lerpf(1.0, 0.28, night_f)
+	b_fog_lit.a = 1.0
+	var b_top_lit := Color(b_sky_top.r, b_sky_top.g, b_sky_top.b, 1.0) * lerpf(1.0, 0.24, night_f)
+	b_top_lit.a = 1.0
+	var b_hor_lit := Color(b_sky_hor.r, b_sky_hor.g, b_sky_hor.b, 1.0) * lerpf(1.0, 0.26, night_f)
+	b_hor_lit.a = 1.0
+	var target_fog_col: Color = (tod["fog_col"] as Color).lerp(b_fog_lit, biome_tint_w)
+	target_fog_col.a = 1.0
+	var target_sky_top: Color = (tod["sky_top"] as Color).lerp(b_top_lit, biome_tint_w * 0.85)
+	target_sky_top.a = 1.0
+	var target_sky_hor: Color = (tod["sky_hor"] as Color).lerp(b_hor_lit, biome_tint_w)
+	target_sky_hor.a = 1.0
+	var target_gnd_hor: Color = tod["gnd_hor"]
+	var target_fog_den: float = b_fog_den * float(tod["fog_mul"])
+	var target_fog_scat: float = b_fog_scat * (1.0 - night_f * 0.75)
+
+	# Orbit Sun & opposite Moon smoothly across the sky (single shadow-casting light -> fast on gl_compatibility!)
+	var day_ang: float = ((time_of_day - 6.0) / 24.0) * TAU
+	var sun_dir := Vector3(cos(day_ang) * 0.90, sin(day_ang) * 0.84, 0.44).normalized()
+	var moon_dir := -sun_dir
+	var use_moon: bool = float(tod["moon_eng"]) >= float(tod["sun_eng"])
+	var light_dir: Vector3 = moon_dir if use_moon else sun_dir
+	var raw_eng: float = float(tod["moon_eng"]) if use_moon else float(tod["sun_eng"])
+	var elev_fade: float = clampf(light_dir.y * 5.0 + 0.15, 0.0, 1.0)
+	var target_light_eng: float = raw_eng * b_sun_ratio * elev_fade
+	var target_light_col: Color = Color(0.62, 0.74, 0.96) if use_moon else (tod["sun_col"] as Color).lerp(b_sun_col, 0.30)
+	var target_amb_eng: float = float(tod["amb_eng"]) * b_amb_ratio
+	var target_fog_en: float = float(tod["fog_en"])
+	var t: float = clampf(delta * 2.4, 0.0, 1.0)
+
+	# Far Cry Primal underwater override: dense murky olive-teal fog & muted ambient when camera dives under surface!
+	var is_uw: bool = (player != null) and bool(player.get("is_underwater"))
+	if underwater_overlay != null:
+		underwater_overlay.visible = is_uw
+	if underwater_silt != null:
+		if is_uw and player != null:
+			var cam_node := player.get("camera") as Camera3D
+			underwater_silt.global_position = cam_node.global_position if cam_node != null else pos
+			if not underwater_silt.visible:
+				underwater_silt.visible = true
+				underwater_silt.emitting = true
+		elif underwater_silt.visible:
+			underwater_silt.emitting = false
+			underwater_silt.visible = false
+
+	if is_uw:
+		var uw_fog := Color(0.11, 0.24, 0.20, 1.0)
+		var uw_den: float = 0.068
+		if cur_water_type == "marsh":
+			uw_fog = Color(0.13, 0.19, 0.12, 1.0)
+			uw_den = 0.088
+		elif cur_water_type == "hotspring":
+			uw_fog = Color(0.09, 0.30, 0.29, 1.0)
+			uw_den = 0.058
+		if underwater_overlay != null:
+			var uw_sb := underwater_overlay.get_theme_stylebox("panel") as StyleBoxFlat
+			if uw_sb != null:
+				uw_sb.bg_color = Color(uw_fog.r * 0.8, uw_fog.g * 0.9, uw_fog.b * 0.9, 0.34)
+				uw_sb.border_color = Color(uw_fog.r * 0.3, uw_fog.g * 0.4, uw_fog.b * 0.4, 0.56)
+		var dim_night: float = lerpf(1.0, 0.32, night_f)
+		target_fog_col = Color(uw_fog.r * dim_night, uw_fog.g * dim_night, uw_fog.b * dim_night, 1.0)
+		target_sky_top = Color(uw_fog.r * 0.55 * dim_night, uw_fog.g * 0.55 * dim_night, uw_fog.b * 0.55 * dim_night, 1.0)
+		target_sky_hor = target_fog_col
+		target_gnd_hor = Color(uw_fog.r * 0.4 * dim_night, uw_fog.g * 0.4 * dim_night, uw_fog.b * 0.4 * dim_night, 1.0)
+		target_fog_den = uw_den
+		target_fog_scat = 0.06
+		target_fog_en = 0.72 * dim_night + 0.14
+		target_light_eng *= 0.42
+		target_amb_eng = maxf(target_amb_eng * 0.72, 0.14)
+		t = clampf(delta * 10.0, 0.0, 1.0)
+
+	world_env.fog_light_color = world_env.fog_light_color.lerp(target_fog_col, t)
+	world_env.fog_light_energy = lerpf(world_env.fog_light_energy, target_fog_en, t)
+	world_env.fog_density = lerpf(world_env.fog_density, target_fog_den, t)
+	world_env.fog_sun_scatter = lerpf(world_env.fog_sun_scatter, target_fog_scat, t)
+	world_env.ambient_light_energy = lerpf(world_env.ambient_light_energy, target_amb_eng, t)
+	world_env.tonemap_exposure = lerpf(world_env.tonemap_exposure, float(tod["exp"]), t)
+	world_env.adjustment_saturation = lerpf(world_env.adjustment_saturation, float(tod["sat"]), t)
+
+	sun_light.light_color = sun_light.light_color.lerp(target_light_col, t)
+	sun_light.light_energy = lerpf(sun_light.light_energy, target_light_eng, t)
+	sun_light.shadow_opacity = lerpf(sun_light.shadow_opacity, 0.56 if use_moon else 0.78, t)
+	# Orient DirectionalLight3D so its -Z shines straight down from light_dir!
+	if light_dir.y > 0.04:
+		var look_src: Vector3 = light_dir * 100.0
+		sun_light.look_at_from_position(look_src, Vector3.ZERO, Vector3.UP)
+
+	sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(target_sky_top, t)
+	sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(target_sky_hor, t)
+	sky_mat.ground_horizon_color = sky_mat.ground_horizon_color.lerp(target_gnd_hor, t)
+
+	# Keep CelestialDome centered on player so Moon & Stars sit seamlessly behind mountains
+	if celestial_root != null:
+		celestial_root.global_position = pos
+	if moon_disc != null and moon_mat != null:
+		var moon_vis: float = clampf((moon_dir.y + 0.02) / 0.18, 0.0, 1.0) * clampf((night_f - 0.18) / 0.42, 0.0, 1.0)
+		moon_disc.visible = moon_vis > 0.02
+		if moon_disc.visible:
+			moon_disc.position = moon_dir * 2400.0
+			moon_mat.albedo_color = Color(0.86, 0.92, 1.0, moon_vis * 0.95)
+	if star_field != null and star_mat != null:
+		var star_vis: float = clampf((night_f - 0.40) / 0.45, 0.0, 1.0)
+		star_field.visible = star_vis > 0.02
+		if star_field.visible:
+			star_field.rotation = Vector3(0.0, 0.0, day_ang * 0.25)
+			star_mat.albedo_color = Color(1.0, 1.0, 1.0, star_vis * 0.88)
+
+
+func _process(delta: float) -> void:
+	fire_time += delta
+	if not time_paused:
+		time_of_day = fposmod(time_of_day + delta * (24.0 / DAY_LENGTH_SECONDS), 24.0)
+	var night_fire_boost: float = lerpf(1.0, 2.35, cur_night_factor)
+	var night_range_boost: float = lerpf(1.0, 1.42, cur_night_factor)
+	for fl in flicker_lights:
+		var ol: OmniLight3D = fl["light"]
+		if is_instance_valid(ol):
+			var ph: float = float(fl["phase"])
+			var wave: float = 0.88 + 0.09 * sin(fire_time * 7.4 + ph) + 0.05 * sin(fire_time * 16.8 + ph * 2.1) + 0.03 * cos(fire_time * 27.3 + ph)
+			ol.light_energy = float(fl["base_energy"]) * wave * night_fire_boost
+			ol.omni_range = float(fl.get("base_range", 24.0)) * night_range_boost
+	if player == null:
+		return
+	var stance_lbl: String = String(player.get("current_stance_label"))
+	var aiming: bool = bool(player.get("is_aiming"))
+	var stance_id: int = int(player.get("stance"))
+	var is_fp: bool = bool(player.get("is_first_person"))
+	var view_lbl: String = "1P" if is_fp else "3P"
+	var is_swim: bool = bool(player.get("is_swimming"))
+	var is_uw_hud: bool = bool(player.get("is_underwater"))
+	var aim_tag: String = " | ĐANG NGẮM (Chuột trái ném!)" if aiming else ""
+	var swim_tag: String = " (Đang lặn)" if is_uw_hud else (" (Đang bơi)" if is_swim else "")
+	anim_label.text = "Góc nhìn: %s | Tư thế: %s%s | Anim: %s" % [view_lbl, stance_lbl, swim_tag, String(player.get("current_anim_name"))]
+	if is_swim:
+		weapon_label.text = "Vũ khí: Tay không (Đang cất khi bơi — Space nổi / Ctrl lặn)"
+	else:
+		weapon_label.text = "Vũ khí: %s%s" % [String(player.get("current_weapon_label")), aim_tag]
+	if time_label != null:
+		var hh: int = int(floor(time_of_day)) % 24
+		var mm: int = int(floor((time_of_day - floor(time_of_day)) * 60.0)) % 60
+		var pause_tag: String = " [ĐÃ DỪNG]" if time_paused else ""
+		time_label.text = "Thời gian: %02d:%02d — %s%s ([N] đổi buổi | [B] dừng)" % [hh, mm, _time_phase_name(time_of_day), pause_tag]
+	var p: Vector3 = player.global_position
+	cur_water_type = String(player.get("water_type"))
+	_update_biome_atmosphere(p, delta)
+	var in_cover: bool = (not is_swim) and (stance_id >= 1) and _is_pos_in_stealth_grass(p.x, p.z)
+	if in_cover != is_hidden_in_grass:
+		is_hidden_in_grass = in_cover
+		player.set_meta("in_stealth_cover", in_cover)
+		if stealth_vignette != null:
+			stealth_vignette.visible = in_cover
+		if stealth_label != null:
+			stealth_label.visible = in_cover
+	var fast_on: bool = bool(player.get("fast_explore_mode"))
+	var fast_tag: String = " | [F] Tốc độ x4: BẬT" if fast_on else ""
+	status_label.text = "Khu vực: %s (X:%.0f, Z:%.0f)%s | [M] khóa chuột" % [_biome_name_at(p), p.x, p.z, fast_tag]
+	_update_crosshair(aiming, stance_id)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_F1 and help_panel != null:
+			help_panel.visible = not help_panel.visible
+		elif event.keycode == KEY_G and player != null:
+			# Quick warp to Zone 1 Glacier Canyon Gate approach facing NW straight into the Ice Arch!
+			var gy := _ground_height_at(ZONE1_TELEPORT_X, ZONE1_TELEPORT_Z, 26.0)
+			player.global_position = Vector3(ZONE1_TELEPORT_X, gy + 0.15, ZONE1_TELEPORT_Z)
+			player.velocity = Vector3.ZERO
+			player.set("cam_yaw", 0.34)
+			player.set("cam_pitch", -0.02)
+			if status_label != null:
+				status_label.text = "Đã dịch chuyển tới cổng Hẻm Băng Bắc (Zone 1) | [R] về Làng Trung Tâm"
+		elif event.keycode == KEY_N:
+			# Cycle quickly through Sáng (07:30) -> Trưa âm u (12:30) -> Chiều tà (17:30) -> Ban đêm (22:30)!
+			var next_h: float = float(TIME_PRESETS[0])
+			for th in TIME_PRESETS:
+				if float(th) > time_of_day + 0.25:
+					next_h = float(th)
+					break
+			time_of_day = next_h
+		elif event.keycode == KEY_B:
+			time_paused = not time_paused
+		elif event.keycode == KEY_T:
+			mob_mode_idx = (mob_mode_idx + 1) % mob_anim_modes.size()
+			var mname: String = mob_anim_modes[mob_mode_idx]
+			for ap in mob_anim_players:
+				if is_instance_valid(ap):
+					if ap.has_animation(mname):
+						ap.play(mname, 0.14)
+					elif mname == "Graze" and ap.has_animation("Idle"):
+						ap.play("Idle", 0.14)
+					elif mname == "Charge" and ap.has_animation("Attack"):
+						ap.play("Attack", 0.14)
+			if status_label != null:
+				status_label.text = "Animation thú [T]: %s | [M] khóa chuột | [F1] hướng dẫn" % mname
+
+
+# ==============================================================================
+# PHASE 3: PS1 PIXEL-ART MULTI-SPECIES GRASS, SHRUBS & STEALTH COVER (MULTIMESH)
+# ==============================================================================
+
+func _draw_blade_px(buf: PackedByteArray, sz: int, p0: Vector2, p1: Vector2, p2: Vector2,
+		thick_base: float, col_root: Color, col_mid: Color, col_tip: Color) -> void:
+	var steps: int = 36
+	for s in range(steps + 1):
+		var t: float = float(s) / float(steps)
+		var it: float = 1.0 - t
+		var pt: Vector2 = p0 * (it * it) + p1 * (2.0 * it * t) + p2 * (t * t)
+		var rad: float = maxf(0.45, lerpf(thick_base, 0.35, t))
+		var c: Color = col_root.lerp(col_mid, clampf(t * 1.9, 0.0, 1.0)) if t < 0.55 else col_mid.lerp(col_tip, (t - 0.55) / 0.45)
+		var ix0: int = maxi(0, int(floor(pt.x - rad)))
+		var ix1: int = mini(sz - 1, int(ceil(pt.x + rad)))
+		var iy0: int = maxi(0, int(floor(pt.y - rad)))
+		var iy1: int = mini(sz - 1, int(ceil(pt.y + rad)))
+		for py in range(iy0, iy1 + 1):
+			for px in range(ix0, ix1 + 1):
+				var dx: float = float(px) - pt.x
+				var dy: float = float(py) - pt.y
+				if dx * dx + dy * dy <= rad * rad + 0.18:
+					# Darken very bottom rows for grounded PS1 contact AO
+					var root_ao: float = clampf((float(sz - 1 - py) / 14.0) * 0.55 + 0.45, 0.42, 1.0)
+					var idx: int = (py * sz + px) * 4
+					buf[idx] = _quantize_ps1_byte(c.r * root_ao, px, py, 14)
+					buf[idx + 1] = _quantize_ps1_byte(c.g * root_ao, px, py, 14)
+					buf[idx + 2] = _quantize_ps1_byte(c.b * root_ao, px, py, 14)
+					buf[idx + 3] = 255
+
+
+func _generate_ps1_grass_texture(kind: String, seed_val: int) -> ImageTexture:
+	var sz: int = 64
+	var buf := PackedByteArray()
+	buf.resize(sz * sz * 4)
+	buf.fill(0)
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+
+	# Earthy Far Cry Primal / retro PS1 muted olive-straw-twig palettes (matches reference photo!)
+	var c_root_dark := Color(0.14, 0.13, 0.07)
+	var c_olive_mid := Color(0.34, 0.38, 0.19)
+	var c_sage_mid  := Color(0.41, 0.44, 0.24)
+	var c_straw_tip := Color(0.66, 0.63, 0.39)
+	var c_dry_tip   := Color(0.58, 0.50, 0.31)
+	var c_twig_dark := Color(0.13, 0.10, 0.06)
+	var c_twig_mid  := Color(0.24, 0.19, 0.11)
+
+	if kind == "tuft_low":
+		# Dense spiky low/medium meadow grass fan
+		for i in range(30):
+			var frac: float = (float(i) + rng.randf_range(-0.35, 0.35)) / 29.0
+			var bx: float = lerpf(16.0, 48.0, frac)
+			var spread: float = (frac - 0.5) * 44.0 + rng.randf_range(-8.0, 8.0)
+			var h_px: float = rng.randf_range(24.0, 48.0) * (1.0 - absf(frac - 0.5) * 0.45)
+			var p0 := Vector2(bx, 63.0)
+			var p2 := Vector2(clampf(bx + spread, 2.0, 61.0), clampf(63.0 - h_px, 4.0, 56.0))
+			var p1 := Vector2(lerpf(p0.x, p2.x, 0.38), lerpf(p0.y, p2.y, 0.62))
+			var mid_c: Color = c_olive_mid if i % 3 != 0 else c_sage_mid
+			var tip_c: Color = c_straw_tip if i % 2 == 0 else c_dry_tip
+			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(1.1, 1.8), c_root_dark, mid_c, tip_c)
+
+	elif kind == "tall_stealth":
+		# Thick, tall arching steppe grass for crouching/prone stealth cover
+		for i in range(40):
+			var frac: float = (float(i) + rng.randf_range(-0.3, 0.3)) / 39.0
+			var bx: float = lerpf(12.0, 52.0, frac)
+			var spread: float = (frac - 0.5) * 38.0 + rng.randf_range(-10.0, 10.0)
+			var h_px: float = rng.randf_range(38.0, 60.0) * (1.0 - absf(frac - 0.5) * 0.28)
+			var p0 := Vector2(bx, 63.0)
+			var p2 := Vector2(clampf(bx + spread, 1.0, 62.0), clampf(63.0 - h_px, 2.0, 40.0))
+			var p1 := Vector2(lerpf(p0.x, p2.x, 0.30), lerpf(p0.y, p2.y, 0.68))
+			var mid_c: Color = c_olive_mid.lerp(c_sage_mid, rng.randf())
+			var tip_c: Color = c_straw_tip if rng.randf() < 0.68 else c_dry_tip
+			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(1.2, 2.0), c_root_dark, mid_c, tip_c)
+
+	elif kind == "bush_twig":
+		# Back-layer spiky olive/tan shrub shoots
+		for i in range(28):
+			var frac: float = float(i) / 27.0
+			var bx: float = lerpf(14.0, 50.0, frac)
+			var spread: float = (frac - 0.5) * 48.0 + rng.randf_range(-9.0, 9.0)
+			var h_px: float = rng.randf_range(34.0, 58.0) * (1.0 - absf(frac - 0.5) * 0.35)
+			var p0 := Vector2(bx, 63.0)
+			var p2 := Vector2(clampf(bx + spread, 1.0, 62.0), clampf(63.0 - h_px, 2.0, 44.0))
+			var p1 := Vector2(lerpf(p0.x, p2.x, 0.42), lerpf(p0.y, p2.y, 0.58))
+			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(0.9, 1.5), c_root_dark, c_sage_mid, c_straw_tip)
+		# Dark woody forked shrub branches right in the center (matches reference tall bush!)
+		for b in range(9):
+			var bx: float = lerpf(24.0, 40.0, float(b) / 8.0)
+			var dir_x: float = (float(b) / 8.0 - 0.5) * 34.0 + rng.randf_range(-5.0, 5.0)
+			var top_y: float = rng.randf_range(8.0, 26.0)
+			var p0 := Vector2(bx, 63.0)
+			var p2 := Vector2(clampf(bx + dir_x, 6.0, 57.0), top_y)
+			var p1 := Vector2(lerpf(p0.x, p2.x, 0.35), lerpf(p0.y, p2.y, 0.55))
+			_draw_blade_px(buf, sz, p0, p1, p2, 1.8, c_twig_dark, c_twig_dark, c_twig_mid)
+			# Side fork twig
+			var fork_base: Vector2 = p0.lerp(p2, rng.randf_range(0.40, 0.65))
+			var fork_tip := Vector2(clampf(fork_base.x + rng.randf_range(-14.0, 14.0), 3.0, 60.0), maxf(3.0, fork_base.y - rng.randf_range(10.0, 18.0)))
+			_draw_blade_px(buf, sz, fork_base, fork_base.lerp(fork_tip, 0.5), fork_tip, 1.1, c_twig_dark, c_twig_mid, c_olive_mid)
+
+	else:
+		# Riverbank & marsh sedge / reeds (long slender arching stalks + dark seed tips)
+		var c_reed_root := Color(0.14, 0.16, 0.08)
+		var c_reed_mid  := Color(0.28, 0.37, 0.17)
+		var c_reed_plume := Color(0.46, 0.34, 0.18)
+		for i in range(22):
+			var frac: float = float(i) / 21.0
+			var bx: float = lerpf(16.0, 48.0, frac)
+			var lean: float = (frac - 0.5) * 34.0 + rng.randf_range(-7.0, 7.0)
+			var h_px: float = rng.randf_range(44.0, 61.0)
+			var p0 := Vector2(bx, 63.0)
+			var p2 := Vector2(clampf(bx + lean, 2.0, 61.0), clampf(63.0 - h_px, 2.0, 26.0))
+			var p1 := Vector2(lerpf(p0.x, p2.x, 0.25), lerpf(p0.y, p2.y, 0.72))
+			_draw_blade_px(buf, sz, p0, p1, p2, 1.2, c_reed_root, c_reed_mid, c_straw_tip)
+			if i % 3 == 0:
+				# Cattail / reed seed head near top
+				var seed_a: Vector2 = p1.lerp(p2, 0.65)
+				var seed_b: Vector2 = p1.lerp(p2, 0.92)
+				_draw_blade_px(buf, sz, seed_a, seed_a.lerp(seed_b, 0.5), seed_b, 2.1, c_reed_plume, c_reed_plume, c_twig_mid)
+
+	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, buf)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+func _generate_ps1_leafy_bush_texture(seed_val: int = 505) -> ImageTexture:
+	# Smooth 96x96 organic leafy bush with layered soft-shaded leaf clusters
+	var sz: int = 96
+	var buf := PackedByteArray()
+	buf.resize(sz * sz * 4)
+	buf.fill(0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var c_deep := Color(0.11, 0.24, 0.09)
+	var c_mid  := Color(0.24, 0.44, 0.16)
+	var c_hi   := Color(0.56, 0.74, 0.34)
+	# Paint 90 overlapping organic leaf ovals from bottom-back to top-front
+	for i in range(90):
+		var t_h: float = float(i) / 89.0
+		var cy: float = lerpf(84.0, 20.0, t_h) + rng.randf_range(-6.0, 6.0)
+		var spread: float = lerpf(32.0, 20.0, absf(t_h - 0.35) * 1.4)
+		var cx: float = 48.0 + rng.randf_range(-spread, spread)
+		var rx: float = rng.randf_range(7.0, 12.5)
+		var ry: float = rng.randf_range(5.5, 10.0)
+		var sun_lit: float = clampf(t_h * 0.85 + rng.randf_range(-0.12, 0.16), 0.0, 1.0)
+		var base_col: Color = c_deep.lerp(c_mid, sun_lit * 1.55) if sun_lit < 0.62 else c_mid.lerp(c_hi, (sun_lit - 0.62) / 0.38)
+		var x0: int = maxi(0, int(floor(cx - rx - 1.0)))
+		var x1: int = mini(sz - 1, int(ceil(cx + rx + 1.0)))
+		var y0: int = maxi(0, int(floor(cy - ry - 1.0)))
+		var y1: int = mini(sz - 1, int(ceil(cy + ry + 1.0)))
+		for py in range(y0, y1 + 1):
+			for px in range(x0, x1 + 1):
+				var dx: float = (float(px) - cx) / rx
+				var dy: float = (float(py) - cy) / ry
+				var d2: float = dx * dx + dy * dy
+				if d2 <= 1.0:
+					var shade: float = clampf(0.84 + (1.0 - d2) * 0.22 - dy * 0.12, 0.68, 1.15)
+					var col := Color(base_col.r * shade, base_col.g * shade, base_col.b * shade)
+					var idx: int = (py * sz + px) * 4
+					buf[idx] = _quantize_ps1_byte(col.r, px, py, 255)
+					buf[idx + 1] = _quantize_ps1_byte(col.g, px, py, 255)
+					buf[idx + 2] = _quantize_ps1_byte(col.b, px, py, 255)
+					buf[idx + 3] = 255
+	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, buf)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+func _generate_ps1_yellow_flower_texture(seed_val: int = 506) -> ImageTexture:
+	# Smooth 64x64 meadow stems topped with vivid golden-yellow wildflowers
+	var sz: int = 64
+	var buf := PackedByteArray()
+	buf.resize(sz * sz * 4)
+	buf.fill(0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var c_root := Color(0.14, 0.22, 0.08)
+	var c_leaf := Color(0.28, 0.46, 0.16)
+	var c_tip  := Color(0.45, 0.62, 0.22)
+	var c_petal := Color(0.98, 0.80, 0.12)
+	var c_core  := Color(0.76, 0.36, 0.06)
+	for i in range(16):
+		var bx: float = lerpf(16.0, 48.0, float(i) / 15.0)
+		var p0 := Vector2(bx, 63.0)
+		var p2 := Vector2(clampf(bx + rng.randf_range(-16.0, 16.0), 4.0, 59.0), rng.randf_range(22.0, 42.0))
+		_draw_blade_px(buf, sz, p0, p0.lerp(p2, 0.5), p2, 1.5, c_root, c_leaf, c_tip)
+	for f in range(5):
+		var fx: float = lerpf(13.0, 51.0, float(f) / 4.0) + rng.randf_range(-3.0, 3.0)
+		var fy: float = rng.randf_range(11.0, 29.0)
+		_draw_blade_px(buf, sz, Vector2(lerpf(24.0, 40.0, float(f) / 4.0), 63.0), Vector2(fx, lerpf(fy, 63.0, 0.5)), Vector2(fx, fy), 1.3, c_root, c_leaf, c_leaf)
+		for dy in range(-5, 6):
+			for dx in range(-5, 6):
+				var d2: float = float(dx * dx + dy * dy)
+				if d2 <= 20.0:
+					var px: int = clampi(int(fx) + dx, 0, sz - 1)
+					var py: int = clampi(int(fy) + dy, 0, sz - 1)
+					var col: Color = c_core.lerp(c_petal, clampf((sqrt(d2) - 1.5) / 1.5, 0.0, 1.0))
+					var idx: int = (py * sz + px) * 4
+					buf[idx] = _quantize_ps1_byte(col.r, px, py, 255)
+					buf[idx + 1] = _quantize_ps1_byte(col.g, px, py, 255)
+					buf[idx + 2] = _quantize_ps1_byte(col.b, px, py, 255)
+					buf[idx + 3] = 255
+	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, buf)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+func _build_grass_clump_mesh(width: float, height: float) -> ArrayMesh:
+	# 3-card intersecting star clump (0, 60, 120 deg) with slight outward top flare for 3D volume
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw: float = width * 0.5
+	var lean: float = width * 0.12
+
+	for k in range(3):
+		var ang: float = float(k) * (PI / 3.0)
+		var dir := Vector3(cos(ang), 0.0, sin(ang))
+		var perp := Vector3(-sin(ang), 0.0, cos(ang)) * lean * (1.0 if k % 2 == 0 else -1.0)
+
+		var bl := -dir * hw
+		var br :=  dir * hw
+		var tl := -dir * (hw * 1.10) + Vector3(0.0, height, 0.0) + perp
+		var tr :=  dir * (hw * 1.10) + Vector3(0.0, height, 0.0) + perp
+
+		# Upward normals ensure seamless terrain lighting without harsh dark X-card seams
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(0.0, 1.0))
+		st.add_vertex(bl)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(1.0, 1.0))
+		st.add_vertex(br)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(1.0, 0.0))
+		st.add_vertex(tr)
+
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(0.0, 1.0))
+		st.add_vertex(bl)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(1.0, 0.0))
+		st.add_vertex(tr)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(0.0, 0.0))
+		st.add_vertex(tl)
+
+	return st.commit()
+
+
+func _make_ps1_grass_shader_mat(tex: Texture2D, sway_amp: float = 0.09) -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode cull_disabled, diffuse_lambert, specular_disabled;
+
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform float sway_amp = 0.09;
+
+void vertex() {
+	float bend = pow(clamp(1.0 - UV.y, 0.0, 1.0), 1.6);
+	vec3 wpos = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float phase = TIME * 1.85 + wpos.x * 0.21 + wpos.z * 0.18;
+	VERTEX.x += sin(phase) * sway_amp * bend;
+	VERTEX.z += cos(phase * 0.82) * sway_amp * 0.65 * bend;
+}
+
+void fragment() {
+	vec4 tex = texture(albedo_tex, UV);
+	if (tex.a < 0.45) {
+		discard;
+	}
+	ALBEDO = tex.rgb * COLOR.rgb;
+	ROUGHNESS = 0.96;
+	SPECULAR = 0.0;
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	sm.set_shader_parameter("albedo_tex", tex)
+	sm.set_shader_parameter("sway_amp", sway_amp)
+	return sm
+
+
+func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
+	if terrain_mi == null or terrain_mi.mesh == null:
+		return
+	var arrays: Array = terrain_mi.mesh.surface_get_arrays(0)
+	if arrays.is_empty():
+		return
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	var has_idx: bool = not indices.is_empty()
+	var tri_count: int = (indices.size() / 3) if has_idx else (verts.size() / 3)
+	if tri_count <= 0:
+		return
+
+	var gxform: Transform3D = terrain_mi.global_transform
+	var gbasis: Basis = gxform.basis
+
+	# Build 6 distinct PS1 grass, leafy bush & wildflower species!
+	var species_names := ["tuft_low", "tall_stealth", "bush_twig", "reeds", "bush_leafy", "yellow_flowers"]
+	var meshes: Array[ArrayMesh] = [
+		_build_grass_clump_mesh(1.55, 0.82),
+		_build_grass_clump_mesh(1.85, 1.56),
+		_build_grass_clump_mesh(2.05, 1.72),
+		_build_grass_clump_mesh(1.55, 1.95),
+		_build_grass_clump_mesh(1.90, 1.38),
+		_build_grass_clump_mesh(1.05, 0.78),
+	]
+	var mats: Array[ShaderMaterial] = [
+		_make_ps1_grass_shader_mat(_generate_ps1_grass_texture("tuft_low", 501), 0.06),
+		_make_ps1_grass_shader_mat(_generate_ps1_grass_texture("tall_stealth", 502), 0.11),
+		_make_ps1_grass_shader_mat(_generate_ps1_grass_texture("bush_twig", 503), 0.07),
+		_make_ps1_grass_shader_mat(_generate_ps1_grass_texture("reeds", 504), 0.13),
+		_make_ps1_grass_shader_mat(_generate_ps1_leafy_bush_texture(505), 0.05),
+		_make_ps1_grass_shader_mat(_generate_ps1_yellow_flower_texture(506), 0.08),
+	]
+	var vis_ranges := [145.0, 190.0, 195.0, 185.0, 185.0, 140.0]
+
+	# 8x8 spatial chunk buckets across the 1024m x 1024m playable valley (128m per chunk!)
+	const GRID_N := 8
+	const HALF_MAP := 512.0
+	const CHUNK_SZ := 128.0
+	var chunk_xforms: Array = []
+	var chunk_colors: Array = []
+	for _c in range(GRID_N * GRID_N):
+		chunk_xforms.append([[], [], [], [], [], []])
+		chunk_colors.append([[], [], [], [], [], []])
+
+	stealth_grass_grid.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261222
+
+	var total_placed: int = 0
+	var sample_attempts: int = 120000
+	for _i in range(sample_attempts):
+		var ti: int = rng.randi() % tri_count
+		var i0: int = indices[ti * 3] if has_idx else (ti * 3)
+		var i1: int = indices[ti * 3 + 1] if has_idx else (ti * 3 + 1)
+		var i2: int = indices[ti * 3 + 2] if has_idx else (ti * 3 + 2)
+
+		var a: Vector3 = verts[i0]
+		var b: Vector3 = verts[i1]
+		var c: Vector3 = verts[i2]
+		# Uniform random barycentric sample on triangle
+		var r1: float = rng.randf()
+		var r2: float = rng.randf()
+		if r1 + r2 > 1.0:
+			r1 = 1.0 - r1
+			r2 = 1.0 - r2
+		var p: Vector3 = gxform * (a + (b - a) * r1 + (c - a) * r2)
+
+		# Keep inside playable 1km valley, above water, below high snowline
+		if absf(p.x) > 475.0 or absf(p.z) > 475.0:
+			continue
+		if p.y < 10.35 or p.y > 76.0:
+			continue
+		# Godot uses CW front-face winding so (b-a).cross(c-a) points downward; use absf(n.y)!
+		var n: Vector3 = (gbasis * (b - a).cross(c - a)).normalized()
+		if absf(n.y) < 0.76:
+			continue
+
+		# Keep immediate bonfire center, exact spawn spot & handcrafted Zone exclusions clear of meadow grass!
+		var d_vill: float = Vector2(p.x - 110.0, p.z - 70.0).length()
+		if d_vill < 14.0:
+			continue
+		if Vector2(p.x - SPAWN_X, p.z - SPAWN_Z).length() < 3.5:
+			continue
+		var in_zone_excl: bool = false
+		for ex in zone_grass_exclusions:
+			var dx_e: float = p.x - ex.x
+			var dz_e: float = p.z - ex.y
+			if dx_e * dx_e + dz_e * dz_e < ex.z * ex.z:
+				in_zone_excl = true
+				break
+		if in_zone_excl:
+			continue
+
+		# Natural Far Cry Primal clumping wave (creates dense stealth patches + grassy meadows)
+		var clump: float = sin(p.x * 0.068 + 0.4) * cos(p.z * 0.068 - 0.5) + sin((p.x - p.z) * 0.032) * 0.48
+		if clump < -0.65 and rng.randf() < 0.65:
+			continue
+
+		# Pick species by biome, elevation & clumping (including chunky leafy pixel bushes & yellow flowers!)
+		var by_map: float = -p.z
+		var is_wet: bool = (p.y < 14.5) or (p.x < 75.0 and by_map < -140.0 and p.y < 18.0)
+		var sp_idx: int = 0
+		if is_wet and rng.randf() < 0.58:
+			sp_idx = 3  # Riverbank / marsh reeds
+		elif clump > 0.34:
+			var roll: float = rng.randf()
+			sp_idx = 4 if roll < 0.28 else (2 if roll < 0.54 else 1)  # Chunky leafy bush + twig bush + tall stealth grass
+		elif clump > -0.05 and rng.randf() < 0.36:
+			sp_idx = 1  # Mid-density tall grass
+		elif rng.randf() < 0.085:
+			sp_idx = 5  # Bright golden-yellow wildflower pops!
+		else:
+			sp_idx = 0  # Low/medium spiky meadow tufts everywhere
+
+		var cx: int = clampi(int(floor((p.x + HALF_MAP) / CHUNK_SZ)), 0, GRID_N - 1)
+		var cz: int = clampi(int(floor((p.z + HALF_MAP) / CHUNK_SZ)), 0, GRID_N - 1)
+		var cidx: int = cz * GRID_N + cx
+		var chunk_ox: float = -HALF_MAP + (float(cx) + 0.5) * CHUNK_SZ
+		var chunk_oz: float = -HALF_MAP + (float(cz) + 0.5) * CHUNK_SZ
+
+		var scl_xz: float = rng.randf_range(0.80, 1.38)
+		var scl_y: float = rng.randf_range(0.82, 1.32)
+		var yaw: float = rng.randf_range(0.0, TAU)
+		var tilt_x: float = rng.randf_range(-0.10, 0.10)
+		var tilt_z: float = rng.randf_range(-0.10, 0.10)
+		var basis := Basis.from_euler(Vector3(tilt_x, yaw, tilt_z)).scaled(Vector3(scl_xz, scl_y, scl_xz))
+		# Store transform local to chunk center so visibility_range_end & frustum culling work accurately!
+		var xform := Transform3D(basis, Vector3(p.x - chunk_ox, p.y - 0.12, p.z - chunk_oz))
+
+		# Subtle per-clump earthy tint variation (olive, golden-dry, shaded moss)
+		var shade: float = rng.randf_range(0.84, 1.16)
+		var warm: float = rng.randf_range(0.92, 1.10)
+		var inst_col := Color(shade * warm, shade, shade * (2.0 - warm), 1.0)
+
+		chunk_xforms[cidx][sp_idx].append(xform)
+		chunk_colors[cidx][sp_idx].append(inst_col)
+		total_placed += 1
+
+		# Register tall stealth grass, twiggy shrubs & chunky leafy bushes into 4m spatial stealth grid
+		if sp_idx == 1 or sp_idx == 2 or sp_idx == 4:
+			var cell := Vector2i(int(floor(p.x * 0.25)), int(floor(p.z * 0.25)))
+			if not stealth_grass_grid.has(cell):
+				stealth_grass_grid[cell] = []
+			stealth_grass_grid[cell].append(Vector2(p.x, p.z))
+
+	var grass_root := Node3D.new()
+	grass_root.name = "PS1_Grass_Field"
+	add_child(grass_root)
+
+	var mm_nodes: int = 0
+	for cidx in range(GRID_N * GRID_N):
+		var cx_i: int = cidx % GRID_N
+		var cz_i: int = cidx / GRID_N
+		var chunk_ox: float = -HALF_MAP + (float(cx_i) + 0.5) * CHUNK_SZ
+		var chunk_oz: float = -HALF_MAP + (float(cz_i) + 0.5) * CHUNK_SZ
+		for sp_idx in range(6):
+			var xf_list: Array = chunk_xforms[cidx][sp_idx]
+			if xf_list.is_empty():
+				continue
+			var col_list: Array = chunk_colors[cidx][sp_idx]
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.use_colors = true
+			mm.mesh = meshes[sp_idx]
+			mm.instance_count = xf_list.size()
+			for j in range(xf_list.size()):
+				mm.set_instance_transform(j, xf_list[j])
+				mm.set_instance_color(j, col_list[j])
+
+			var mmi := MultiMeshInstance3D.new()
+			mmi.name = "Grass_%s_C%02d" % [species_names[sp_idx], cidx]
+			mmi.position = Vector3(chunk_ox, 0.0, chunk_oz)
+			mmi.multimesh = mm
+			mmi.material_override = mats[sp_idx]
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mmi.visibility_range_end = vis_ranges[sp_idx]
+			mmi.visibility_range_end_margin = 16.0
+			grass_root.add_child(mmi)
+			mm_nodes += 1
+
+	print("PS1 GRASS READY: total_clumps=", total_placed, " multimesh_chunks=", mm_nodes, " stealth_cells=", stealth_grass_grid.size())
+
+
+func _is_pos_in_stealth_grass(px: float, pz: float) -> bool:
+	var cx: int = int(floor(px * 0.25))
+	var cz: int = int(floor(pz * 0.25))
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var key := Vector2i(cx + dx, cz + dz)
+			if stealth_grass_grid.has(key):
+				var pts: Array = stealth_grass_grid[key]
+				for pt in pts:
+					if (pt as Vector2).distance_squared_to(Vector2(px, pz)) <= 3.4:
+						return true
+	return false

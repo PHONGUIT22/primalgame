@@ -1,0 +1,537 @@
+[gd_scene load_steps=18 format=3]
+
+[ext_resource type="PackedScene" path="res://assets/kits/ice/ice_wall_overhang.glb" id="1"]
+[ext_resource type="PackedScene" path="res://assets/kits/ice/ice_wall_sheer.glb" id="2"]
+[ext_resource type="PackedScene" path="res://assets/kits/ice/ice_arch_gate.glb" id="3"]
+[ext_resource type="PackedScene" path="res://assets/kits/ice/ice_pillar_spire.glb" id="4"]
+[ext_resource type="PackedScene" path="res://assets/kits/ice/ice_boulder_cluster.glb" id="5"]
+[ext_resource type="PackedScene" path="res://assets/kits/ice/ice_cave_portal.glb" id="6"]
+[ext_resource type="PackedScene" path="res://assets/kits/ice/hero_stag_remains.glb" id="7"]
+[ext_resource type="PackedScene" path="res://assets/kits/ice/hero_windbent_snow_pine.glb" id="8"]
+[ext_resource type="PackedScene" path="res://assets/props/poi_campfire.glb" id="9"]
+[ext_resource type="PackedScene" path="res://assets/props/prop_sleeping_mat.glb" id="10"]
+
+[sub_resource type="BoxShape3D" id="Box_Zone_Corridor1"]
+size = Vector3(54.0, 56.0, 86.0)
+
+[sub_resource type="BoxShape3D" id="Box_Zone_Corridor2"]
+size = Vector3(62.0, 56.0, 84.0)
+
+[sub_resource type="CylinderShape3D" id="Cyl_Zone_Basin"]
+height = 64.0
+radius = 52.0
+
+[sub_resource type="StandardMaterial3D" id="Mat_SnowFlake"]
+transparency = 1
+shading_mode = 0
+albedo_color = Color(0.92, 0.96, 1.0, 0.78)
+billboard_mode = 3
+billboard_keep_scale = true
+
+[sub_resource type="QuadMesh" id="Mesh_SnowFlake"]
+material = SubResource("Mat_SnowFlake")
+size = Vector2(0.18, 0.18)
+
+[sub_resource type="StandardMaterial3D" id="Mat_LightShaft"]
+transparency = 1
+blend_mode = 1
+cull_mode = 2
+depth_draw_mode = 2
+shading_mode = 0
+albedo_color = Color(0.62, 0.84, 1.0, 0.10)
+
+[sub_resource type="CylinderMesh" id="Mesh_LightShaft"]
+material = SubResource("Mat_LightShaft")
+top_radius = 2.6
+bottom_radius = 9.5
+height = 38.0
+radial_segments = 14
+cap_top = false
+cap_bottom = false
+
+[node name="Zone_Glacier_Canyon" type="Node3D"]
+metadata/grass_exclusions = [Vector3(26.0, -232.0, 34.0), Vector3(12.0, -272.0, 30.5), Vector3(-16.0, -310.0, 32.5), Vector3(-50.0, -344.0, 31.5), Vector3(-84.0, -374.0, 36.0), Vector3(-112.0, -396.0, 38.5), Vector3(-102.0, -390.0, 48.0)]
+metadata/zone_id = "zone_glacier_canyon"
+
+[node name="Gate" type="Node3D" parent="."]
+[node name="CorridorWalls" type="Node3D" parent="."]
+[node name="Basin" type="Node3D" parent="."]
+[node name="HeroProps" type="Node3D" parent="."]
+[node name="Details" type="Node3D" parent="."]
+[node name="Atmosphere" type="Node3D" parent="."]
+
+[node name="Glacier_Arch_Gate_Main" parent="Gate" instance=ExtResource("3")]
+position = Vector3(11.203, 29.780, -273.082)
+rotation = Vector3(0.0000, -2.5066, 0.0000)
+scale = Vector3(1.060, 1.080, 1.050)
+
+[node name="Gate_Flank_West_01" parent="Gate" instance=ExtResource("1")]
+position = Vector3(-1.403, 47.241, -260.688)
+rotation = Vector3(0.0600, 1.1668, 0.0000)
+scale = Vector3(1.180, 1.100, 1.150)
+
+[node name="Gate_Flank_West_02" parent="Gate" instance=ExtResource("2")]
+position = Vector3(-10.788, 49.568, -250.668)
+rotation = Vector3(0.0300, 1.0059, 0.0000)
+scale = Vector3(1.220, 1.180, 1.150)
+
+[node name="Gate_Flank_East_01" parent="Gate" instance=ExtResource("1")]
+position = Vector3(26.478, 41.534, -281.853)
+rotation = Vector3(0.0600, 0.1033, 0.0000)
+scale = Vector3(1.160, 1.080, 1.150)
+
+[node name="Gate_Flank_East_02" parent="Gate" instance=ExtResource("2")]
+position = Vector3(38.320, 26.083, -286.853)
+rotation = Vector3(0.0400, 0.3198, 0.0000)
+scale = Vector3(1.180, 1.120, 1.100)
+
+[node name="Gate_Spire_Left" parent="Gate" instance=ExtResource("4")]
+position = Vector3(5.800, 24.177, -261.027)
+rotation = Vector3(0.0500, 0.4500, -0.0600)
+scale = Vector3(1.050, 1.120, 1.050)
+
+[node name="Gate_Spire_Right" parent="Gate" instance=ExtResource("4")]
+position = Vector3(23.660, 35.055, -275.057)
+rotation = Vector3(0.0400, 2.3500, 0.0500)
+scale = Vector3(0.980, 1.080, 0.980)
+
+[node name="CanyonWall_West_00" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-3.992, 30.775, -275.463)
+rotation = Vector3(0.1056, 2.1377, 0.0229)
+scale = Vector3(1.177, 1.139, 1.147)
+
+[node name="Corridor_Spire_West_00" parent="Details" instance=ExtResource("4")]
+position = Vector3(-2.060, 26.103, -276.887)
+rotation = Vector3(0.0454, 2.8426, 0.0140)
+scale = Vector3(0.880, 0.880, 0.880)
+
+[node name="Corridor_Boulder_West_00" parent="Details" instance=ExtResource("5")]
+position = Vector3(-2.448, 26.542, -277.281)
+rotation = Vector3(-0.0013, 2.5832, 0.0415)
+scale = Vector3(0.783, 0.783, 0.783)
+
+[node name="CanyonWall_East_00" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(13.429, 27.817, -288.300)
+rotation = Vector3(0.0909, -0.8365, 0.0056)
+scale = Vector3(1.143, 1.246, 1.134)
+
+[node name="CanyonWall_West_01" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-12.783, 30.532, -287.391)
+rotation = Vector3(0.0804, 2.1541, 0.0047)
+scale = Vector3(1.078, 1.170, 1.086)
+
+[node name="CanyonWall_East_01" parent="CorridorWalls" instance=ExtResource("2")]
+position = Vector3(4.641, 28.012, -300.230)
+rotation = Vector3(0.0014, -0.8920, 0.0043)
+scale = Vector3(1.147, 1.125, 1.101)
+
+[node name="Corridor_Spire_East_01" parent="Details" instance=ExtResource("4")]
+position = Vector3(2.709, 28.345, -298.806)
+rotation = Vector3(-0.0153, 2.5856, 0.0103)
+scale = Vector3(0.761, 0.761, 0.761)
+
+[node name="Corridor_Boulder_East_01" parent="Details" instance=ExtResource("5")]
+position = Vector3(3.335, 27.903, -298.737)
+rotation = Vector3(-0.0443, 0.0658, -0.0091)
+scale = Vector3(1.017, 1.017, 1.017)
+
+[node name="CanyonWall_West_02" parent="CorridorWalls" instance=ExtResource("2")]
+position = Vector3(-21.583, 29.496, -299.313)
+rotation = Vector3(0.0071, 2.1305, 0.0247)
+scale = Vector3(1.111, 1.230, 1.041)
+
+[node name="Corridor_Spire_West_02" parent="Details" instance=ExtResource("4")]
+position = Vector3(-19.650, 30.718, -300.737)
+rotation = Vector3(0.0234, 1.3554, -0.0440)
+scale = Vector3(0.954, 0.954, 0.954)
+
+[node name="Corridor_Boulder_West_02" parent="Details" instance=ExtResource("5")]
+position = Vector3(-19.449, 29.773, -299.205)
+rotation = Vector3(0.0290, 5.9345, 0.0045)
+scale = Vector3(0.966, 0.966, 0.966)
+
+[node name="CanyonWall_East_02" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-4.139, 27.438, -312.166)
+rotation = Vector3(0.0720, -0.8903, 0.0188)
+scale = Vector3(1.225, 1.213, 1.101)
+
+[node name="CanyonWall_West_03" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-30.107, 29.500, -309.364)
+rotation = Vector3(0.0853, 2.2916, -0.0278)
+scale = Vector3(1.113, 1.222, 1.114)
+
+[node name="CanyonWall_East_03" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-15.364, 28.821, -324.107)
+rotation = Vector3(0.0834, -0.8484, -0.0184)
+scale = Vector3(1.108, 1.153, 1.107)
+
+[node name="Corridor_Spire_East_03" parent="Details" instance=ExtResource("4")]
+position = Vector3(-17.061, 33.274, -322.410)
+rotation = Vector3(-0.0256, 4.3440, -0.0364)
+scale = Vector3(0.731, 0.731, 0.731)
+
+[node name="Corridor_Boulder_East_03" parent="Details" instance=ExtResource("5")]
+position = Vector3(-18.291, 36.156, -319.465)
+rotation = Vector3(-0.0419, 1.4873, 0.0331)
+scale = Vector3(1.100, 1.100, 1.100)
+
+[node name="CanyonWall_West_04" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-40.238, 29.229, -320.187)
+rotation = Vector3(0.0736, 2.2762, 0.0214)
+scale = Vector3(1.211, 1.043, 1.081)
+
+[node name="Corridor_Spire_West_04" parent="Details" instance=ExtResource("4")]
+position = Vector3(-38.541, 34.392, -321.884)
+rotation = Vector3(0.0442, 3.6757, -0.0314)
+scale = Vector3(0.989, 0.989, 0.989)
+
+[node name="Corridor_Boulder_West_04" parent="Details" instance=ExtResource("5")]
+position = Vector3(-36.656, 37.007, -322.435)
+rotation = Vector3(0.0436, 4.0005, -0.0367)
+scale = Vector3(0.830, 0.830, 0.830)
+
+[node name="CanyonWall_East_04" parent="CorridorWalls" instance=ExtResource("2")]
+position = Vector3(-26.187, 29.095, -334.238)
+rotation = Vector3(0.0365, -0.7327, 0.0346)
+scale = Vector3(1.090, 1.101, 1.131)
+
+[node name="CanyonWall_West_05" parent="CorridorWalls" instance=ExtResource("2")]
+position = Vector3(-50.532, 29.395, -330.848)
+rotation = Vector3(0.0434, 2.4389, 0.0218)
+scale = Vector3(1.196, 1.029, 1.040)
+
+[node name="CanyonWall_East_05" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-36.848, 28.479, -344.532)
+rotation = Vector3(0.0996, -0.8166, 0.0233)
+scale = Vector3(1.196, 1.098, 1.161)
+
+[node name="Corridor_Spire_East_05" parent="Details" instance=ExtResource("4")]
+position = Vector3(-38.545, 35.905, -342.835)
+rotation = Vector3(0.0103, 1.5116, -0.0101)
+scale = Vector3(0.851, 0.851, 0.851)
+
+[node name="Corridor_Boulder_East_05" parent="Details" instance=ExtResource("5")]
+position = Vector3(-39.851, 39.059, -340.430)
+rotation = Vector3(0.0749, 6.2068, 0.0236)
+scale = Vector3(1.126, 1.126, 1.126)
+
+[node name="CanyonWall_West_06" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-61.193, 30.252, -340.223)
+rotation = Vector3(0.1099, 2.3697, -0.0115)
+scale = Vector3(1.223, 1.196, 1.115)
+
+[node name="Corridor_Spire_West_06" parent="Details" instance=ExtResource("4")]
+position = Vector3(-59.605, 36.572, -342.022)
+rotation = Vector3(-0.0518, 6.1700, -0.0281)
+scale = Vector3(0.921, 0.921, 0.921)
+
+[node name="Corridor_Boulder_West_06" parent="Details" instance=ExtResource("5")]
+position = Vector3(-59.391, 39.416, -343.259)
+rotation = Vector3(-0.0086, 3.9193, -0.0047)
+scale = Vector3(1.128, 1.128, 1.128)
+
+[node name="CanyonWall_East_06" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-47.646, 29.178, -355.576)
+rotation = Vector3(0.0564, -0.7503, 0.0352)
+scale = Vector3(1.089, 1.191, 1.039)
+
+[node name="CanyonWall_West_07" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-73.458, 30.888, -348.718)
+rotation = Vector3(0.1098, 2.4535, 0.0193)
+scale = Vector3(1.064, 1.101, 1.105)
+
+[node name="CanyonWall_East_07" parent="CorridorWalls" instance=ExtResource("2")]
+position = Vector3(-55.485, 35.763, -369.087)
+rotation = Vector3(0.0118, -0.6948, 0.0356)
+scale = Vector3(1.217, 1.255, 1.085)
+
+[node name="Corridor_Spire_East_07" parent="Details" instance=ExtResource("4")]
+position = Vector3(-59.190, 36.715, -364.888)
+rotation = Vector3(-0.0047, 3.9503, -0.0562)
+scale = Vector3(0.916, 0.916, 0.916)
+
+[node name="Corridor_Boulder_East_07" parent="Details" instance=ExtResource("5")]
+position = Vector3(-60.296, 41.833, -362.462)
+rotation = Vector3(-0.0281, 0.4495, -0.0415)
+scale = Vector3(0.884, 0.884, 0.884)
+
+[node name="CanyonWall_West_08" parent="CorridorWalls" instance=ExtResource("2")]
+position = Vector3(-85.913, 31.133, -356.998)
+rotation = Vector3(0.0091, 2.4295, -0.0050)
+scale = Vector3(1.209, 1.188, 1.041)
+
+[node name="Corridor_Spire_West_08" parent="Details" instance=ExtResource("4")]
+position = Vector3(-84.325, 35.518, -358.797)
+rotation = Vector3(0.0450, 2.8849, 0.0145)
+scale = Vector3(0.903, 0.903, 0.903)
+
+[node name="Corridor_Boulder_West_08" parent="Details" instance=ExtResource("5")]
+position = Vector3(-83.934, 35.988, -358.536)
+rotation = Vector3(0.0331, 4.3035, -0.0421)
+scale = Vector3(1.194, 1.194, 1.194)
+
+[node name="CanyonWall_East_08" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-67.368, 33.357, -378.015)
+rotation = Vector3(0.0659, -0.7080, -0.0186)
+scale = Vector3(1.108, 1.105, 1.165)
+
+[node name="CanyonWall_West_09" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-97.912, 31.174, -364.391)
+rotation = Vector3(0.1188, 2.5050, 0.0012)
+scale = Vector3(1.199, 1.103, 1.176)
+
+[node name="CanyonWall_East_09" parent="CorridorWalls" instance=ExtResource("1")]
+position = Vector3(-77.955, 35.942, -389.791)
+rotation = Vector3(0.0567, -0.7089, -0.0004)
+scale = Vector3(1.233, 1.228, 1.120)
+
+[node name="Corridor_Spire_East_09" parent="Details" instance=ExtResource("4")]
+position = Vector3(-79.438, 36.780, -387.904)
+rotation = Vector3(0.0192, 2.3047, -0.0160)
+scale = Vector3(0.882, 0.882, 0.882)
+
+[node name="Corridor_Boulder_East_09" parent="Details" instance=ExtResource("5")]
+position = Vector3(-79.365, 38.787, -386.393)
+rotation = Vector3(-0.0334, 3.4267, -0.0631)
+scale = Vector3(1.190, 1.190, 1.190)
+
+[node name="Glacier_Ice_Cave_Main" parent="Basin" instance=ExtResource("6")]
+position = Vector3(-112.000, 48.173, -396.000)
+rotation = Vector3(0.0000, 0.9048, 0.0000)
+scale = Vector3(1.160, 1.140, 1.160)
+
+[node name="Basin_Wall_00" parent="Basin" instance=ExtResource("2")]
+position = Vector3(-70.000, 39.917, -386.000)
+rotation = Vector3(0.0629, -1.5708, -0.0006)
+scale = Vector3(1.278, 1.297, 1.055)
+
+[node name="Basin_Wall_01" parent="Basin" instance=ExtResource("1")]
+position = Vector3(-73.751, 59.934, -400.000)
+rotation = Vector3(0.0703, -1.0472, -0.0278)
+scale = Vector3(1.288, 1.331, 1.090)
+
+[node name="Basin_Wall_02" parent="Basin" instance=ExtResource("2")]
+position = Vector3(-84.000, 64.889, -410.249)
+rotation = Vector3(0.0364, -0.5236, 0.0172)
+scale = Vector3(1.133, 1.150, 1.124)
+
+[node name="Basin_Wall_03" parent="Basin" instance=ExtResource("1")]
+position = Vector3(-98.000, 53.446, -414.000)
+rotation = Vector3(0.0333, -0.0000, 0.0054)
+scale = Vector3(1.124, 1.100, 1.077)
+
+[node name="Basin_Wall_06" parent="Basin" instance=ExtResource("2")]
+position = Vector3(-125.500, 47.053, -386.000)
+rotation = Vector3(0.0443, 1.5708, 0.0143)
+scale = Vector3(1.307, 1.170, 1.097)
+
+[node name="Basin_Wall_07" parent="Basin" instance=ExtResource("1")]
+position = Vector3(-122.249, 48.538, -372.000)
+rotation = Vector3(0.0501, 2.0944, 0.0213)
+scale = Vector3(1.259, 1.273, 1.213)
+
+[node name="Basin_Wall_08" parent="Basin" instance=ExtResource("2")]
+position = Vector3(-112.000, 47.026, -361.751)
+rotation = Vector3(0.0603, 2.6180, -0.0264)
+scale = Vector3(1.303, 1.136, 1.163)
+
+[node name="Basin_Wall_09" parent="Basin" instance=ExtResource("1")]
+position = Vector3(-98.000, 40.994, -358.000)
+rotation = Vector3(0.0265, 3.1416, 0.0203)
+scale = Vector3(1.208, 1.216, 1.126)
+
+[node name="Cave_Guard_Spire_L" parent="Basin" instance=ExtResource("4")]
+position = Vector3(-98.138, 47.150, -403.931)
+rotation = Vector3(0.0400, 0.8000, -0.0500)
+scale = Vector3(1.100, 1.150, 1.100)
+
+[node name="Cave_Guard_Spire_R" parent="Basin" instance=ExtResource("4")]
+position = Vector3(-116.426, 46.760, -380.656)
+rotation = Vector3(0.0500, 3.6000, 0.0500)
+scale = Vector3(1.050, 1.080, 1.050)
+
+[node name="IceCave_Campfire" parent="Basin" instance=ExtResource("9")]
+position = Vector3(-113.258, 48.453, -396.989)
+rotation = Vector3(0.0000, 0.9048, 0.0000)
+scale = Vector3(1.280, 1.280, 1.280)
+
+[node name="IceCave_SleepingMat" parent="Basin" instance=ExtResource("10")]
+position = Vector3(-116.757, 48.483, -397.067)
+rotation = Vector3(0.0000, 0.4548, 0.0000)
+scale = Vector3(1.120, 1.120, 1.120)
+
+[node name="Hero_Stag_Remains_Vista" parent="HeroProps" instance=ExtResource("7")]
+position = Vector3(-80.500, 44.276, -371.500)
+rotation = Vector3(0.0200, 1.1771, -0.0300)
+scale = Vector3(1.350, 1.350, 1.350)
+
+[node name="Approach_Stag_Warning" parent="HeroProps" instance=ExtResource("7")]
+position = Vector3(16.500, 26.858, -250.000)
+rotation = Vector3(0.0500, 0.5797, 0.0400)
+scale = Vector3(0.900, 0.900, 0.900)
+
+[node name="Windbent_SnowPine_00" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(35.000, 19.273, -218.000)
+rotation = Vector3(0.0483, 0.4000, 0.0095)
+scale = Vector3(1.050, 1.050, 1.050)
+
+[node name="Windbent_SnowPine_01" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(12.000, 21.390, -226.000)
+rotation = Vector3(0.0337, 2.2000, 0.0412)
+scale = Vector3(0.960, 0.960, 0.960)
+
+[node name="Windbent_SnowPine_02" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(36.500, 19.718, -246.000)
+rotation = Vector3(-0.0367, 5.1000, 0.0171)
+scale = Vector3(1.120, 1.120, 1.120)
+
+[node name="Windbent_SnowPine_03" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(0.500, 35.667, -248.000)
+rotation = Vector3(-0.0174, 1.3000, -0.0288)
+scale = Vector3(1.020, 1.020, 1.020)
+
+[node name="Windbent_SnowPine_04" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(29.000, 25.258, -261.000)
+rotation = Vector3(-0.0091, 3.7000, 0.0062)
+scale = Vector3(0.920, 0.920, 0.920)
+
+[node name="Windbent_SnowPine_05" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(-68.000, 45.473, -386.000)
+rotation = Vector3(-0.0311, 4.4000, 0.0147)
+scale = Vector3(1.080, 1.080, 1.080)
+
+[node name="Windbent_SnowPine_06" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(-95.000, 37.807, -359.000)
+rotation = Vector3(-0.0285, 1.1000, -0.0445)
+scale = Vector3(0.960, 0.960, 0.960)
+
+[node name="Windbent_SnowPine_07" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(-112.000, 41.672, -372.000)
+rotation = Vector3(-0.0147, 2.8000, -0.0092)
+scale = Vector3(1.020, 1.020, 1.020)
+
+[node name="Windbent_SnowPine_08" parent="HeroProps" instance=ExtResource("8")]
+position = Vector3(-86.000, 56.977, -405.000)
+rotation = Vector3(0.0250, 5.5000, -0.0348)
+scale = Vector3(0.940, 0.940, 0.940)
+
+[node name="Transition_IceBoulder_00" parent="Details" instance=ExtResource("5")]
+position = Vector3(34.000, 23.454, -228.000)
+rotation = Vector3(0.0044, 2.6614, 0.0071)
+scale = Vector3(0.850, 0.850, 0.850)
+
+[node name="Transition_IceBoulder_01" parent="Details" instance=ExtResource("5")]
+position = Vector3(16.500, 25.088, -236.000)
+rotation = Vector3(-0.0217, 0.1262, -0.0752)
+scale = Vector3(0.950, 0.950, 0.950)
+
+[node name="Transition_IceBoulder_02" parent="Details" instance=ExtResource("5")]
+position = Vector3(28.500, 25.575, -249.000)
+rotation = Vector3(-0.0531, 4.0629, 0.0101)
+scale = Vector3(1.100, 1.100, 1.100)
+
+[node name="Transition_IceBoulder_03" parent="Details" instance=ExtResource("5")]
+position = Vector3(5.500, 27.153, -257.000)
+rotation = Vector3(0.0210, 2.4443, 0.0792)
+scale = Vector3(1.180, 1.180, 1.180)
+
+[node name="Transition_IceBoulder_04" parent="Details" instance=ExtResource("5")]
+position = Vector3(23.000, 26.301, -265.000)
+rotation = Vector3(0.0427, 5.8626, -0.0439)
+scale = Vector3(1.050, 1.050, 1.050)
+
+[node name="Transition_IceBoulder_05" parent="Details" instance=ExtResource("5")]
+position = Vector3(-4.500, 31.753, -286.000)
+rotation = Vector3(-0.0326, 4.7857, 0.0268)
+scale = Vector3(0.920, 0.920, 0.920)
+
+[node name="Transition_IceBoulder_06" parent="Details" instance=ExtResource("5")]
+position = Vector3(-71.000, 42.454, -360.000)
+rotation = Vector3(-0.0009, 2.4979, -0.0050)
+scale = Vector3(0.880, 0.880, 0.880)
+
+[node name="Transition_IceBoulder_07" parent="Details" instance=ExtResource("5")]
+position = Vector3(-86.000, 45.451, -383.000)
+rotation = Vector3(-0.0707, 5.9111, 0.0447)
+scale = Vector3(0.940, 0.940, 0.940)
+
+[node name="ZoneAtmosphereArea" type="Area3D" parent="Atmosphere" groups=["zone_atmosphere"]]
+monitoring = true
+monitorable = false
+metadata/zone_name = "Hẻm Băng Bắc (Glacier Canyon)"
+metadata/fog_col = Color(0.46, 0.56, 0.66, 1.0)
+metadata/fog_den = 0.0068
+metadata/fog_scat = 0.22
+metadata/sun_col = Color(0.76, 0.85, 0.94, 1.0)
+metadata/sun_eng = 0.62
+metadata/amb_eng = 0.36
+metadata/sky_top = Color(0.18, 0.25, 0.34, 1.0)
+metadata/sky_hor = Color(0.48, 0.57, 0.66, 1.0)
+
+[node name="Shape_Corridor1" type="CollisionShape3D" parent="Atmosphere/ZoneAtmosphereArea"]
+position = Vector3(-16.00, 49.39, -310.00)
+rotation = Vector3(0.0, 0.52, 0.0)
+shape = SubResource("Box_Zone_Corridor1")
+
+[node name="Shape_Corridor2" type="CollisionShape3D" parent="Atmosphere/ZoneAtmosphereArea"]
+position = Vector3(-56.0, 54.83, -350.0)
+rotation = Vector3(0.0, 0.78, 0.0)
+shape = SubResource("Box_Zone_Corridor2")
+
+[node name="Shape_Basin" type="CollisionShape3D" parent="Atmosphere/ZoneAtmosphereArea"]
+position = Vector3(-98.0, 58.83, -386.0)
+shape = SubResource("Cyl_Zone_Basin")
+
+[node name="Canyon_Light_Shaft" type="MeshInstance3D" parent="Atmosphere"]
+position = Vector3(-72.00, 59.48, -362.00)
+rotation = Vector3(0.24, 0.42, -0.18)
+cast_shadow = 0
+mesh = SubResource("Mesh_LightShaft")
+
+[node name="Glacier_SkyGap_RimLight" type="OmniLight3D" parent="Atmosphere"]
+position = Vector3(-74.00, 51.98, -364.00)
+light_color = Color(0.76, 0.91, 1.0, 1.0)
+light_energy = 2.6
+omni_range = 36.0
+omni_attenuation = 1.4
+
+[node name="IceCave_Warm_HearthLight" type="OmniLight3D" parent="Atmosphere"]
+position = Vector3(-113.97, 50.42, -397.54)
+light_color = Color(1.0, 0.52, 0.16, 1.0)
+light_energy = 6.2
+omni_range = 28.0
+omni_attenuation = 1.35
+
+[node name="Snowfall_Corridor" type="CPUParticles3D" parent="Atmosphere"]
+position = Vector3(-16.00, 61.39, -310.00)
+amount = 220
+lifetime = 6.5
+preprocess = 4.0
+extra_cull_margin = 160.0
+mesh = SubResource("Mesh_SnowFlake")
+emission_shape = 3
+emission_box_extents = Vector3(36.0, 8.0, 48.0)
+direction = Vector3(0.18, -1.0, 0.22)
+spread = 22.0
+gravity = Vector3(0.4, -0.8, 0.5)
+initial_velocity_min = 2.2
+initial_velocity_max = 4.0
+scale_amount_min = 0.7
+scale_amount_max = 1.6
+
+[node name="Snowfall_Basin" type="CPUParticles3D" parent="Atmosphere"]
+position = Vector3(-84.00, 72.83, -374.00)
+amount = 260
+lifetime = 7.0
+preprocess = 4.0
+extra_cull_margin = 160.0
+mesh = SubResource("Mesh_SnowFlake")
+emission_shape = 3
+emission_box_extents = Vector3(44.0, 10.0, 44.0)
+direction = Vector3(0.15, -1.0, 0.18)
+spread = 25.0
+gravity = Vector3(0.35, -0.75, 0.4)
+initial_velocity_min = 2.0
+initial_velocity_max = 3.8
+scale_amount_min = 0.75
+scale_amount_max = 1.65
