@@ -17,6 +17,7 @@ extends CharacterBody3D
 # ==============================================================================
 
 const EnemyProjectileScript := preload("res://scripts/ai/enemy_projectile.gd")
+const AnimSmoother := preload("res://scripts/systems/anim_smoother.gd")
 
 signal enemy_died(enemy: Node)
 signal enemy_alerted(enemy: Node, target: Node3D)
@@ -38,15 +39,20 @@ enum State {
 enum WeaponKind { SPEAR, KNIFE, CLUB }
 
 const GRAVITY := 18.0
-const VISION_RANGE_DAY := 28.0
-const VISION_RANGE_NIGHT := 20.0
-const VISION_FOV_DOT := 0.42          # ~130 deg horizontal cone
-const CLOSE_PROXIMITY_R := 3.4
-const ALARM_RADIUS := 24.0
+const VISION_RANGE_DAY := 20.5
+const VISION_RANGE_NIGHT := 13.0
+const SEARCH_VISION_RANGE_DAY := 32.0
+const SEARCH_VISION_RANGE_NIGHT := 22.0
+const COMBAT_VISION_RANGE := 48.0
+const BOSS_COMBAT_VISION_RANGE := 62.0
+const VISION_FOV_DOT := 0.56          # ~112 deg natural forward vision cone (stealth-friendly flanking!)
+const CLOSE_PROXIMITY_R := 1.85       # Only standing brush-past triggers back-sense; crouch/prone can sneak right up!
+const ALARM_RADIUS := 18.5
 const LEASH_DISTANCE := 54.0
 const AI_ACTIVE_DIST := 96.0
 const AI_VIS_SLEEP_DIST := 124.0
 const AI_VIS_WAKE_DIST := 116.0
+const TORCH_LIGHT_LOD_DIST := 66.0
 
 # Configuration
 var enemy_class: String = "warrior"   # "warrior" | "tanker"
@@ -55,6 +61,35 @@ var display_name: String = "Udam Raider"
 var visual_scale: float = 1.0
 var max_hp: float = 85.0
 var hp: float = 85.0
+var is_elite_tanker: bool = false
+var is_boss: bool = false
+var is_cave_guard: bool = false
+var boss_title: String = "ULL — ICE CAVE WARLORD"
+var boss_mode: int = 0                # 0 = HEAVY CLUB, 1 = INFINITE SPEARS
+var boss_switch_timer: float = 9.5
+var boss_range_pressure: float = 0.0
+var boss_enraged: bool = false
+var boss_stagger_cd: float = 0.0
+var boss_hand_club: Node3D = null
+var boss_hand_spear: Node3D = null
+var boss_back_club: Node3D = null
+var boss_back_spear: Node3D = null
+var boss_aura_light: OmniLight3D = null
+var boss_has_cave_bounds: bool = false
+var boss_cave_origin: Vector3 = Vector3(-112.0, 48.5, -396.0)
+var boss_cave_mouth: Vector3 = Vector3(11.203, 29.780, -273.082)
+var boss_cave_exit_dir: Vector2 = Vector2(0.593, 0.805)
+var boss_corridor_waypoints: Array[Vector3] = []
+var boss_outside_cave_timer: float = 0.0
+var boss_returning_to_cave: bool = false
+var smoothed_steer_dir: Vector3 = Vector3.ZERO
+var can_carry_torch: bool = false
+var is_night_torch_lit: bool = false
+var night_torch_root: Node3D = null
+var night_torch_flame_outer: MeshInstance3D = null
+var night_torch_flame_inner: MeshInstance3D = null
+var night_torch_light: OmniLight3D = null
+var night_torch_phase: float = 0.0
 
 var home_pos: Vector3 = Vector3.ZERO
 var home_yaw: float = 0.0
@@ -83,6 +118,12 @@ var suspicion: float = 0.0             # 0..100
 var target_node: Node3D = null
 var last_known_pos: Vector3 = Vector3.ZERO
 var investigate_pos: Vector3 = Vector3.ZERO
+var search_origin_pos: Vector3 = Vector3.ZERO
+var search_duration: float = 4.2
+var search_sweeps_left: int = 0
+var search_fast: bool = false
+var last_hit_weapon_kind: String = ""
+var corpse_discovered_by_allies: bool = false
 var time_since_seen: float = 99.0
 var los_check_timer: float = 0.0
 var can_see_target: bool = false
@@ -120,19 +161,50 @@ func configure(cfg: Dictionary) -> void:
 	outpost = cfg.get("outpost", null)
 
 	enemy_class = String(cfg.get("enemy_class", "warrior"))
-	weapon_kind = int(cfg.get("weapon_kind", WeaponKind.SPEAR))
-	visual_scale = float(cfg.get("visual_scale", 1.16 if enemy_class == "tanker" else 1.0))
-	max_hp = float(cfg.get("max_hp", 185.0 if enemy_class == "tanker" else 85.0))
+	is_elite_tanker = bool(cfg.get("is_elite_tanker", false))
+	is_boss = bool(cfg.get("is_boss", false))
+	is_cave_guard = bool(cfg.get("is_cave_guard", false))
+	if is_boss:
+		enemy_class = "tanker"
+		boss_title = String(cfg.get("boss_title", "ULL — ICE CAVE WARLORD"))
+		boss_has_cave_bounds = true
+		if cfg.has("boss_cave_origin"):
+			boss_cave_origin = cfg.get("boss_cave_origin", Vector3(-112.0, 48.5, -396.0))
+		if cfg.has("boss_cave_mouth"):
+			boss_cave_mouth = cfg.get("boss_cave_mouth", Vector3(11.203, 29.780, -273.082))
+		var raw_dir: Vector2 = cfg.get("boss_cave_exit_dir", boss_cave_exit_dir)
+		boss_cave_exit_dir = raw_dir.normalized() if raw_dir.length_squared() > 0.001 else Vector2(0.593, 0.805)
+		boss_corridor_waypoints.clear()
+		var raw_cw: Variant = cfg.get("boss_corridor_waypoints", [])
+		if raw_cw is Array:
+			for wp in raw_cw:
+				if wp is Vector3:
+					boss_corridor_waypoints.append(wp)
+	weapon_kind = int(cfg.get("weapon_kind", WeaponKind.CLUB if is_boss else WeaponKind.SPEAR))
+	var def_scale: float = 1.44 if is_boss else (1.26 if is_elite_tanker else (1.16 if enemy_class == "tanker" else 1.0))
+	var def_hp: float = 1200.0 if is_boss else (320.0 if is_elite_tanker else (185.0 if enemy_class == "tanker" else 85.0))
+	visual_scale = float(cfg.get("visual_scale", def_scale))
+	max_hp = float(cfg.get("max_hp", def_hp))
 	hp = max_hp
 	if cfg.has("display_name"):
 		display_name = String(cfg["display_name"])
 	else:
-		if enemy_class == "tanker":
+		if is_boss:
+			display_name = "Ull — Ice Cave Warlord"
+		elif is_elite_tanker:
+			display_name = "Udam Heavy Juggernaut"
+		elif enemy_class == "tanker":
 			display_name = "Udam Tanker"
 		elif weapon_kind == WeaponKind.KNIFE:
-			display_name = "Udam Raider (Dao)"
+			display_name = "Udam Raider (Knife)"
 		else:
-			display_name = "Udam Raider (Lao)"
+			display_name = "Udam Raider (Spear)"
+
+	if cfg.has("can_carry_torch"):
+		can_carry_torch = bool(cfg["can_carry_torch"]) and (enemy_class == "warrior") and (not is_boss)
+	else:
+		can_carry_torch = (enemy_class == "warrior") and (not is_boss) and (abs(name.hash()) % 100 < 45)
+	night_torch_phase = randf_range(0.0, TAU)
 
 	home_pos = cfg.get("home_pos", global_position)
 	home_yaw = float(cfg.get("home_yaw", rotation.y))
@@ -144,7 +216,7 @@ func configure(cfg: Dictionary) -> void:
 			if pt is Vector3:
 				patrol_points.append(pt)
 				max_span = maxf(max_span, home_pos.distance_to(pt))
-	leash_radius = maxf(LEASH_DISTANCE, max_span + 40.0)
+	leash_radius = 240.0 if is_boss else maxf(LEASH_DISTANCE, max_span + 40.0)
 
 	flank_dir = 1.0 if randf() > 0.5 else -1.0
 	los_check_timer = randf_range(0.0, 0.12)
@@ -152,7 +224,13 @@ func configure(cfg: Dictionary) -> void:
 	# Core metadata (compatible with caveman_player.gd HP bar, blood decals & group queries!)
 	add_to_group("demo_mobs")
 	add_to_group("demo_enemies")
+	if is_boss:
+		add_to_group("demo_bosses")
 	set_meta("enemy_class", enemy_class)
+	set_meta("is_elite_tanker", is_elite_tanker)
+	set_meta("is_boss", is_boss)
+	set_meta("is_cave_guard", is_cave_guard)
+	set_meta("boss_title", boss_title)
 	set_meta("weapon_kind", weapon_kind)
 	set_meta("display_name", display_name)
 	set_meta("max_hp", max_hp)
@@ -160,6 +238,7 @@ func configure(cfg: Dictionary) -> void:
 	set_meta("meat_yield", 0)
 	set_meta("is_dead", false)
 	set_meta("skinned", true)
+	set_meta("corpse_looted", false)
 	set_meta("base_y", home_pos.y)
 
 	floor_max_angle = deg_to_rad(52.0)
@@ -171,7 +250,9 @@ func configure(cfg: Dictionary) -> void:
 
 	global_position = home_pos
 	rotation = Vector3(0.0, home_yaw, 0.0)
+	smoothed_steer_dir = Vector3(sin(home_yaw), 0.0, cos(home_yaw))
 	stuck_anchor_pos = home_pos
+	reset_physics_interpolation()
 
 	if game_flow != null:
 		if game_flow.has_method("register_enemy"):
@@ -183,6 +264,14 @@ func configure(cfg: Dictionary) -> void:
 		_enter_state(State.PATROL)
 	else:
 		_enter_state(State.GUARD)
+
+	# Immediately LOD-sleep distant Udam (>148m from player) on frame 0 to lock 60 FPS!
+	if player != null and is_instance_valid(player):
+		var dx0: float = home_pos.x - player.global_position.x
+		var dz0: float = home_pos.z - player.global_position.z
+		if (dx0 * dx0 + dz0 * dz0) > (148.0 * 148.0):
+			_set_lod_culled(true)
+			lod_sleep_timer = randf_range(0.08, 0.45)
 
 
 func _build_colliders() -> void:
@@ -235,13 +324,19 @@ func _build_model(model_path: String, weapon_path: String) -> void:
 	if main != null and main.has_method("_apply_ps1_materials_recursive"):
 		main.call("_apply_ps1_materials_recursive", inst)
 
-	# Attach weapon into Mixamo RightHand socket
+	# Visual warlord distinction: dark iron-crimson war paint for Elite Heavy Tankers & Final Boss!
+	if is_boss or is_elite_tanker:
+		_apply_warlord_tint(inst, is_boss)
+
+	# Attach weapon(s) into Mixamo RightHand (+ BackHolster for Final Boss Club <-> Infinite Spear swapping!)
 	var skel := _find_first_type(inst, "Skeleton3D") as Skeleton3D
-	if skel != null and weapon_path != "" and ResourceLoader.exists(weapon_path):
+	if skel != null:
 		var bname := "mixamorig:RightHand"
 		if skel.find_bone(bname) == -1:
 			bname = "mixamorig_RightHand"
-		if skel.find_bone(bname) != -1:
+		if is_boss and skel.find_bone(bname) != -1:
+			_setup_boss_weapons(skel, bname)
+		elif weapon_path != "" and ResourceLoader.exists(weapon_path) and skel.find_bone(bname) != -1:
 			var ba := BoneAttachment3D.new()
 			ba.name = "EnemyWeaponSocket"
 			ba.bone_name = bname
@@ -252,24 +347,309 @@ func _build_model(model_path: String, weapon_path: String) -> void:
 				var w_inst := wps.instantiate() as Node3D
 				w_inst.position = Vector3(0.0, 0.05, 0.0)
 				w_inst.rotation_degrees = Vector3.ZERO
+				if is_elite_tanker:
+					w_inst.scale = Vector3.ONE * 1.12
 				ba.add_child(w_inst)
 				if main != null and main.has_method("_apply_ps1_materials_recursive"):
 					main.call("_apply_ps1_materials_recursive", w_inst)
 
+	# Build off-hand burning tribal torch for designated nighttime torchbearers!
+	if can_carry_torch:
+		_build_night_torch(skel)
+
 	anim_player = _find_first_type(inst, "AnimationPlayer") as AnimationPlayer
 	if anim_player != null:
-		for ln in ["Idle", "Walk", "Run", "Spear_Idle", "Spear_Walk", "Spear_Run", "Club_Idle", "Club_Walk", "Club_Run"]:
-			if anim_player.has_animation(ln):
-				anim_player.get_animation(ln).loop_mode = Animation.LOOP_LINEAR
+		# For the Final Boss, copy Spear animations from enemy_warrior_animated.glb onto the Tanker skeleton!
+		if is_boss:
+			_inject_boss_spear_animations(anim_player)
+		var loop_names: Array[String] = ["Idle", "Walk", "Run", "Spear_Idle", "Spear_Walk", "Spear_Run", "Club_Idle", "Club_Walk", "Club_Run"]
+		AnimSmoother.smooth_looping_animations(anim_player, loop_names, 2)
 		for on in ["Attack", "Knife_Slash", "Spear_Thrust", "Spear_Throw", "Club_Smash", "Club_Swing", "Hit_React", "Death"]:
 			if anim_player.has_animation(on):
 				anim_player.get_animation(on).loop_mode = Animation.LOOP_NONE
+	if is_boss:
+		_set_boss_mode(0, false)
+
+
+func _apply_warlord_tint(root_node: Node, boss_style: bool) -> void:
+	var tint := Color(0.74, 0.52, 0.48) if boss_style else Color(0.78, 0.72, 0.70)
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			var sc: int = mi.mesh.get_surface_count() if mi.mesh != null else 0
+			for si in range(sc):
+				var mat := mi.get_active_material(si)
+				if mat is StandardMaterial3D:
+					var sm := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+					sm.albedo_color = sm.albedo_color * tint
+					if boss_style and ("Armor" in String(mi.name) or "Gear" in String(mi.name)):
+						sm.emission_enabled = true
+						sm.emission = Color(0.45, 0.10, 0.04)
+						sm.emission_energy_multiplier = 0.45
+					mi.set_surface_override_material(si, sm)
+
+
+func _setup_boss_weapons(skel: Skeleton3D, hand_bone: String) -> void:
+	var ba_hand := BoneAttachment3D.new()
+	ba_hand.name = "EnemyWeaponSocket"
+	ba_hand.bone_name = hand_bone
+	ba_hand.override_pose = false
+	skel.add_child(ba_hand)
+
+	var club_ps := load("res://assets/weapons/weapon_heavy_club.glb") as PackedScene if ResourceLoader.exists("res://assets/weapons/weapon_heavy_club.glb") else null
+	var spear_ps := load("res://assets/weapons/weapon_stone_spear.glb") as PackedScene if ResourceLoader.exists("res://assets/weapons/weapon_stone_spear.glb") else null
+
+	if club_ps != null:
+		boss_hand_club = club_ps.instantiate() as Node3D
+		boss_hand_club.name = "BossHandClub"
+		boss_hand_club.position = Vector3(0.0, 0.06, 0.0)
+		boss_hand_club.scale = Vector3.ONE * 1.18
+		ba_hand.add_child(boss_hand_club)
+		if main != null and main.has_method("_apply_ps1_materials_recursive"):
+			main.call("_apply_ps1_materials_recursive", boss_hand_club)
+	if spear_ps != null:
+		boss_hand_spear = spear_ps.instantiate() as Node3D
+		boss_hand_spear.name = "BossHandSpear"
+		boss_hand_spear.position = Vector3(0.0, 0.06, 0.0)
+		boss_hand_spear.scale = Vector3.ONE * 1.18
+		boss_hand_spear.visible = false
+		ba_hand.add_child(boss_hand_spear)
+		if main != null and main.has_method("_apply_ps1_materials_recursive"):
+			main.call("_apply_ps1_materials_recursive", boss_hand_spear)
+
+	var back_bone := "mixamorig_Spine2"
+	if skel.find_bone(back_bone) == -1:
+		back_bone = "mixamorig:Spine2"
+	if skel.find_bone(back_bone) != -1:
+		var ba_back := BoneAttachment3D.new()
+		ba_back.name = "EnemyBackWeaponSocket"
+		ba_back.bone_name = back_bone
+		ba_back.override_pose = false
+		skel.add_child(ba_back)
+		if club_ps != null:
+			boss_back_club = club_ps.instantiate() as Node3D
+			boss_back_club.name = "BossBackClub"
+			boss_back_club.position = Vector3(0.04, 0.05, -0.26)
+			boss_back_club.rotation_degrees = Vector3(12.0, 0.0, 38.0)
+			boss_back_club.scale = Vector3.ONE * 1.08
+			boss_back_club.visible = false
+			ba_back.add_child(boss_back_club)
+		if spear_ps != null:
+			boss_back_spear = spear_ps.instantiate() as Node3D
+			boss_back_spear.name = "BossBackSpear"
+			boss_back_spear.position = Vector3(-0.04, 0.04, -0.26)
+			boss_back_spear.rotation_degrees = Vector3(10.0, 0.0, -34.0)
+			boss_back_spear.scale = Vector3.ONE * 1.10
+			boss_back_spear.visible = true
+			ba_back.add_child(boss_back_spear)
+
+	boss_aura_light = OmniLight3D.new()
+	boss_aura_light.name = "BossWarlordGlow"
+	boss_aura_light.position = Vector3(0.0, 1.85, 0.2)
+	boss_aura_light.light_color = Color(1.0, 0.36, 0.14)
+	boss_aura_light.light_energy = 1.6
+	boss_aura_light.omni_range = 7.5
+	boss_aura_light.shadow_enabled = false
+	add_child(boss_aura_light)
+
+
+func _inject_boss_spear_animations(target_ap: AnimationPlayer) -> void:
+	const WARRIOR_PATH := "res://assets/characters/enemy_warrior_animated.glb"
+	if not ResourceLoader.exists(WARRIOR_PATH):
+		return
+	var w_ps := load(WARRIOR_PATH) as PackedScene
+	if w_ps == null:
+		return
+	var w_inst := w_ps.instantiate()
+	var w_ap := _find_first_type(w_inst, "AnimationPlayer") as AnimationPlayer
+	if w_ap != null and target_ap.has_animation_library(""):
+		var cloned_lib := target_ap.get_animation_library("").duplicate() as AnimationLibrary
+		target_ap.remove_animation_library("")
+		target_ap.add_animation_library("", cloned_lib)
+		for aname in ["Spear_Idle", "Spear_Walk", "Spear_Run", "Spear_Thrust", "Spear_Throw"]:
+			if w_ap.has_animation(aname) and not cloned_lib.has_animation(aname):
+				var dup := w_ap.get_animation(aname).duplicate() as Animation
+				for ti in range(dup.get_track_count()):
+					var tp: String = String(dup.track_get_path(ti))
+					if "Armature_Enemy_Warrior" in tp:
+						dup.track_set_path(ti, NodePath(tp.replace("Armature_Enemy_Warrior", "Armature_Enemy_Tanker")))
+				cloned_lib.add_animation(aname, dup)
+	w_inst.free()
+
+
+func _set_boss_mode(new_mode: int, announce: bool = true) -> void:
+	if not is_boss:
+		return
+	boss_mode = new_mode
+	weapon_kind = WeaponKind.SPEAR if boss_mode == 1 else WeaponKind.CLUB
+	set_meta("weapon_kind", weapon_kind)
+	boss_switch_timer = 7.5 if boss_enraged else 10.5
+	boss_range_pressure = 0.0
+	if boss_hand_club != null:
+		boss_hand_club.visible = (boss_mode == 0)
+	if boss_hand_spear != null:
+		boss_hand_spear.visible = (boss_mode == 1)
+	if boss_back_club != null:
+		boss_back_club.visible = (boss_mode == 1)
+	if boss_back_spear != null:
+		boss_back_spear.visible = (boss_mode == 0)
+	if boss_mode == 1:
+		throw_cooldown = minf(throw_cooldown, 0.55)
+	if announce and main != null and main.has_method("show_toast") and player != null and global_position.distance_to(player.global_position) <= 58.0:
+		var msg: String = "ULL DRAWS HIS WAR SPEARS!" if boss_mode == 1 else "ULL RAISES HIS HEAVY CLUB!"
+		main.call("show_toast", msg, Color(1.0, 0.56, 0.24))
+
+
+func _build_night_torch(skel: Skeleton3D) -> void:
+	var attach_parent: Node3D = model_holder
+	if skel != null:
+		var lb_name := "mixamorig_LeftHand"
+		if skel.find_bone(lb_name) == -1:
+			lb_name = "mixamorig:LeftHand"
+		if skel.find_bone(lb_name) != -1:
+			var ba := BoneAttachment3D.new()
+			ba.name = "EnemyTorchSocket"
+			ba.bone_name = lb_name
+			ba.override_pose = false
+			skel.add_child(ba)
+			attach_parent = ba
+
+	night_torch_root = Node3D.new()
+	night_torch_root.name = "EnemyNightTorch"
+	if attach_parent == model_holder:
+		night_torch_root.position = Vector3(-0.34, 1.18, 0.28)
+	else:
+		night_torch_root.position = Vector3(0.0, 0.06, 0.04)
+		night_torch_root.rotation_degrees = Vector3(14.0, 0.0, 12.0)
+	night_torch_root.visible = false
+	attach_parent.add_child(night_torch_root)
+
+	# Charred wooden torch shaft
+	var shaft_mi := MeshInstance3D.new()
+	var shaft_cyl := CylinderMesh.new()
+	shaft_cyl.top_radius = 0.032
+	shaft_cyl.bottom_radius = 0.022
+	shaft_cyl.height = 0.66
+	shaft_cyl.radial_segments = 6
+	shaft_mi.mesh = shaft_cyl
+	shaft_mi.position = Vector3(0.0, 0.24, 0.0)
+	shaft_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var shaft_mat := StandardMaterial3D.new()
+	shaft_mat.albedo_color = Color(0.24, 0.14, 0.08)
+	shaft_mat.roughness = 0.95
+	shaft_mi.material_override = shaft_mat
+	night_torch_root.add_child(shaft_mi)
+
+	# Pitch-wrapped glowing coal head
+	var head_mi := MeshInstance3D.new()
+	var head_sph := SphereMesh.new()
+	head_sph.radius = 0.068
+	head_sph.height = 0.14
+	head_sph.radial_segments = 7
+	head_sph.rings = 4
+	head_mi.mesh = head_sph
+	head_mi.position = Vector3(0.0, 0.58, 0.0)
+	head_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var head_mat := StandardMaterial3D.new()
+	head_mat.albedo_color = Color(0.18, 0.08, 0.04)
+	head_mat.emission_enabled = true
+	head_mat.emission = Color(1.0, 0.36, 0.06)
+	head_mat.emission_energy_multiplier = 2.4
+	head_mi.material_override = head_mat
+	night_torch_root.add_child(head_mi)
+
+	# Outer blazing orange flame cone (unshaded additive so patrol torches glow visibly across hills!)
+	night_torch_flame_outer = MeshInstance3D.new()
+	var f_out := CylinderMesh.new()
+	f_out.top_radius = 0.008
+	f_out.bottom_radius = 0.095
+	f_out.height = 0.36
+	f_out.radial_segments = 6
+	night_torch_flame_outer.mesh = f_out
+	night_torch_flame_outer.position = Vector3(0.0, 0.76, 0.0)
+	night_torch_flame_outer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var f_out_mat := StandardMaterial3D.new()
+	f_out_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	f_out_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	f_out_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	f_out_mat.albedo_color = Color(1.0, 0.44, 0.06, 0.92)
+	night_torch_flame_outer.material_override = f_out_mat
+	night_torch_root.add_child(night_torch_flame_outer)
+
+	# Inner incandescent gold core flame
+	night_torch_flame_inner = MeshInstance3D.new()
+	var f_in := CylinderMesh.new()
+	f_in.top_radius = 0.004
+	f_in.bottom_radius = 0.052
+	f_in.height = 0.24
+	f_in.radial_segments = 6
+	night_torch_flame_inner.mesh = f_in
+	night_torch_flame_inner.position = Vector3(0.0, 0.71, 0.0)
+	night_torch_flame_inner.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var f_in_mat := StandardMaterial3D.new()
+	f_in_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	f_in_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	f_in_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	f_in_mat.albedo_color = Color(1.0, 0.94, 0.58, 0.96)
+	night_torch_flame_inner.material_override = f_in_mat
+	night_torch_root.add_child(night_torch_flame_inner)
+
+	# GPU-LOD warm local torch OmniLight3D (only active within 66m at night -> locked 60 FPS!)
+	night_torch_light = OmniLight3D.new()
+	night_torch_light.name = "EnemyTorchLight"
+	night_torch_light.position = Vector3(0.0, 0.80, 0.0)
+	night_torch_light.light_color = Color(1.0, 0.54, 0.16)
+	night_torch_light.light_energy = 3.2
+	night_torch_light.omni_range = 15.5
+	night_torch_light.shadow_enabled = false
+	night_torch_light.visible = false
+	night_torch_root.add_child(night_torch_light)
+
+
+func is_carrying_lit_torch() -> bool:
+	return is_night_torch_lit and state != State.DEAD
+
+
+func _update_night_torch(delta: float, dist2_to_player: float) -> void:
+	if not can_carry_torch or night_torch_root == null:
+		is_night_torch_lit = false
+		return
+	var should_light: bool = false
+	if state != State.DEAD and main != null:
+		var nf: float = float(main.get("cur_night_factor"))
+		var tod: float = float(main.get("time_of_day"))
+		should_light = (nf >= 0.40) or (tod >= 18.8 or tod < 5.6)
+
+	is_night_torch_lit = should_light
+	night_torch_root.visible = should_light
+	if not should_light:
+		if night_torch_light != null:
+			night_torch_light.visible = false
+		return
+
+	night_torch_phase += delta
+	var wave: float = 0.88 + 0.10 * sin(night_torch_phase * 14.5) + 0.06 * cos(night_torch_phase * 23.0)
+	if night_torch_flame_outer != null:
+		night_torch_flame_outer.scale = Vector3(0.92 + 0.14 * sin(night_torch_phase * 17.0), 0.90 + 0.22 * wave, 0.92 + 0.14 * cos(night_torch_phase * 15.0))
+	if night_torch_flame_inner != null:
+		night_torch_flame_inner.scale = Vector3(0.94 + 0.10 * cos(night_torch_phase * 20.0), 0.92 + 0.18 * wave, 0.94 + 0.10 * sin(night_torch_phase * 18.0))
+	if night_torch_light != null:
+		var light_on: bool = (not is_lod_culled) and (dist2_to_player <= TORCH_LIGHT_LOD_DIST * TORCH_LIGHT_LOD_DIST)
+		night_torch_light.visible = light_on
+		if light_on:
+			night_torch_light.light_energy = 3.2 * wave
 
 
 func _build_alert_indicator() -> void:
 	alert_label = Label3D.new()
 	alert_label.name = "AlertIndicator"
-	if ResourceLoader.exists("res://assets/ui/fonts/primal_serif_bold.ttf"):
+	if ResourceLoader.exists("res://assets/ui/fonts/SpecialElite-Regular.ttf"):
+		alert_label.font = load("res://assets/ui/fonts/SpecialElite-Regular.ttf") as Font
+	elif ResourceLoader.exists("res://assets/ui/fonts/primal_serif_bold.ttf"):
 		alert_label.font = load("res://assets/ui/fonts/primal_serif_bold.ttf") as Font
 	alert_label.position = Vector3(0.0, (2.42 if enemy_class == "tanker" else 2.24) * visual_scale + 0.18, 0.0)
 	alert_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -323,14 +703,19 @@ func _set_lod_culled(culled: bool) -> void:
 	visible = not culled
 	if anim_player != null and is_instance_valid(anim_player):
 		anim_player.active = not culled
-	if culled and alert_label != null:
-		alert_label.visible = false
+	if culled:
+		if alert_label != null:
+			alert_label.visible = false
+		if night_torch_light != null:
+			night_torch_light.visible = false
 
 
 func force_alert_on(target: Node3D) -> void:
 	if state == State.DEAD or target == null or not is_instance_valid(target):
 		return
 	_set_lod_culled(false)
+	boss_returning_to_cave = false
+	boss_outside_cave_timer = 0.0
 	target_node = target
 	last_known_pos = target.global_position
 	suspicion = 100.0
@@ -352,19 +737,53 @@ func reset_to_home() -> void:
 	suspicion = 0.0
 	time_since_seen = 99.0
 	can_see_target = false
+	boss_returning_to_cave = false
+	boss_outside_cave_timer = 0.0
 	knockback_vel = Vector3.ZERO
 	velocity = Vector3.ZERO
 	global_position = home_pos
 	rotation = Vector3(0.0, home_yaw, 0.0)
+	smoothed_steer_dir = Vector3(sin(home_yaw), 0.0, cos(home_yaw))
 	patrol_idx = 0
+	reset_physics_interpolation()
 	_enter_state(State.PATROL if not patrol_points.is_empty() else State.GUARD)
+
+
+func _clear_stuck_weapons() -> void:
+	# Remove any stuck spear/knife BoneAttachment3D sockets (StuckWeaponSocket) or reparented stuck weapons
+	var to_free: Array[Node] = []
+	var stack: Array[Node] = [self]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			if ch is BoneAttachment3D and String(ch.name).begins_with("StuckWeaponSocket"):
+				to_free.append(ch)
+			elif ch is Node3D and bool(ch.get_meta("stuck", false)):
+				to_free.append(ch)
+			else:
+				stack.append(ch)
+	for node in to_free:
+		if is_instance_valid(node):
+			node.queue_free()
 
 
 func revive_at_home() -> void:
 	_release_token()
+	_clear_stuck_weapons()
 	hp = max_hp
 	set_meta("hp", hp)
 	set_meta("is_dead", false)
+	set_meta("corpse_looted", false)
+	corpse_discovered_by_allies = false
+	last_hit_weapon_kind = ""
+	boss_enraged = false
+	boss_stagger_cd = 0.0
+	boss_returning_to_cave = false
+	boss_outside_cave_timer = 0.0
+	if is_boss:
+		_set_boss_mode(0, false)
+		if boss_aura_light != null:
+			boss_aura_light.visible = true
 	loot_dropped = false
 	collision_layer = 1
 	collision_mask = 1
@@ -384,7 +803,9 @@ func revive_at_home() -> void:
 	velocity = Vector3.ZERO
 	global_position = home_pos
 	rotation = Vector3(0.0, home_yaw, 0.0)
+	smoothed_steer_dir = Vector3(sin(home_yaw), 0.0, cos(home_yaw))
 	patrol_idx = 0
+	reset_physics_interpolation()
 	state = State.GUARD
 	_enter_state(State.PATROL if not patrol_points.is_empty() else State.GUARD)
 
@@ -407,6 +828,7 @@ func revive_at_safe_spot(avoid_pos: Vector3, min_dist: float = 44.0) -> void:
 		else:
 			var gy: float = float(main.call("_mob_ground_height_at", nx, nz, home_pos.y))
 			global_position = Vector3(nx, gy + 0.08, nz)
+		reset_physics_interpolation()
 
 
 func relocate_patrol(new_home: Vector3, new_patrol: Array[Vector3]) -> void:
@@ -418,19 +840,20 @@ func relocate_patrol(new_home: Vector3, new_patrol: Array[Vector3]) -> void:
 	var max_span: float = 0.0
 	for pt in patrol_points:
 		max_span = maxf(max_span, home_pos.distance_to(pt))
-	leash_radius = maxf(LEASH_DISTANCE, max_span + 40.0)
+	leash_radius = 240.0 if is_boss else maxf(LEASH_DISTANCE, max_span + 40.0)
 	global_position = new_home
 	stuck_anchor_pos = new_home
 	chase_stuck_anchor = new_home
 	velocity = Vector3.ZERO
 	suspicion = 0.0
 	wall_slide_timer = 0.0
+	reset_physics_interpolation()
 	_set_lod_culled(false)
 	_enter_state(State.PATROL if not patrol_points.is_empty() else State.GUARD)
 
 
 func enter_takedown_victim(attacker: Node3D) -> void:
-	if state == State.DEAD:
+	if state == State.DEAD or is_boss or is_elite_tanker or enemy_class == "tanker":
 		return
 	_set_lod_culled(false)
 	is_takedown_locked = true
@@ -449,15 +872,27 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 	var base_dmg: float = float(hit_info.get("damage", 0.0))
 	var is_hs: bool = bool(hit_info.get("is_headshot", String(hit_info.get("hit_zone", "")) == "head"))
 	var weapon_k: String = String(hit_info.get("weapon_kind", "generic"))
+	last_hit_weapon_kind = weapon_k
 	var attacker: Node3D = hit_info.get("attacker", player)
 	var push_dir: Vector3 = hit_info.get("push_dir", Vector3.ZERO)
 
-	# Stealth bonus (1.35x) if Udam hasn't entered active combat yet!
-	var stealth_strike: bool = (state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]) and (weapon_k != "pebble")
+	# Stealth bonus (1.35x) if Udam hasn't entered active combat yet (Final Boss resists stealth 1-shots)!
+	var stealth_strike: bool = (not is_boss) and (state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]) and (weapon_k != "pebble")
 	var final_dmg: float = base_dmg * (1.35 if stealth_strike else 1.0)
+	if is_boss and not is_hs and weapon_k != "thrown_spear":
+		final_dmg *= 0.80
+	elif is_elite_tanker and not is_hs and weapon_k != "thrown_spear":
+		final_dmg *= 0.78
 
 	hp = maxf(0.0, hp - final_dmg)
 	set_meta("hp", hp)
+
+	# Final Boss Enrage Trigger at <= 50% HP!
+	if is_boss and not boss_enraged and hp > 0.0 and hp <= max_hp * 0.50:
+		boss_enraged = true
+		boss_switch_timer = minf(boss_switch_timer, 3.0)
+		if main != null and main.has_method("show_toast"):
+			main.call("show_toast", "ULL IS ENRAGED — RELENTLESS ASSAULT!", Color(1.0, 0.24, 0.16))
 
 	var flat_push := Vector3(push_dir.x, 0.0, push_dir.z)
 	if flat_push.length_squared() > 0.001:
@@ -477,6 +912,8 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 
 	# 2. Alive -> Lock onto attacker immediately!
 	if attacker != null and is_instance_valid(attacker):
+		boss_returning_to_cave = false
+		boss_outside_cave_timer = 0.0
 		target_node = attacker
 		last_known_pos = attacker.global_position
 		time_since_seen = 0.0
@@ -484,10 +921,17 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 		if attacker == player and game_flow != null and game_flow.has_method("notify_combat_activity"):
 			game_flow.call("notify_combat_activity", 6.0)
 
-	# 3. Tanker Super-Armor: only Headshot or Thrown Spear breaks stagger!
+	# 3. Tanker Super-Armor: only Headshot or Thrown Spear breaks stagger; Final Boss has stagger immunity CD!
 	var can_stagger: bool = true
 	var super_armored: bool = false
-	if enemy_class == "tanker":
+	if is_boss:
+		if is_hs and boss_stagger_cd <= 0.0:
+			can_stagger = true
+			boss_stagger_cd = 4.5
+		else:
+			can_stagger = false
+			super_armored = true
+	elif enemy_class == "tanker":
 		if is_hs or weapon_k == "thrown_spear":
 			can_stagger = true
 		else:
@@ -495,13 +939,13 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 			super_armored = true
 
 	if can_stagger:
-		knockback_vel = flat_push * (5.2 if weapon_k == "thrown_spear" else 3.4)
+		knockback_vel = flat_push * (2.4 if is_boss else (5.2 if weapon_k == "thrown_spear" else 3.4))
 		_enter_state(State.STAGGER)
 	else:
-		# Tanker absorbs blow with slight knockback, keeps swinging or switches to CHASE if was idle!
-		knockback_vel = flat_push * 1.4
+		# Tanker/Boss absorbs blow with slight knockback, keeps swinging or switches to CHASE if was idle!
+		knockback_vel = flat_push * (0.6 if is_boss else 1.4)
 		if state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]:
-			_enter_state(State.ALERT_CALL)
+			_enter_state(State.CHASE if is_boss else State.ALERT_CALL)
 
 	return {
 		"damage": final_dmg,
@@ -517,6 +961,8 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 # ==============================================================================
 
 func _idle_anim() -> String:
+	if is_boss:
+		return "Spear_Idle" if boss_mode == 1 else "Club_Idle"
 	if enemy_class == "tanker":
 		return "Club_Idle"
 	if weapon_kind == WeaponKind.SPEAR:
@@ -525,6 +971,8 @@ func _idle_anim() -> String:
 
 
 func _walk_anim() -> String:
+	if is_boss:
+		return "Spear_Walk" if boss_mode == 1 else "Club_Walk"
 	if enemy_class == "tanker":
 		return "Club_Walk"
 	if weapon_kind == WeaponKind.SPEAR:
@@ -533,6 +981,8 @@ func _walk_anim() -> String:
 
 
 func _run_anim() -> String:
+	if is_boss:
+		return "Spear_Run" if boss_mode == 1 else "Club_Run"
 	if enemy_class == "tanker":
 		return "Club_Run"
 	if weapon_kind == WeaponKind.SPEAR:
@@ -541,10 +991,16 @@ func _run_anim() -> String:
 
 
 func _walk_speed() -> float:
+	if is_boss:
+		return 2.45 if boss_enraged else 2.15
 	return 1.85 if enemy_class == "tanker" else 2.35
 
 
 func _run_speed() -> float:
+	if is_boss:
+		return (5.55 if boss_mode == 0 else 4.75) if boss_enraged else (4.95 if boss_mode == 0 else 4.35)
+	if is_elite_tanker:
+		return 4.45
 	if enemy_class == "tanker":
 		return 4.15
 	return 5.80 if weapon_kind == WeaponKind.KNIFE else 5.45
@@ -563,6 +1019,74 @@ func _play_anim(anim_name: String, force: bool = false, blend: float = 0.14) -> 
 		return
 	cur_anim_name = target
 	anim_player.play(target, blend)
+
+
+func _sync_locomotion_anim_speed() -> void:
+	if anim_player == null or not is_instance_valid(anim_player):
+		return
+	if state in [State.ATTACK, State.STAGGER, State.DEAD, State.ALERT_CALL]:
+		anim_player.speed_scale = 1.0
+		return
+	var flat_spd: float = Vector2(velocity.x, velocity.z).length()
+	if cur_anim_name in ["Walk", "Spear_Walk", "Club_Walk"]:
+		# Compensate 24fps export & lock natural stride cadence to ground velocity!
+		var base_ref: float = 1.85 if enemy_class == "tanker" else 2.25
+		var fps_comp: float = 1.22
+		anim_player.speed_scale = clampf((flat_spd / base_ref) * fps_comp, 0.72, 1.55)
+	elif cur_anim_name in ["Run", "Spear_Run", "Club_Run"]:
+		var base_ref_r: float = 4.25 if enemy_class == "tanker" else 5.20
+		var fps_comp_r: float = 1.24
+		anim_player.speed_scale = clampf((flat_spd / base_ref_r) * fps_comp_r, 0.85, 1.55)
+	else:
+		anim_player.speed_scale = 1.0
+
+
+func _boss_cave_exit_proj(pos: Vector3) -> float:
+	# Signed distance along Glacier Canyon exit direction relative to the Outer Glacier Arch Gate:
+	#   ~ -178m = deep inside Ice Cave (Boss spawn)
+	#   ~ -164m = Ice Cave mouth
+	#   ~ -164m .. 0m = Glacier Canyon ice corridor
+	#      0.0m = Outer Glacier Arch Gate (Glacier_Arch_Gate_Main)
+	#    > 0.0m = Outside the outer Ice Arch Gate onto green valley grass!
+	return Vector2(pos.x - boss_cave_mouth.x, pos.z - boss_cave_mouth.z).dot(boss_cave_exit_dir)
+
+
+func _is_pos_inside_boss_arena(pos: Vector3, exit_margin: float = 6.5) -> bool:
+	if not boss_has_cave_bounds:
+		return pos.distance_to(home_pos) <= 32.0
+	var proj: float = _boss_cave_exit_proj(pos)
+	var d_origin: float = Vector2(pos.x - boss_cave_origin.x, pos.z - boss_cave_origin.z).length()
+	return (proj <= exit_margin) and (d_origin <= 220.0)
+
+
+func _boss_guided_goal(target_pos: Vector3) -> Vector3:
+	# Steer smoothly along the curved 180m Glacier Canyon corridor waypoints when chasing
+	# toward the Outer Arch Gate OR returning up to the Ice Cave!
+	if boss_corridor_waypoints.is_empty():
+		return target_pos
+	var flat_d: float = Vector2(target_pos.x - global_position.x, target_pos.z - global_position.z).length()
+	if flat_d <= 18.0:
+		return target_pos
+	var my_proj: float = _boss_cave_exit_proj(global_position)
+	var tgt_proj: float = _boss_cave_exit_proj(target_pos)
+	var going_out: bool = (tgt_proj > my_proj)
+	var best_wp: Vector3 = target_pos
+	var best_gap: float = 9999.0
+	for wp in boss_corridor_waypoints:
+		var wp_proj: float = _boss_cave_exit_proj(wp)
+		if going_out:
+			if wp_proj > my_proj + 6.5 and wp_proj < tgt_proj - 4.0:
+				var gap: float = wp_proj - my_proj
+				if gap < best_gap:
+					best_gap = gap
+					best_wp = wp
+		else:
+			if wp_proj < my_proj - 6.5 and wp_proj > tgt_proj + 4.0:
+				var gap: float = my_proj - wp_proj
+				if gap < best_gap:
+					best_gap = gap
+					best_wp = wp
+	return best_wp
 
 
 # ==============================================================================
@@ -620,7 +1144,16 @@ func _handle_death() -> void:
 	knockback_vel = Vector3.ZERO
 	if alert_label != null:
 		alert_label.visible = false
+	if night_torch_root != null:
+		night_torch_root.visible = false
+	if night_torch_light != null:
+		night_torch_light.visible = false
+	if boss_aura_light != null:
+		boss_aura_light.visible = false
+	is_night_torch_lit = false
 	_play_anim("Death", true, 0.10)
+	if is_boss and main != null and main.has_method("show_toast"):
+		main.call("show_toast", "WARLORD ULL DEFEATED — LIGHT THE ICE CAVE BONFIRE [E]", Color(1.0, 0.90, 0.42))
 	# Disable body collision so dead bodies never block Glacier Cave doorways;
 	# stuck spears/knives are picked up via proximity check so they remain lootable!
 	collision_layer = 0
@@ -630,24 +1163,49 @@ func _handle_death() -> void:
 			(ch as CollisionShape3D).set_deferred("disabled", true)
 	if game_flow != null and game_flow.has_method("unregister_enemy"):
 		game_flow.call("unregister_enemy", self)
-	if not loot_dropped:
-		loot_dropped = true
-		_drop_death_loot()
+	# Far Cry Primal corpse looting: no giant stone popping out on lethal spear impact!
+	# Player retrieves stuck spear first, then presses [E] Loot to collect materials.
+	set_meta("corpse_looted", false)
+	corpse_discovered_by_allies = false
+	loot_dropped = true
 	enemy_died.emit(self)
 
+	# Squad Alert & Search: when an Udam is killed (especially by thrown knife/spear/melee),
+	# nearby allies & camp squadmates become alert and actively SEARCH the area (without psychic lock)!
+	if game_flow != null and game_flow.has_method("emit_noise"):
+		var search_r: float = 11.0 if last_hit_weapon_kind == "takedown" else 36.0
+		game_flow.call("emit_noise", global_position, search_r, self, "ally_killed")
+	if outpost != null and is_instance_valid(outpost) and last_hit_weapon_kind != "takedown":
+		var op_enemies: Variant = outpost.get("enemies")
+		if op_enemies is Array:
+			for mate in op_enemies:
+				if mate != self and is_instance_valid(mate) and not bool(mate.get_meta("is_dead", false)):
+					if global_position.distance_to((mate as Node3D).global_position) <= 56.0:
+						if mate.has_method("trigger_squad_search"):
+							mate.call("trigger_squad_search", global_position, "UDAM ALERTED — SEARCHING THE AREA")
 
-func _drop_death_loot() -> void:
-	if main == null or not main.has_method("spawn_dropped_loot"):
+
+func trigger_squad_search(death_pos: Vector3, toast_msg: String = "UDAM ALERTED — SEARCHING THE AREA") -> void:
+	if state == State.DEAD:
 		return
-	var drop_pos: Vector3 = global_position + Vector3(randf_range(-0.6, 0.6), 0.0, randf_range(-0.6, 0.6))
-	if enemy_class == "tanker":
-		main.call("spawn_dropped_loot", drop_pos, "stone")
-		main.call("spawn_dropped_loot", drop_pos + Vector3(0.55, 0.0, -0.35), "branch")
-	elif weapon_kind == WeaponKind.SPEAR:
-		main.call("spawn_dropped_loot", drop_pos, "branch")
-		main.call("spawn_dropped_loot", drop_pos + Vector3(0.45, 0.0, 0.25), "stone")
+	if state in [State.ALERT_CALL, State.CHASE, State.FLANK_CIRCLE, State.ATTACK]:
+		return
+	_set_lod_culled(false)
+	search_origin_pos = death_pos
+	var ang: float = randf_range(0.0, TAU)
+	var rad: float = randf_range(1.6, 5.8)
+	var raw_xz := Vector2(death_pos.x + cos(ang) * rad, death_pos.z + sin(ang) * rad)
+	if main != null and main.has_method("_find_clear_ground_point"):
+		investigate_pos = main.call("_find_clear_ground_point", raw_xz, death_pos.y, 1.3)
 	else:
-		main.call("spawn_dropped_loot", drop_pos, "stone")
+		investigate_pos = Vector3(raw_xz.x, death_pos.y, raw_xz.y)
+	suspicion = maxf(suspicion, 78.0)
+	search_duration = 8.5
+	search_sweeps_left = 1
+	search_fast = true
+	_enter_state(State.INVESTIGATE)
+	if game_flow != null and game_flow.has_method("notify_squad_search_alert"):
+		game_flow.call("notify_squad_search_alert", toast_msg)
 
 
 func _release_token() -> void:
@@ -678,9 +1236,18 @@ func _on_noise_emitted(pos: Vector3, radius: float, source: Node3D, kind: String
 				force_alert_on(alert_tgt)
 		return
 
+	if kind == "ally_killed" or kind == "body_found":
+		var msg: String = "BODY FOUND — UDAM SEARCHING!" if kind == "body_found" else "UDAM ALERTED — SEARCHING THE AREA"
+		trigger_squad_search(pos, msg)
+		return
+
 	if kind == "pebble":
 		if state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]:
 			investigate_pos = pos
+			search_origin_pos = pos
+			search_duration = 4.2
+			search_sweeps_left = 0
+			search_fast = false
 			suspicion = maxf(suspicion, 58.0)
 			_enter_state(State.INVESTIGATE)
 		return
@@ -688,23 +1255,29 @@ func _on_noise_emitted(pos: Vector3, radius: float, source: Node3D, kind: String
 	if kind == "combat_impact":
 		if state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]:
 			investigate_pos = pos
-			suspicion = minf(100.0, suspicion + 46.0)
-			if suspicion >= 100.0:
-				target_node = source if (source != null and is_instance_valid(source)) else player
-				last_known_pos = pos
-				_enter_state(State.ALERT_CALL)
-			else:
-				_enter_state(State.INVESTIGATE)
+			search_origin_pos = pos
+			search_duration = 6.5
+			search_sweeps_left = 1
+			search_fast = true
+			suspicion = clampf(maxf(suspicion + 46.0, 68.0), 0.0, 88.0)
+			_enter_state(State.INVESTIGATE)
 		return
 
 	if kind.begins_with("footstep"):
 		if state in [State.GUARD, State.PATROL, State.SUSPICIOUS]:
-			var gain: float = 38.0 if ("sprint" in kind or "land" in kind) else 18.0
+			if "crouch" in kind:
+				return
+			var is_loud: bool = ("sprint" in kind or "land" in kind)
+			if is_loud and d > 9.0:
+				return
+			if (not is_loud) and d > 4.2:
+				return
+			var gain: float = 15.0 if is_loud else 6.5
 			suspicion = minf(100.0, suspicion + gain)
 			investigate_pos = pos
-			if suspicion >= 52.0:
+			if suspicion >= 64.0:
 				_enter_state(State.INVESTIGATE)
-			elif state in [State.GUARD, State.PATROL]:
+			elif suspicion >= 24.0 and state in [State.GUARD, State.PATROL]:
 				_enter_state(State.SUSPICIOUS)
 
 
@@ -714,12 +1287,31 @@ func _has_line_of_sight(tgt: Node3D) -> bool:
 	var space := get_world_3d().direct_space_state
 	var eye_pos: Vector3 = global_position + Vector3(0.0, 1.56 * visual_scale, 0.0)
 	var tgt_y: float = 1.05
+	var st: int = 0
 	if tgt == player:
-		var st: int = int(player.get("stance"))
+		st = int(player.get("stance"))
 		tgt_y = 0.36 if st == 2 else (0.78 if st == 1 else 1.25)
+
+	# Exclude self + fellow squadmates so allies lined up in narrow corridors (e.g. Glacier Canyon) never blind each other!
+	var excl: Array[RID] = [get_rid()]
+	for ally in get_tree().get_nodes_in_group("demo_enemies"):
+		if ally != self and ally != tgt and ally is CollisionObject3D and is_instance_valid(ally):
+			excl.append((ally as CollisionObject3D).get_rid())
+
 	var tgt_pos: Vector3 = tgt.global_position + Vector3(0.0, tgt_y, 0.0)
-	var q := PhysicsRayQueryParameters3D.create(eye_pos, tgt_pos)
-	q.exclude = [get_rid()]
+	if _los_ray_clear(space, eye_pos, tgt_pos, tgt, excl):
+		return true
+	# If standing player's torso is clipped by a waist-high snow crest/boulder/stag skull, check head/shoulders too!
+	if tgt == player and st == 0:
+		var head_pos: Vector3 = tgt.global_position + Vector3(0.0, 1.66, 0.0)
+		if _los_ray_clear(space, eye_pos + Vector3(0.0, 0.14, 0.0), head_pos, tgt, excl):
+			return true
+	return false
+
+
+func _los_ray_clear(space: PhysicsDirectSpaceState3D, from_p: Vector3, to_p: Vector3, tgt: Node3D, excl: Array[RID]) -> bool:
+	var q := PhysicsRayQueryParameters3D.create(from_p, to_p)
+	q.exclude = excl
 	var hit := space.intersect_ray(q)
 	if hit.is_empty():
 		return true
@@ -758,27 +1350,74 @@ func _update_perception(delta: float) -> void:
 		_enter_state(State.PATROL if not patrol_points.is_empty() else State.GUARD)
 		return
 
+	# Tribe Blood-Feud gate: non-cave-guard Udam ignore player until the 2 Cave Guards fall!
+	var is_tribe_enemy: bool = true
+	if game_flow != null and "tribe_hostile" in game_flow:
+		is_tribe_enemy = bool(game_flow.get("tribe_hostile"))
+	if eval_tgt == player and not is_tribe_enemy and not is_cave_guard and not is_boss and target_node == null:
+		can_see_target = false
+		suspicion = 0.0
+		return
+
 	var to_t: Vector3 = eval_tgt.global_position - global_position
 	var flat_to := Vector3(to_t.x, 0.0, to_t.z)
 	var dist: float = flat_to.length()
 
 	var night_f: float = float(main.get("cur_night_factor")) if main != null else 0.0
 	var torch_lit: bool = (eval_tgt == player and player.has_method("is_torch_lit") and bool(player.call("is_torch_lit")))
-	var vis_range: float = lerpf(VISION_RANGE_DAY, VISION_RANGE_NIGHT, night_f)
-	if torch_lit:
-		vis_range = maxf(vis_range, 32.0)
-
 	var in_stealth_grass: bool = (eval_tgt == player and bool(player.get_meta("in_stealth_cover", false)))
 	var stance_id: int = int(player.get("stance")) if eval_tgt == player else 0
+	var in_combat: bool = state in [State.ALERT_CALL, State.CHASE, State.FLANK_CIRCLE, State.ATTACK]
+	var in_search: bool = state in [State.SUSPICIOUS, State.INVESTIGATE]
+
+	var vis_range: float
+	if in_combat:
+		# Once actively fighting, keep tracking target across long open corridors (Glacier Canyon / Ice Cave)!
+		# Never randomly lose sight at 21m or when player crouches in the open!
+		vis_range = BOSS_COMBAT_VISION_RANGE if is_boss else COMBAT_VISION_RANGE
+		if in_stealth_grass and dist > 22.0:
+			vis_range = 22.0
+	elif in_search:
+		# Alerted/searching soldiers actively scan further so backing away slightly never leaves them stuck on '??'!
+		vis_range = lerpf(SEARCH_VISION_RANGE_DAY, SEARCH_VISION_RANGE_NIGHT + (3.5 if is_night_torch_lit else 0.0), night_f)
+		if torch_lit:
+			vis_range = maxf(vis_range, 34.0)
+		elif in_stealth_grass:
+			vis_range = minf(vis_range, 9.5)
+		elif stance_id == 2:
+			vis_range *= 0.68
+		elif stance_id == 1:
+			vis_range *= 0.86
+	else:
+		vis_range = lerpf(VISION_RANGE_DAY, VISION_RANGE_NIGHT + (3.0 if is_night_torch_lit else 0.0), night_f)
+		if torch_lit:
+			vis_range = maxf(vis_range, 23.5)
+		elif in_stealth_grass:
+			vis_range = minf(vis_range, 7.5)
+		elif stance_id == 2:
+			vis_range *= 0.62
+		elif stance_id == 1:
+			vis_range *= 0.78
+
+	# Once player becomes Enemy of the Udam Tribe, ALL outposts & war parties hunt more aggressively!
+	if eval_tgt == player and is_tribe_enemy and not is_cave_guard and not in_combat:
+		vis_range *= 1.15
 
 	var forward: Vector3 = global_transform.basis.z.normalized()
 	var dir_n: Vector3 = flat_to.normalized() if dist > 0.01 else forward
-	var in_cone: bool = (forward.dot(dir_n) >= VISION_FOV_DOT)
-	var close_sense: bool = (dist <= CLOSE_PROXIMITY_R and not in_stealth_grass)
+	var in_cone: bool = (forward.dot(dir_n) >= (0.30 if in_search else VISION_FOV_DOT))
+	# Only standing brush-past triggers close back-sense; crouch/prone can sneak cleanly behind for [F] Takedown!
+	var close_sense: bool = (dist <= CLOSE_PROXIMITY_R and stance_id == 0 and not in_stealth_grass)
+
+	# Final Boss cave confrontation: approaching Boss inside his cave triggers immediate aggro (no goofy '?' hesitation)!
+	if is_boss and eval_tgt == player and not p_dead and not in_combat and not boss_returning_to_cave:
+		if _is_pos_inside_boss_arena(eval_tgt.global_position, 6.5) and dist <= 24.0 and _has_line_of_sight(eval_tgt):
+			force_alert_on(eval_tgt)
+			return
 
 	los_check_timer -= delta
 	if los_check_timer <= 0.0:
-		los_check_timer = 0.12
+		los_check_timer = 0.14
 		# Also spot nearby hostile wild predators approaching the camp!
 		if target_node == null and state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]:
 			var close_pred := _find_threatening_predator(12.5)
@@ -790,42 +1429,80 @@ func _update_perception(delta: float) -> void:
 				can_see_target = true
 				_enter_state(State.CHASE)
 				return
-		if dist <= vis_range and (in_cone or close_sense or is_actively_engaging()):
+		# Also spot nearby fallen comrades (Corpse Discovery -> rally squad to search!)
+		if target_node == null and state in [State.GUARD, State.PATROL, State.SUSPICIOUS]:
+			var dead_ally := _find_unnoticed_dead_ally(15.0, forward)
+			if dead_ally != null:
+				dead_ally.set("corpse_discovered_by_allies", true)
+				if game_flow != null and game_flow.has_method("emit_noise"):
+					game_flow.call("emit_noise", dead_ally.global_position, 30.0, self, "body_found")
+				trigger_squad_search(dead_ally.global_position, "BODY FOUND — UDAM SEARCHING!")
+		if dist <= vis_range and (in_cone or close_sense or in_combat):
 			can_see_target = _has_line_of_sight(eval_tgt)
 		else:
 			can_see_target = false
+
+	# Final Boss NEVER loses tracking while player is still inside the Ice Cave OR Glacier Canyon up to Outer Arch Gate!
+	if is_boss and in_combat and eval_tgt == player and _is_pos_inside_boss_arena(eval_tgt.global_position, 6.5):
+		time_since_seen = 0.0
+		last_known_pos = eval_tgt.global_position
 
 	if can_see_target:
 		time_since_seen = 0.0
 		last_known_pos = eval_tgt.global_position
 		if state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]:
-			var dist_factor: float = clampf(1.0 - (dist / vis_range), 0.12, 1.0)
-			var base_rate: float = lerpf(32.0, 165.0, dist_factor)
+			var dist_factor: float = clampf(1.0 - (dist / maxf(vis_range, 1.0)), 0.12, 1.0)
+			var base_rate: float = lerpf(12.0, 56.0, dist_factor * dist_factor)
+			if in_search or is_elite_tanker or is_boss:
+				base_rate *= 1.65
+			elif eval_tgt == player and is_tribe_enemy and not is_cave_guard:
+				base_rate *= 1.35
 			var stealth_mult: float = 1.0
 			if torch_lit:
-				stealth_mult = 1.55
+				stealth_mult = 1.35
 			elif in_stealth_grass:
-				stealth_mult = 0.22 if dist <= 10.5 else 0.06
+				stealth_mult = 0.16
 			elif stance_id == 2:
-				stealth_mult = 0.42
+				stealth_mult = 0.34
 			elif stance_id == 1:
-				stealth_mult = 0.65
+				stealth_mult = 0.54
 			suspicion = minf(100.0, suspicion + base_rate * stealth_mult * delta)
 			investigate_pos = eval_tgt.global_position
 
 			if suspicion >= 100.0:
 				target_node = eval_tgt
-				_enter_state(State.ALERT_CALL)
-			elif suspicion >= 50.0 and state != State.INVESTIGATE:
+				_enter_state(State.CHASE if is_boss else State.ALERT_CALL)
+			elif suspicion >= 64.0 and state != State.INVESTIGATE:
 				_enter_state(State.INVESTIGATE)
-			elif suspicion >= 14.0 and state in [State.GUARD, State.PATROL]:
+			elif suspicion >= 24.0 and state in [State.GUARD, State.PATROL]:
 				_enter_state(State.SUSPICIOUS)
 	if not can_see_target:
-		time_since_seen += delta
+		if not (is_boss and in_combat and eval_tgt == player and _is_pos_inside_boss_arena(eval_tgt.global_position, 6.5)):
+			time_since_seen += delta
 		if state in [State.GUARD, State.PATROL, State.SUSPICIOUS]:
-			suspicion = maxf(0.0, suspicion - 18.0 * delta)
-		elif state == State.INVESTIGATE and state_timer > 2.0:
-			suspicion = maxf(0.0, suspicion - 10.0 * delta)
+			suspicion = maxf(0.0, suspicion - 28.0 * delta)
+		elif state == State.INVESTIGATE and state_timer > 1.8:
+			suspicion = maxf(0.0, suspicion - 15.0 * delta)
+
+
+func _find_unnoticed_dead_ally(max_dist: float, forward: Vector3) -> Node3D:
+	var max_d2: float = max_dist * max_dist
+	for node in get_tree().get_nodes_in_group("demo_enemies"):
+		if node == self or not (node is Node3D) or not is_instance_valid(node):
+			continue
+		var en := node as Node3D
+		if not bool(en.get_meta("is_dead", false)):
+			continue
+		if bool(en.get("corpse_discovered_by_allies")):
+			continue
+		var diff: Vector3 = en.global_position - global_position
+		var flat := Vector3(diff.x, 0.0, diff.z)
+		var d2: float = flat.length_squared()
+		if d2 > max_d2 or d2 < 0.01:
+			continue
+		if forward.dot(flat.normalized()) >= 0.40 and _has_line_of_sight(en):
+			return en
+	return null
 
 
 func _find_threatening_predator(max_dist: float) -> Node3D:
@@ -861,9 +1538,11 @@ func _update_alert_indicator() -> void:
 		var pulse: float = 1.0 + 0.14 * sin(Time.get_ticks_msec() * 0.015)
 		alert_label.scale = Vector3.ONE * pulse
 		alert_label.modulate = Color(1.0, 0.22, 0.16, 1.0)
-	elif suspicion >= 12.0 or state in [State.SUSPICIOUS, State.INVESTIGATE]:
+	elif is_boss and boss_returning_to_cave:
+		alert_label.visible = false
+	elif suspicion >= 20.0 or state in [State.SUSPICIOUS, State.INVESTIGATE]:
 		alert_label.visible = true
-		alert_label.text = "??" if suspicion >= 55.0 else "?"
+		alert_label.text = "??" if suspicion >= 64.0 else "?"
 		var sc: float = lerpf(0.72, 1.15, clampf(suspicion / 100.0, 0.0, 1.0))
 		alert_label.scale = Vector3.ONE * sc
 		alert_label.modulate = Color(1.0, lerpf(0.92, 0.52, clampf(suspicion / 100.0, 0.0, 1.0)), 0.18, 1.0)
@@ -926,7 +1605,7 @@ func _compute_steered_dir(desired_flat: Vector3) -> Vector3:
 		base_dir = base_dir.rotated(Vector3.UP, deg_to_rad(68.0 * wall_slide_sign))
 
 	var space := get_world_3d().direct_space_state
-	var origin: Vector3 = global_position + Vector3(0.0, 0.92 * visual_scale, 0.0)
+	var origin: Vector3 = global_position + Vector3(0.0, 1.08 * visual_scale, 0.0)
 	var excl: Array[RID] = [get_rid()]
 	if player != null and is_instance_valid(player):
 		excl.append(player.get_rid())
@@ -934,16 +1613,20 @@ func _compute_steered_dir(desired_flat: Vector3) -> Vector3:
 	var angles_deg := [0.0, 28.0, -28.0, 56.0, -56.0, 88.0, -88.0, 118.0, -118.0]
 	var best_dir: Vector3 = base_dir
 	var best_score: float = -999.0
+	var prev_steer: Vector3 = smoothed_steer_dir if smoothed_steer_dir.length_squared() > 0.01 else base_dir
 
 	for deg in angles_deg:
 		var cand: Vector3 = base_dir.rotated(Vector3.UP, deg_to_rad(float(deg)))
-		var score: float = cand.dot(base_dir) * 2.0
-		var q := PhysicsRayQueryParameters3D.create(origin, origin + cand * 2.60)
+		# Hysteresis bonus toward previous steering direction prevents rapid left/right twitching!
+		var score: float = cand.dot(base_dir) * 2.0 + cand.dot(prev_steer) * 0.32
+		# Slight upward ray tilt (+0.28m over 2.5m) prevents uphill canyon slopes from tripping obstacle avoidance!
+		var ray_end: Vector3 = origin + cand * 2.50 + Vector3(0.0, 0.28, 0.0)
+		var q := PhysicsRayQueryParameters3D.create(origin, ray_end)
 		q.exclude = excl
 		var hit := space.intersect_ray(q)
 		if not hit.is_empty():
 			var d_obs: float = origin.distance_to(hit["position"])
-			score -= (2.8 - d_obs) * 2.5
+			score -= (2.7 - d_obs) * 2.5
 		# Avoid deep rivers/lakes
 		if main != null and main.has_method("get_water_info"):
 			var probe := global_position + cand * 2.5
@@ -990,10 +1673,19 @@ func _move_toward_point(goal_pos: Vector3, speed: float, delta: float, turn_rate
 			wall_slide_sign = -wall_slide_sign
 		chase_stuck_anchor = global_position
 
-	var steered: Vector3 = _compute_steered_dir(flat)
+	var raw_steered: Vector3 = _compute_steered_dir(flat)
+	if smoothed_steer_dir.length_squared() < 0.01:
+		smoothed_steer_dir = raw_steered
+	else:
+		smoothed_steer_dir = smoothed_steer_dir.lerp(raw_steered, clampf(9.5 * delta, 0.0, 1.0))
+		if smoothed_steer_dir.length_squared() > 0.0004:
+			smoothed_steer_dir = smoothed_steer_dir.normalized()
+		else:
+			smoothed_steer_dir = raw_steered
+	var steered: Vector3 = smoothed_steer_dir
 	_face_direction(steered, turn_rate, delta)
-	velocity.x = lerpf(velocity.x, steered.x * speed, clampf(10.0 * delta, 0.0, 1.0))
-	velocity.z = lerpf(velocity.z, steered.z * speed, clampf(10.0 * delta, 0.0, 1.0))
+	velocity.x = lerpf(velocity.x, steered.x * speed, clampf(9.5 * delta, 0.0, 1.0))
+	velocity.z = lerpf(velocity.z, steered.z * speed, clampf(9.5 * delta, 0.0, 1.0))
 	return dist
 
 
@@ -1010,7 +1702,26 @@ func _start_attack_sequence() -> void:
 	if target_node != null and is_instance_valid(target_node):
 		dist = Vector2(target_node.global_position.x - global_position.x, target_node.global_position.z - global_position.z).length()
 
-	if enemy_class == "tanker":
+	if is_boss:
+		if boss_mode == 1:
+			if dist >= 5.5 and throw_cooldown <= 0.0:
+				attack_kind = "Spear_Throw"
+				attack_hit_time = 0.44
+				attack_duration = 0.96
+			else:
+				attack_kind = "Spear_Thrust"
+				attack_hit_time = 0.36
+				attack_duration = 0.84
+		else:
+			if attack_counter % 2 == 0:
+				attack_kind = "Club_Smash"
+				attack_hit_time = 0.68
+				attack_duration = 1.32
+			else:
+				attack_kind = "Club_Swing"
+				attack_hit_time = 0.45
+				attack_duration = 1.06
+	elif enemy_class == "tanker":
 		# Every 2nd Tanker strike is the heavy telegraphed overhead Club_Smash!
 		if attack_counter % 2 == 0:
 			attack_kind = "Club_Smash"
@@ -1041,20 +1752,25 @@ func _execute_attack_hit() -> void:
 	if target_node == null or not is_instance_valid(target_node):
 		return
 
-	# Ranged Spear Throw
+	# Ranged Spear Throw (Boss has INFINITE fast heavy Warlord Spears!)
 	if attack_kind == "Spear_Throw":
-		throw_cooldown = 4.2
+		if is_boss:
+			throw_cooldown = 1.45 if boss_enraged else 2.05
+		else:
+			throw_cooldown = 4.2
 		var proj := Node3D.new()
 		proj.set_script(EnemyProjectileScript)
 		get_parent().add_child(proj)
-		var hand_origin: Vector3 = global_position + Vector3(0.0, 1.52 * visual_scale, 0.0) + global_transform.basis.z * 0.48
+		var hand_origin: Vector3 = global_position + Vector3(0.0, 1.52 * visual_scale, 0.0) + global_transform.basis.z * (0.62 if is_boss else 0.48)
 		var aim_tgt: Vector3 = target_node.global_position + Vector3(0.0, 1.12, 0.0)
 		if target_node == player:
 			var st: int = int(player.get("stance"))
 			aim_tgt.y = target_node.global_position.y + (0.38 if st == 2 else (0.82 if st == 1 else 1.24))
-		proj.call("launch", hand_origin, aim_tgt, 22.5, 18.0, self, player, display_name)
+		var proj_spd: float = (29.5 if boss_enraged else 26.5) if is_boss else 22.5
+		var proj_dmg: float = (28.0 if boss_enraged else 24.0) if is_boss else 18.0
+		proj.call("launch", hand_origin, aim_tgt, proj_spd, proj_dmg, self, player, display_name)
 		if game_flow != null and game_flow.has_method("emit_noise"):
-			game_flow.call("emit_noise", global_position, 10.0, self, "combat_impact")
+			game_flow.call("emit_noise", global_position, 12.0, self, "combat_impact")
 		return
 
 	# Melee Hit Checks (distance + forward arc so player can side-step or back-step to dodge!)
@@ -1062,17 +1778,17 @@ func _execute_attack_hit() -> void:
 	var dmg: float = 14.0
 	var min_dot: float = 0.35
 	if attack_kind == "Spear_Thrust":
-		reach = 3.05
-		dmg = 16.0
-		min_dot = 0.50
+		reach = 3.65 if is_boss else 3.05
+		dmg = 24.0 if is_boss else 16.0
+		min_dot = 0.45
 	elif attack_kind == "Club_Swing":
-		reach = 3.35
-		dmg = 24.0
-		min_dot = 0.15
+		reach = 4.10 if is_boss else (3.60 if is_elite_tanker else 3.35)
+		dmg = 30.0 if is_boss else (28.0 if is_elite_tanker else 24.0)
+		min_dot = 0.12
 	elif attack_kind == "Club_Smash":
-		reach = 3.60
-		dmg = 36.0
-		min_dot = 0.20
+		reach = 4.45 if is_boss else (3.90 if is_elite_tanker else 3.60)
+		dmg = 44.0 if is_boss else (42.0 if is_elite_tanker else 36.0)
+		min_dot = 0.16
 		# Ground slam dust burst + impact tremor!
 		var slam_pos: Vector3 = global_position + global_transform.basis.z * 1.45
 		if player != null and is_instance_valid(player) and player.has_method("_spawn_env_impact_fx"):
@@ -1112,14 +1828,17 @@ func _physics_process(delta: float) -> void:
 	if game_flow != null and game_flow.has_method("is_ai_paused") and bool(game_flow.call("is_ai_paused")):
 		return
 
-	# True Distance LOD + Animation/Visibility Sleep Culling:
-	# Stops Skeleton3D skinning, AnimationPlayer & shadow draw calls for distant camps!
-	if state in [State.GUARD, State.PATROL] and target_node == null and player != null and is_instance_valid(player):
+	var d2_player: float = 999999.0
+	if player != null and is_instance_valid(player):
 		var dx: float = global_position.x - player.global_position.x
 		var dz: float = global_position.z - player.global_position.z
-		var d2: float = dx * dx + dz * dz
+		d2_player = dx * dx + dz * dz
+
+	# True Distance LOD + Animation/Visibility Sleep Culling:
+	# Stops Skeleton3D skinning, AnimationPlayer & shadow draw calls for distant camps!
+	if state in [State.GUARD, State.PATROL] and target_node == null and (not boss_returning_to_cave) and player != null and is_instance_valid(player):
 		if is_lod_culled:
-			if d2 <= AI_VIS_WAKE_DIST * AI_VIS_WAKE_DIST:
+			if d2_player <= AI_VIS_WAKE_DIST * AI_VIS_WAKE_DIST:
 				_set_lod_culled(false)
 			else:
 				lod_sleep_timer -= delta
@@ -1127,25 +1846,35 @@ func _physics_process(delta: float) -> void:
 					return
 				lod_sleep_timer = 0.45
 				return
-		elif d2 > AI_VIS_SLEEP_DIST * AI_VIS_SLEEP_DIST:
+		elif d2_player > AI_VIS_SLEEP_DIST * AI_VIS_SLEEP_DIST:
 			_set_lod_culled(true)
 			lod_sleep_timer = 0.45
 			return
-		if d2 > AI_ACTIVE_DIST * AI_ACTIVE_DIST:
+		_update_night_torch(delta, d2_player)
+		if d2_player > AI_ACTIVE_DIST * AI_ACTIVE_DIST:
 			lod_sleep_timer -= delta
 			if lod_sleep_timer > 0.0:
 				return
 			lod_sleep_timer = 0.35
+			# Switch distant-but-visible guards to Idle so they never moonwalk in place!
+			if cur_anim_name != _idle_anim():
+				_play_anim(_idle_anim(), false, 0.25)
 			if alert_label != null and alert_label.visible:
 				alert_label.visible = false
 			return
 		lod_sleep_timer = 0.0
-	elif is_lod_culled:
-		_set_lod_culled(false)
+	else:
+		if is_lod_culled:
+			_set_lod_culled(false)
+		_update_night_torch(delta, d2_player)
 
 	state_timer += delta
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	throw_cooldown = maxf(0.0, throw_cooldown - delta)
+	if boss_stagger_cd > 0.0:
+		boss_stagger_cd = maxf(0.0, boss_stagger_cd - delta)
+	if boss_aura_light != null:
+		boss_aura_light.visible = (not is_lod_culled) and (d2_player <= 46.0 * 46.0)
 
 	_update_perception(delta)
 	_update_alert_indicator()
@@ -1174,7 +1903,14 @@ func _physics_process(delta: float) -> void:
 					_enter_state(State.PATROL)
 
 		State.PATROL:
-			if patrol_points.is_empty():
+			if is_boss and boss_returning_to_cave:
+				var ret_goal: Vector3 = _boss_guided_goal(home_pos)
+				_move_toward_point(ret_goal, _run_speed() * 0.72, delta, 7.0)
+				_play_anim(_walk_anim(), false, 0.18)
+				if Vector2(home_pos.x - global_position.x, home_pos.z - global_position.z).length() <= 3.0:
+					boss_returning_to_cave = false
+					_enter_state(State.GUARD)
+			elif patrol_points.is_empty():
 				_enter_state(State.GUARD)
 			else:
 				var wp: Vector3 = patrol_points[patrol_idx]
@@ -1201,8 +1937,9 @@ func _physics_process(delta: float) -> void:
 		State.INVESTIGATE:
 			var dist_inv: float = Vector2(investigate_pos.x - global_position.x, investigate_pos.z - global_position.z).length()
 			if dist_inv > 1.75 and state_timer < 7.0:
-				_move_toward_point(investigate_pos, _walk_speed() * 1.15, delta, 6.5)
-				_play_anim(_walk_anim(), false, 0.16)
+				var inv_spd: float = _walk_speed() * (1.48 if search_fast else 1.15)
+				_move_toward_point(investigate_pos, inv_spd, delta, 7.2)
+				_play_anim(_run_anim() if search_fast and dist_inv > 5.0 else _walk_anim(), false, 0.16)
 				stuck_check_timer += delta
 				if stuck_check_timer >= 1.5:
 					stuck_check_timer = 0.0
@@ -1210,14 +1947,28 @@ func _physics_process(delta: float) -> void:
 						investigate_pos = global_position
 					stuck_anchor_pos = global_position
 			else:
-				# Reached sound/last-seen spot: pause and look around for ~3.5s
+				# Reached sound/body spot: scan vigilantly; if searching for a killer, sweep 1 extra spot!
 				velocity.x = move_toward(velocity.x, 0.0, 16.0 * delta)
 				velocity.z = move_toward(velocity.z, 0.0, 16.0 * delta)
-				var look_sweep: float = sin(state_timer * 2.1) * 0.9
-				rotation.y = lerp_angle(rotation.y, rotation.y + look_sweep * delta * 2.2, 0.35)
+				var look_sweep: float = sin(state_timer * 2.5) * 1.15
+				rotation.y = lerp_angle(rotation.y, rotation.y + look_sweep * delta * 2.6, 0.35)
 				_play_anim(_idle_anim(), false, 0.18)
-				if state_timer >= 4.2 and not can_see_target:
+				if search_sweeps_left > 0 and state_timer >= 3.2 and not can_see_target:
+					search_sweeps_left -= 1
+					var ang_s: float = randf_range(0.0, TAU)
+					var rad_s: float = randf_range(4.5, 9.5)
+					var sw_xz := Vector2(search_origin_pos.x + cos(ang_s) * rad_s, search_origin_pos.z + sin(ang_s) * rad_s)
+					if main != null and main.has_method("_find_clear_ground_point"):
+						investigate_pos = main.call("_find_clear_ground_point", sw_xz, search_origin_pos.y, 1.3)
+					else:
+						investigate_pos = Vector3(sw_xz.x, search_origin_pos.y, sw_xz.y)
+					state_timer = 0.0
+					search_fast = false
+				elif state_timer >= search_duration and not can_see_target:
 					suspicion = 0.0
+					search_fast = false
+					search_sweeps_left = 0
+					search_duration = 4.2
 					_enter_state(State.PATROL if not patrol_points.is_empty() else State.GUARD)
 
 		State.ALERT_CALL:
@@ -1230,7 +1981,7 @@ func _physics_process(delta: float) -> void:
 				if game_flow != null and game_flow.has_method("emit_noise"):
 					game_flow.call("emit_noise", global_position, ALARM_RADIUS, self, "alarm_call")
 				if main != null and main.has_method("show_toast") and target_node == player:
-					main.call("show_toast", "%s đã phát hiện bạn và hú báo động!" % display_name, Color(1.0, 0.40, 0.26))
+					main.call("show_toast", "%s SOUNDED THE ALARM!" % display_name.to_upper(), Color(1.0, 0.40, 0.26))
 			if state_timer >= 0.72:
 				_enter_state(State.CHASE)
 
@@ -1239,30 +1990,84 @@ func _physics_process(delta: float) -> void:
 				_enter_state(State.PATROL if not patrol_points.is_empty() else State.GUARD)
 			else:
 				var home_d: float = global_position.distance_to(home_pos)
-				if time_since_seen > 6.5 or home_d > leash_radius:
+				var boss_escaped_cave: bool = false
+				var boss_hold_mouth: bool = false
+				if is_boss and boss_has_cave_bounds and target_node == player:
+					var p_proj: float = _boss_cave_exit_proj(target_node.global_position)
+					var b_proj: float = _boss_cave_exit_proj(global_position)
+					if _is_pos_inside_boss_arena(target_node.global_position, 6.5):
+						# Player is still anywhere inside the Ice Cave, Glacier Canyon corridor, or Outer Arch Gate!
+						boss_outside_cave_timer = 0.0
+					else:
+						# Player crossed outside the Outer Glacier Arch Gate onto green grass!
+						boss_outside_cave_timer += delta
+						if p_proj > 16.0 or (p_proj > 7.5 and boss_outside_cave_timer >= 2.8):
+							boss_escaped_cave = true
+						elif b_proj >= 2.5:
+							boss_hold_mouth = true
+
+				if boss_escaped_cave:
+					target_node = null
+					suspicion = 0.0
+					time_since_seen = 99.0
+					boss_outside_cave_timer = 0.0
+					boss_returning_to_cave = true
+					_enter_state(State.PATROL)
+				elif (not is_boss) and (time_since_seen > 11.0 or home_d > leash_radius):
 					investigate_pos = last_known_pos if home_d <= leash_radius else home_pos
 					target_node = null
 					suspicion = 45.0
 					_enter_state(State.INVESTIGATE)
 				else:
-					var goal: Vector3 = target_node.global_position if can_see_target else last_known_pos
+					var goal: Vector3 = target_node.global_position if (can_see_target or is_boss) else last_known_pos
 					var dist_t: float = Vector2(goal.x - global_position.x, goal.z - global_position.z).length()
-					var melee_r: float = 3.05 if enemy_class == "tanker" else (2.75 if weapon_kind == WeaponKind.SPEAR else 2.25)
+					# Final Boss cycles smoothly between Heavy Club (melee) and Infinite War Spears (ranged)!
+					if is_boss:
+						boss_switch_timer -= delta
+						if boss_mode == 0 and (dist_t >= 14.5 or boss_hold_mouth):
+							boss_range_pressure += delta * (1.8 if boss_hold_mouth else 1.0)
+						elif boss_mode == 1 and dist_t <= 3.4:
+							boss_range_pressure += delta
+						else:
+							boss_range_pressure = maxf(0.0, boss_range_pressure - delta * 0.5)
+						if boss_switch_timer <= 0.0 or boss_range_pressure >= 3.0:
+							_set_boss_mode(1 - boss_mode, true)
 
-					# Spear Raider mid-range javelin throw!
-					if weapon_kind == WeaponKind.SPEAR and can_see_target and dist_t >= 7.2 and dist_t <= 16.5 and throw_cooldown <= 0.0 and attack_cooldown <= 0.0:
+					var melee_r: float = (3.85 if boss_mode == 0 else 3.35) if is_boss else (3.30 if is_elite_tanker else (3.05 if enemy_class == "tanker" else (2.75 if weapon_kind == WeaponKind.SPEAR else 2.25)))
+
+					# Spear Raider / Boss Spear-Phase infinite javelin throw!
+					var can_spear_throw: bool = (is_boss and boss_mode == 1) or (not is_boss and weapon_kind == WeaponKind.SPEAR)
+					var throw_min_r: float = 5.6 if is_boss else 7.2
+					var throw_max_r: float = 32.0 if is_boss else 16.5
+					if can_spear_throw and can_see_target and dist_t >= throw_min_r and dist_t <= throw_max_r and throw_cooldown <= 0.0 and attack_cooldown <= 0.0:
 						_enter_state(State.ATTACK)
 					elif dist_t <= melee_r and attack_cooldown <= 0.0 and can_see_target:
 						var got_tok: bool = true
-						if game_flow != null and game_flow.has_method("request_melee_token"):
+						if not is_boss and game_flow != null and game_flow.has_method("request_melee_token"):
 							got_tok = bool(game_flow.call("request_melee_token", self))
 						if got_tok:
-							has_melee_token = true
+							has_melee_token = (not is_boss)
 							_enter_state(State.ATTACK)
 						else:
 							_enter_state(State.FLANK_CIRCLE)
+					elif boss_hold_mouth:
+						# Boss reached the Ice Cave entrance threshold; glare menacingly at fleeing player!
+						velocity.x = move_toward(velocity.x, 0.0, 18.0 * delta)
+						velocity.z = move_toward(velocity.z, 0.0, 18.0 * delta)
+						_face_direction(goal - global_position, 9.0, delta)
+						_play_anim(_idle_anim(), false, 0.16)
+					elif is_boss and boss_mode == 1 and can_see_target and dist_t >= 8.5 and dist_t <= 16.0:
+						# Boss circles menacingly while lining up his next Infinite War Spear throw!
+						_face_direction(goal - global_position, 9.0, delta)
+						var rad_v := Vector3(goal.x - global_position.x, 0.0, goal.z - global_position.z).normalized()
+						var tang_v := Vector3(-rad_v.z, 0.0, rad_v.x) * flank_dir
+						var st_v: Vector3 = _compute_steered_dir(tang_v)
+						velocity.x = lerpf(velocity.x, st_v.x * _walk_speed() * 1.15, clampf(8.0 * delta, 0.0, 1.0))
+						velocity.z = lerpf(velocity.z, st_v.z * _walk_speed() * 1.15, clampf(8.0 * delta, 0.0, 1.0))
+						_play_anim(_walk_anim(), false, 0.14)
 					else:
-						_move_toward_point(goal, _run_speed(), delta, 9.5)
+						var move_goal: Vector3 = _boss_guided_goal(goal) if is_boss else goal
+						_move_toward_point(move_goal, _run_speed(), delta, 9.5)
 						_play_anim(_run_anim(), false, 0.14)
 
 		State.FLANK_CIRCLE:
@@ -1305,7 +2110,10 @@ func _physics_process(delta: float) -> void:
 				attack_did_hit = true
 				_execute_attack_hit()
 			if attack_timer >= attack_duration:
-				attack_cooldown = 1.15 if enemy_class == "tanker" else (0.95 if weapon_kind == WeaponKind.SPEAR else 0.75)
+				if is_boss:
+					attack_cooldown = (0.58 if boss_enraged else 0.85) if boss_mode == 1 else (0.72 if boss_enraged else 1.02)
+				else:
+					attack_cooldown = 1.15 if enemy_class == "tanker" else (0.95 if weapon_kind == WeaponKind.SPEAR else 0.75)
 				_release_token()
 				_enter_state(State.CHASE)
 
@@ -1321,4 +2129,12 @@ func _physics_process(delta: float) -> void:
 		velocity.z += knockback_vel.z * 0.35
 
 	move_and_slide()
+	_sync_locomotion_anim_speed()
+	# Anti-void safety net: if any enemy ever slips underneath terrain, snap cleanly back to ground!
+	if global_position.y < minf(home_pos.y - 16.0, 4.0) and main != null:
+		var safe_y: float = float(main.call("_ground_height_at", home_pos.x, home_pos.z, home_pos.y))
+		home_pos.y = safe_y + 0.08
+		global_position = home_pos
+		velocity = Vector3.ZERO
+		reset_physics_interpolation()
 	set_meta("base_y", global_position.y)

@@ -24,6 +24,13 @@ const TARGET_NEAR_MAMMOTH_HERDS := 1
 const TARGET_NEAR_RHINO_HERDS := 1
 const TARGET_NEAR_PREDATORS := 5
 
+# Silent dynamic foraging bubble: keeps plentiful Stones & Branches around the player anywhere on the map!
+const PICKUP_NEAR_R := 54.0
+const PICKUP_RECYCLE_FAR_R := 76.0
+const TARGET_NEAR_STONES := 15
+const TARGET_NEAR_BRANCHES := 15
+const MAX_WORLD_PICKUPS := 260
+
 var main: Node3D = null
 var player: CharacterBody3D = null
 var game_flow: Node = null
@@ -83,6 +90,7 @@ func _maintain_living_bubble() -> void:
 	_maintain_giant_herds(ppos, fwd, "rhino", TARGET_NEAR_RHINO_HERDS)
 	_maintain_goats(ppos, fwd)
 	_maintain_predators(ppos, fwd)
+	_maintain_nearby_pickups(ppos, fwd)
 
 
 func _is_safe_haven(pos: Vector3) -> bool:
@@ -235,6 +243,7 @@ func _maintain_giant_herds(ppos: Vector3, fwd: Vector2, species: String, target_
 		n.global_position = Vector3(mx, mgy, mz)
 		n.set_meta("base_y", mgy)
 		n.rotation.y = rng.randf_range(0.0, TAU)
+		n.reset_physics_interpolation()
 		n.visible = true
 		var ap: AnimationPlayer = e["ap"]
 		if ap != null and is_instance_valid(ap):
@@ -279,6 +288,7 @@ func _maintain_goats(ppos: Vector3, fwd: Vector2) -> void:
 		n.global_position = Vector3(gx, gy, gz)
 		n.set_meta("base_y", gy)
 		n.rotation.y = rng.randf_range(0.0, TAU)
+		n.reset_physics_interpolation()
 		n.visible = true
 		var ap: AnimationPlayer = e["ap"]
 		if ap != null and is_instance_valid(ap):
@@ -321,6 +331,7 @@ func _maintain_predators(ppos: Vector3, fwd: Vector2) -> void:
 		n.global_position = sp_p
 		n.set_meta("base_y", sp_p.y)
 		n.rotation.y = rng.randf_range(0.0, TAU)
+		n.reset_physics_interpolation()
 		n.visible = true
 		var ap: AnimationPlayer = e["ap"]
 		if ap != null and is_instance_valid(ap):
@@ -329,3 +340,104 @@ func _maintain_predators(ppos: Vector3, fwd: Vector2) -> void:
 		e["state"] = "wander"
 		e["timer"] = rng.randf_range(3.0, 6.0)
 		near_preds += 1
+
+
+func _find_silent_pickup_spot(ppos: Vector3, fwd: Vector2, existing_near: Array[Vector2], max_tries: int = 24) -> Dictionary:
+	var base_ang: float = atan2(fwd.y, fwd.x)
+	for _t in range(max_tries):
+		# Silently bias placement to flanks, rear & mid-range ahead so rocks/branches never pop right under crosshair!
+		var ang: float = rng.randf_range(-PI, PI)
+		var r: float = rng.randf_range(14.0, 50.0)
+		var dir2 := Vector2(cos(ang), sin(ang))
+		if dir2.dot(fwd) > 0.78 and r < 24.0:
+			# Push narrow front-cone spots out beyond 26m or shift to flank
+			if rng.randf() < 0.65:
+				ang = base_ang + (rng.randf_range(0.85, 2.75) * (1.0 if rng.randf() < 0.5 else -1.0))
+				dir2 = Vector2(cos(ang), sin(ang))
+			else:
+				r = rng.randf_range(26.0, 50.0)
+		var rx: float = clampf(ppos.x + dir2.x * r, -415.0, 415.0)
+		var rz: float = clampf(ppos.z + dir2.y * r, -415.0, 415.0)
+		if Vector2(rx - ppos.x, rz - ppos.z).length() < 12.5:
+			continue
+		var gy: float = float(main.call("_is_walkable_dry_spot", rx, rz, 10.4, 72.0, 2.15))
+		if gy < -900.0:
+			continue
+		var too_close: bool = false
+		for ep in existing_near:
+			if ep.distance_squared_to(Vector2(rx, rz)) < 9.0:  # >= 3.0m apart
+				too_close = true
+				break
+		if too_close:
+			continue
+		return {"ok": true, "pos": Vector3(rx, gy, rz)}
+	return {"ok": false}
+
+
+func _maintain_nearby_pickups(ppos: Vector3, fwd: Vector2) -> void:
+	var pickups: Array = main.get("world_pickups")
+	if pickups == null:
+		return
+
+	var near_stones: int = 0
+	var near_branches: int = 0
+	var far_stones: Array[Dictionary] = []
+	var far_branches: Array[Dictionary] = []
+	var existing_near: Array[Vector2] = []
+
+	for pk in pickups:
+		var n: Variant = pk.get("node", null)
+		if not is_instance_valid(n):
+			continue
+		var node3d := n as Node3D
+		var np: Vector3 = node3d.global_position
+		var d: float = Vector2(np.x - ppos.x, np.z - ppos.z).length()
+		var iid: String = String(pk.get("item_id", ""))
+		if d <= PICKUP_NEAR_R:
+			existing_near.append(Vector2(np.x, np.z))
+			if iid == "stone":
+				near_stones += 1
+			elif iid == "branch":
+				near_branches += 1
+		elif d >= PICKUP_RECYCLE_FAR_R and bool(pk.get("dynamic", false)):
+			if iid == "stone":
+				far_stones.append(pk)
+			elif iid == "branch":
+				far_branches.append(pk)
+
+	var specs := [
+		["stone", TARGET_NEAR_STONES - near_stones, far_stones],
+		["branch", TARGET_NEAR_BRANCHES - near_branches, far_branches],
+	]
+	for sp in specs:
+		var iid: String = String(sp[0])
+		var deficit: int = int(sp[1])
+		var far_list: Array = sp[2]
+		if deficit <= 0:
+			continue
+		# Replenish up to 5 per type each tick for smooth zero-spike silent streaming
+		var budget: int = mini(deficit, 5)
+		var far_idx: int = 0
+		for _k in range(budget):
+			var spot := _find_silent_pickup_spot(ppos, fwd, existing_near, 20)
+			if not bool(spot["ok"]):
+				break
+			var new_p: Vector3 = spot["pos"]
+			existing_near.append(Vector2(new_p.x, new_p.z))
+			if far_idx < far_list.size():
+				var pk_reuse: Dictionary = far_list[far_idx]
+				far_idx += 1
+				var rn := pk_reuse["node"] as Node3D
+				var y_off: float = 0.04 if iid == "stone" else 0.05
+				rn.global_position = new_p + Vector3(0.0, y_off, 0.0)
+				rn.rotation_degrees = Vector3(
+					rng.randf_range(-4.0, 4.0),
+					rng.randf_range(0.0, 360.0),
+					rng.randf_range(-4.0, 4.0)
+				)
+				rn.reset_physics_interpolation()
+				pk_reuse["pos"] = rn.global_position
+			elif pickups.size() < MAX_WORLD_PICKUPS and main.has_method("spawn_nearby_pickup"):
+				main.call("spawn_nearby_pickup", iid, new_p)
+			else:
+				break

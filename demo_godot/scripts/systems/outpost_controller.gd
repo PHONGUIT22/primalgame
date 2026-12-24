@@ -18,7 +18,7 @@ enum State { HOSTILE, ALERTED, CLEARED_UNLIT, CAPTURED }
 
 var outpost_id: String = ""
 var zone_id: String = ""
-var display_name: String = "Trại Địch"
+var display_name: String = "Enemy Outpost"
 var center_pos: Vector3 = Vector3.ZERO
 var detect_radius: float = 115.0
 var campfire_pos: Vector3 = Vector3.ZERO
@@ -44,7 +44,7 @@ func setup(cfg: Dictionary) -> void:
 
 	outpost_id = String(cfg.get("outpost_id", "outpost_0"))
 	zone_id = String(cfg.get("zone_id", ""))
-	display_name = String(cfg.get("display_name", "Trại Hẻm Băng"))
+	display_name = String(cfg.get("display_name", "Glacier Outpost"))
 	center_pos = cfg.get("center_pos", Vector3.ZERO)
 	detect_radius = float(cfg.get("detect_radius", 115.0))
 	campfire_pos = cfg.get("campfire_pos", center_pos)
@@ -61,7 +61,7 @@ func setup(cfg: Dictionary) -> void:
 			campfire_pos = campfire_entry["pos"]
 			campfire_entry["outpost"] = self
 			campfire_entry["is_friendly"] = false
-			campfire_entry["display_name"] = String(cfg.get("campfire_name", "Lửa trại %s" % display_name))
+			campfire_entry["display_name"] = String(cfg.get("campfire_name", "%s Bonfire" % display_name))
 			game_flow.call("set_campfire_lit", campfire_entry, false)
 
 	# Spawn squad of Udam enemies from spec list
@@ -86,8 +86,9 @@ func _spawn_squad(squad_specs: Array) -> void:
 		var spec: Dictionary = squad_specs[idx]
 		var pos2: Vector2 = spec["pos"]
 		var ref_y: float = float(spec.get("ref_y", 32.0))
+		var skip_push: bool = bool(spec.get("skip_obstacle_push", false))
 		var home_v: Vector3
-		if main != null and main.has_method("_find_clear_ground_point"):
+		if (not skip_push) and main != null and main.has_method("_find_clear_ground_point"):
 			home_v = main.call("_find_clear_ground_point", pos2, ref_y, 1.25) + Vector3(0.0, 0.06, 0.0)
 		else:
 			var gy_fb: float = float(main.call("_mob_ground_height_at", pos2.x, pos2.y, ref_y)) if main != null else ref_y
@@ -98,7 +99,7 @@ func _spawn_squad(squad_specs: Array) -> void:
 		var raw_patrol: Array = spec.get("patrol", [])
 		for pp in raw_patrol:
 			if pp is Vector2:
-				if main != null and main.has_method("_find_clear_ground_point"):
+				if (not skip_push) and main != null and main.has_method("_find_clear_ground_point"):
 					p_pts.append(main.call("_find_clear_ground_point", pp as Vector2, gy, 1.25) + Vector3(0.0, 0.06, 0.0))
 				else:
 					var pgy: float = float(main.call("_mob_ground_height_at", (pp as Vector2).x, (pp as Vector2).y, gy)) if main != null else gy
@@ -110,7 +111,7 @@ func _spawn_squad(squad_specs: Array) -> void:
 		enemy.name = "Udam_%s_%s_%d" % [outpost_id, eclass.capitalize(), idx]
 		main.add_child(enemy)
 
-		enemy.call("configure", {
+		var cfg_dict := {
 			"main": main,
 			"player": player,
 			"game_flow": game_flow,
@@ -122,10 +123,33 @@ func _spawn_squad(squad_specs: Array) -> void:
 			"weapon_path": String(spec.get("weapon_path", "res://assets/weapons/weapon_heavy_club.glb" if eclass == "tanker" else "res://assets/weapons/weapon_stone_spear.glb")),
 			"visual_scale": float(spec.get("visual_scale", 1.16 if eclass == "tanker" else 1.0)),
 			"max_hp": float(spec.get("max_hp", 185.0 if eclass == "tanker" else 85.0)),
+			"is_elite_tanker": bool(spec.get("is_elite_tanker", false)),
+			"is_boss": bool(spec.get("is_boss", false)),
+			"boss_title": String(spec.get("boss_title", "ULL — ICE CAVE WARLORD")),
+			"can_carry_torch": bool(spec.get("can_carry_torch", (idx % 2 == 0))) and (eclass == "warrior"),
 			"home_pos": home_v,
 			"home_yaw": deg_to_rad(float(spec.get("yaw_deg", 0.0))),
 			"patrol_points": p_pts,
-		})
+		}
+		if spec.has("boss_cave_origin"):
+			cfg_dict["boss_cave_origin"] = spec["boss_cave_origin"]
+		if spec.has("boss_cave_mouth"):
+			cfg_dict["boss_cave_mouth"] = spec["boss_cave_mouth"]
+		if spec.has("boss_cave_exit_dir"):
+			cfg_dict["boss_cave_exit_dir"] = spec["boss_cave_exit_dir"]
+		if spec.has("boss_corridor_waypoints"):
+			var cw3: Array[Vector3] = []
+			var prev_y: float = gy
+			for cw in (spec["boss_corridor_waypoints"] as Array):
+				if cw is Vector2:
+					var c2: Vector2 = cw
+					var cgy: float = float(main.call("_mob_ground_height_at", c2.x, c2.y, prev_y)) if main != null else prev_y
+					prev_y = cgy
+					cw3.append(Vector3(c2.x, cgy + 0.06, c2.y))
+				elif cw is Vector3:
+					cw3.append(cw as Vector3)
+			cfg_dict["boss_corridor_waypoints"] = cw3
+		enemy.call("configure", cfg_dict)
 
 		if ray_excl is Array:
 			(ray_excl as Array).append(enemy.get_rid())
@@ -168,7 +192,7 @@ func _on_enemy_died(_enemy: Node) -> void:
 		if game_flow != null and game_flow.has_method("clear_ghost_combat_if_safe"):
 			game_flow.call("clear_ghost_combat_if_safe")
 		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "DỌN SẠCH %s! THẮP LỬA TRẠI [E]" % display_name.to_upper(), Color(1.0, 0.88, 0.42))
+			main.call("show_toast", "%s CLEARED — LIGHT THE BONFIRE [E]" % display_name.to_upper(), Color(1.0, 0.88, 0.42))
 
 
 func _process(delta: float) -> void:
@@ -212,13 +236,13 @@ func get_campfire_interact_info(ppos: Vector3) -> Dictionary:
 		return {
 			"kind": "campfire_capture",
 			"outpost": self,
-			"label": "[E] Thắp lửa chiếm %s" % display_name,
+			"label": "[E] Light Bonfire to Claim %s" % display_name,
 		}
 	elif state in [State.HOSTILE, State.ALERTED]:
 		return {
 			"kind": "campfire_locked",
 			"outpost": self,
-			"label": "Còn %d Udam — Hạ hết để chiếm!" % alive_enemies,
+			"label": "%d Udam Remaining — Clear Outpost First" % alive_enemies,
 		}
 	return {}
 
@@ -242,7 +266,7 @@ func try_light_and_capture(p_player: CharacterBody3D) -> bool:
 		game_flow.call("clear_ghost_combat_if_safe")
 
 	if main != null and main.has_method("show_toast"):
-		main.call("show_toast", "ĐÃ CHIẾM %s! NHẤN [E] LẦN NỮA ĐỂ NGHỈ" % display_name.to_upper(), Color(0.58, 0.98, 0.56))
+		main.call("show_toast", "%s CLAIMED — PRESS [E] TO REST" % display_name.to_upper(), Color(0.58, 0.98, 0.56))
 
 	outpost_captured.emit(self)
 	return true
@@ -299,26 +323,26 @@ func get_hud_status() -> Dictionary:
 	match state:
 		State.HOSTILE:
 			return {
-				"title": "%s: %d/%d Udam" % [display_name.to_upper(), killed, total_enemies],
-				"sub": "Cúi [C] trong cỏ cao hoặc ném đá [3] để đánh lén",
-				"color": Color(1.0, 0.84, 0.48),
+				"title": "%s  %d/%d" % [display_name.to_upper(), killed, total_enemies],
+				"sub": "",
+				"color": Color(1.0, 0.86, 0.52),
 			}
 		State.ALERTED:
 			return {
-				"title": "%s: BÁO ĐỘNG (%d/%d Udam)" % [display_name.to_upper(), killed, total_enemies],
-				"sub": "Hạ hết Udam đang tấn công (nhắm đầu hoặc né chùy Tanker!)",
-				"color": Color(1.0, 0.42, 0.30),
+				"title": "%s  ALERTED (%d/%d)" % [display_name.to_upper(), killed, total_enemies],
+				"sub": "",
+				"color": Color(1.0, 0.40, 0.28),
 			}
 		State.CLEARED_UNLIT:
 			return {
-				"title": "%s: ĐÃ DỌN SẠCH (%d/%d)" % [display_name.to_upper(), total_enemies, total_enemies],
-				"sub": "Vào Hang Băng nhấn [E] thắp lửa trại để chiếm!",
+				"title": "%s  CLEARED — LIGHT BONFIRE" % display_name.to_upper(),
+				"sub": "",
 				"color": Color(1.0, 0.94, 0.46),
 			}
 		State.CAPTURED:
 			return {
-				"title": "%s: ĐÃ CHIẾM!" % display_name.to_upper(),
-				"sub": "Lửa trại đã bùng sáng — Checkpoint Hang Băng đã mở",
+				"title": "%s  CLAIMED" % display_name.to_upper(),
+				"sub": "",
 				"color": Color(0.60, 0.96, 0.56),
 			}
 	return {}

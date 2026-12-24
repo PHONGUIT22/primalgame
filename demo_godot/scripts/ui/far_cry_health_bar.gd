@@ -14,11 +14,19 @@ const SEG_H := 11.0
 const SEG_GAP := 6.0
 const BAR_PAD_X := 10.0
 const BAR_PAD_Y := 8.0
+const ARMOR_TOP_SPACE := 15.0
+const ARMOR_H := 8.0
 
 var cur_hp: float = 100.0
 var max_hp: float = 100.0
 var display_hp: float = 100.0
 var lag_hp: float = 100.0
+var cur_armor: float = 0.0
+var max_armor: float = 0.0
+var display_armor: float = 0.0
+var lag_armor: float = 0.0
+var armor_tier: int = 0
+var armor_hit_flash: float = 0.0
 var hurt_flash: float = 0.0
 var heal_flash: float = 0.0
 var pulse_time: float = 0.0
@@ -28,7 +36,7 @@ var low_hp_label: Label = null
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var total_w: float = BAR_PAD_X * 2.0 + NUM_SEGMENTS * SEG_W + (NUM_SEGMENTS - 1) * SEG_GAP
-	var total_h: float = BAR_PAD_Y * 2.0 + SEG_H + 6.0
+	var total_h: float = ARMOR_TOP_SPACE + BAR_PAD_Y * 2.0 + SEG_H + 6.0
 	custom_minimum_size = Vector2(total_w, total_h)
 	size = Vector2(total_w, total_h)
 
@@ -46,6 +54,21 @@ func set_health(hp_val: float, max_val: float) -> void:
 	cur_hp = clamped
 
 
+func set_armor(armor_val: float, armor_max_val: float, tier: int) -> void:
+	var clamped_max: float = maxf(0.0, armor_max_val)
+	var clamped_val: float = clampf(armor_val, 0.0, maxf(clamped_max, armor_val))
+	if clamped_val < cur_armor - 0.5:
+		armor_hit_flash = 1.0
+	elif clamped_val > cur_armor + 0.5:
+		lag_armor = maxf(lag_armor, clamped_val)
+	if clamped_max > 0.5:
+		max_armor = clamped_max
+	elif clamped_val <= 0.05 and lag_armor <= 0.5:
+		max_armor = 0.0
+	cur_armor = clamped_val
+	armor_tier = tier
+
+
 func _process(delta: float) -> void:
 	pulse_time += delta
 	display_hp = lerpf(display_hp, cur_hp, clampf(14.0 * delta, 0.0, 1.0))
@@ -53,6 +76,13 @@ func _process(delta: float) -> void:
 		lag_hp = move_toward(lag_hp, cur_hp, 26.0 * delta)
 	else:
 		lag_hp = cur_hp
+	display_armor = lerpf(display_armor, cur_armor, clampf(14.0 * delta, 0.0, 1.0))
+	if lag_armor > cur_armor:
+		lag_armor = move_toward(lag_armor, cur_armor, 28.0 * delta)
+	else:
+		lag_armor = cur_armor
+	if armor_hit_flash > 0.0:
+		armor_hit_flash = maxf(0.0, armor_hit_flash - 3.6 * delta)
 	if hurt_flash > 0.0:
 		hurt_flash = maxf(0.0, hurt_flash - 3.2 * delta)
 	if heal_flash > 0.0:
@@ -78,13 +108,50 @@ func _make_tapered_bar_poly(x0: float, y0: float, w: float, h: float, skew: floa
 func _draw() -> void:
 	var total_w: float = size.x
 	var total_h: float = size.y
+	var y_off: float = ARMOR_TOP_SPACE
 	var hp_frac: float = clampf(cur_hp / max_hp, 0.0, 1.0)
 	var seg_hp: float = max_hp / float(NUM_SEGMENTS)
 
+	# Optional Far Cry Primal Armor Shield Strip directly above the 4 health segments (15 armor per segment!)
+	if max_armor > 0.5 or lag_armor > 0.5:
+		var a_max: float = maxf(30.0, max_armor)
+		var a_segs: int = maxi(2, int(round(a_max / 15.0)))
+		var inner_w: float = NUM_SEGMENTS * SEG_W + (NUM_SEGMENTS - 1) * SEG_GAP
+		var a_gap: float = 5.0
+		var a_seg_w: float = (inner_w - float(a_segs - 1) * a_gap) / float(a_segs)
+		var ay: float = 4.0
+		var a_bg := PackedVector2Array([
+			Vector2(6.0, 1.0),
+			Vector2(total_w - 2.0, 0.0),
+			Vector2(total_w - 5.0, ay + ARMOR_H + 3.0),
+			Vector2(2.0, ay + ARMOR_H + 3.0),
+		])
+		var a_bg_col := Color(0.04, 0.04, 0.05, 0.66)
+		if armor_hit_flash > 0.01:
+			a_bg_col = a_bg_col.lerp(Color(0.45, 0.36, 0.16, 0.80), armor_hit_flash * 0.65)
+		draw_colored_polygon(a_bg, a_bg_col)
+
+		var a_fill_col: Color = Color(0.82, 0.92, 0.98, 0.96) if armor_tier >= 2 else Color(0.86, 0.62, 0.30, 0.96)
+		var a_glint_col: Color = Color(1.0, 0.99, 0.95, 0.62) if armor_tier >= 2 else Color(1.0, 0.86, 0.56, 0.54)
+		for i in range(a_segs):
+			var ax: float = BAR_PAD_X + float(i) * (a_seg_w + a_gap)
+			var seg_min_a: float = float(i) * 15.0
+			draw_colored_polygon(_make_tapered_bar_poly(ax - 1.0, ay - 1.0, a_seg_w + 2.0, ARMOR_H + 2.0, 2.2), Color(0.02, 0.02, 0.03, 0.90))
+			draw_colored_polygon(_make_tapered_bar_poly(ax, ay, a_seg_w, ARMOR_H, 1.8), Color(0.14, 0.14, 0.16, 0.78))
+			var lag_af: float = clampf((lag_armor - seg_min_a) / 15.0, 0.0, 1.0)
+			if lag_af > 0.005:
+				var alw: float = maxf(2.5, a_seg_w * lag_af)
+				draw_colored_polygon(_make_tapered_bar_poly(ax, ay, alw, ARMOR_H, minf(1.8, alw * 0.35)), Color(1.0, 0.96, 0.86, 0.85))
+			var live_af: float = clampf((display_armor - seg_min_a) / 15.0, 0.0, 1.0)
+			if live_af > 0.005:
+				var afw: float = maxf(2.5, a_seg_w * live_af)
+				draw_colored_polygon(_make_tapered_bar_poly(ax, ay, afw, ARMOR_H, minf(1.8, afw * 0.35)), a_fill_col)
+				draw_colored_polygon(_make_tapered_bar_poly(ax + 1.0, ay + 1.0, maxf(1.2, afw - 2.0), 2.2, minf(1.0, afw * 0.2)), a_glint_col)
+
 	# Soft weathered dark ink brush backdrop (matches Far Cry Primal bottom-left HUD)
 	var bg_poly := PackedVector2Array([
-		Vector2(4.0, 3.0),
-		Vector2(total_w - 2.0, 2.0),
+		Vector2(4.0, y_off + 3.0),
+		Vector2(total_w - 2.0, y_off + 2.0),
 		Vector2(total_w - 6.0, total_h - 2.0),
 		Vector2(0.0, total_h - 3.0),
 	])
@@ -107,7 +174,7 @@ func _draw() -> void:
 	if heal_flash > 0.01:
 		fill_col = fill_col.lerp(Color(0.84, 1.0, 0.88, 1.0), heal_flash * 0.65)
 
-	var y0: float = BAR_PAD_Y + 2.0
+	var y0: float = y_off + BAR_PAD_Y + 2.0
 	for i in range(NUM_SEGMENTS):
 		var x0: float = BAR_PAD_X + float(i) * (SEG_W + SEG_GAP)
 		var seg_min: float = float(i) * seg_hp

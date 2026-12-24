@@ -16,6 +16,7 @@ signal noise_emitted(pos: Vector3, radius: float, source: Node3D, kind: String)
 signal threat_state_changed(old_state: int, new_state: int)
 signal session_state_changed(old_state: int, new_state: int)
 signal outpost_captured(outpost: Node)
+signal tribe_became_hostile()
 
 enum SessionState { EXPLORE, CAMPFIRE_REST, PLAYER_DEAD }
 enum ThreatState { CALM, SUSPICIOUS, COMBAT }
@@ -23,8 +24,8 @@ enum ThreatState { CALM, SUSPICIOUS, COMBAT }
 const MAX_MELEE_ATTACKERS := 2
 const VILLAGE_SAFE_CENTER := Vector3(110.0, 27.0, 70.0)
 const VILLAGE_SAFE_RADIUS := 28.0
-const SPAWN_SAFE_CENTER := Vector3(110.0, 27.0, 96.0)
-const SPAWN_SAFE_RADIUS := 24.0
+const SPAWN_SAFE_CENTER := Vector3(-278.8, 55.6, 59.3)
+const SPAWN_SAFE_RADIUS := 26.0
 const CHECKPOINT_SAFE_RADIUS := 16.0
 
 var main: Node3D = null
@@ -33,32 +34,38 @@ var player: CharacterBody3D = null
 var session_state: int = SessionState.EXPLORE
 var threat_state: int = ThreatState.CALM
 
-var active_checkpoint_pos: Vector3 = Vector3(110.0, 28.0, 96.0)
-var active_checkpoint_name: String = "Làng Trung Tâm Oros"
+var active_checkpoint_pos: Vector3 = Vector3(-278.8, 55.7, 59.3)
+var active_checkpoint_name: String = "Mountain Cave"
 var checkpoints: Array[Dictionary] = []
 
 var campfires: Array[Dictionary] = []
 var outposts: Array[Node] = []
 var enemies: Array[Node] = []
 var melee_tokens: Array[Node] = []
+var cave_guards: Array[Node] = []
+var cave_guards_total: int = 0
+var cave_guards_killed: int = 0
+var tribe_hostile: bool = false
+var hunt_hint_timer: float = 0.0
 
 var combat_linger_timer: float = 0.0
 var ai_manual_pause_timer: float = 0.0
+var squad_search_toast_cd: float = 0.0
 var death_respawn_timer: float = 0.0
-var last_killer_name: String = "Kẻ địch"
+var last_killer_name: String = "Enemy"
 var active_rest_campfire: Dictionary = {}
 var was_mouse_locked_before_rest: bool = false
 var rest_opened_frame: int = -1
 var prev_time_of_day: float = 8.5
 
-# Compact Top-Right Objective & Threat HUD
-var objective_panel: PanelContainer = null
+# Compact Borderless Top-Right Objective & Threat HUD
+var objective_panel: Control = null
 var objective_title: Label = null
 var objective_sub: Label = null
 var threat_label: Label = null
 
-# Campfire Rest UI Panel
-var rest_panel: PanelContainer = null
+# Borderless Campfire Rest Overlay
+var rest_panel: Control = null
 var rest_subtitle: Label = null
 
 # Player Death Overlay
@@ -73,9 +80,10 @@ func setup(demo_main: Node3D, player_node: CharacterBody3D, hud_canvas: CanvasLa
 	checkpoints.clear()
 	if player != null:
 		active_checkpoint_pos = player.global_position
+	active_checkpoint_name = "Mountain Cave"
 	checkpoints.append({
-		"id": "village_central",
-		"name": "Làng Trung Tâm Oros",
+		"id": "mountain_cave",
+		"name": "Mountain Cave",
 		"pos": active_checkpoint_pos,
 	})
 	if hud_canvas != null:
@@ -84,100 +92,135 @@ func setup(demo_main: Node3D, player_node: CharacterBody3D, hud_canvas: CanvasLa
 		_build_death_overlay(hud_canvas)
 
 
+func register_cave_guards(guards: Array) -> void:
+	cave_guards.clear()
+	cave_guards_killed = 0
+	tribe_hostile = false
+	for g in guards:
+		if is_instance_valid(g):
+			cave_guards.append(g)
+			if g.has_signal("enemy_died") and not g.enemy_died.is_connected(_on_cave_guard_died):
+				g.enemy_died.connect(_on_cave_guard_died)
+	cave_guards_total = cave_guards.size()
+	_update_objective_hud()
+
+
+func _on_cave_guard_died(_enemy: Node) -> void:
+	var dead_n: int = 0
+	for g in cave_guards:
+		if not is_instance_valid(g) or bool(g.get_meta("is_dead", false)):
+			dead_n += 1
+	cave_guards_killed = dead_n
+	if cave_guards_killed < cave_guards_total:
+		if main != null and main.has_method("show_toast"):
+			main.call("show_toast", "%d/%d CAVE GUARDS DOWN — TAKEDOWN REMAINING GUARD [F]" % [cave_guards_killed, cave_guards_total], Color(1.0, 0.86, 0.44))
+	elif not tribe_hostile and cave_guards_total > 0:
+		tribe_hostile = true
+		hunt_hint_timer = 28.0
+		if main != null and main.has_method("show_toast"):
+			main.call("show_toast", "ENEMY OF THE UDAM TRIBE — ALL OUTPOSTS ARE NOW HOSTILE!", Color(1.0, 0.36, 0.24))
+		tribe_became_hostile.emit()
+	_update_objective_hud()
+
+
 func _build_objective_hud(canvas: CanvasLayer) -> void:
-	# Minimal Far Cry Primal top-right indicator: hidden while calmly exploring,
-	# ONLY pops in cleanly inside an Outpost or during active Alert/Combat!
-	objective_panel = PanelContainer.new()
+	# Pure borderless floating Special Elite text in top-right (zero boxes or frames!)
+	objective_panel = VBoxContainer.new()
 	objective_panel.name = "ObjectivePanel"
 	objective_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	objective_panel.position = Vector2(-264, 16)
-	objective_panel.custom_minimum_size = Vector2(246, 0)
+	objective_panel.position = Vector2(-340, 18)
+	objective_panel.custom_minimum_size = Vector2(320, 0)
+	(objective_panel as VBoxContainer).add_theme_constant_override("separation", 3)
 	objective_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	objective_panel.visible = false
-
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.05, 0.04, 0.56)
-	sb.border_color = Color(0.76, 0.52, 0.28, 0.72)
-	sb.set_border_width_all(1)
-	sb.set_content_margin_all(8)
-	objective_panel.add_theme_stylebox_override("panel", sb)
 	canvas.add_child(objective_panel)
-
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 2)
-	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	objective_panel.add_child(vb)
 
 	objective_title = Label.new()
 	objective_title.text = ""
 	objective_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	objective_title.add_theme_font_size_override("font_size", 15)
-	objective_title.add_theme_color_override("font_color", Color(1.0, 0.84, 0.48))
+	objective_title.add_theme_font_size_override("font_size", 19)
+	objective_title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.56))
+	objective_title.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+	objective_title.add_theme_constant_override("outline_size", 4)
+	objective_title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.90))
+	objective_title.add_theme_constant_override("shadow_offset_x", 2)
+	objective_title.add_theme_constant_override("shadow_offset_y", 2)
 	objective_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(objective_title)
+	objective_panel.add_child(objective_title)
 
 	objective_sub = Label.new()
 	objective_sub.text = ""
 	objective_sub.visible = false
 	objective_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(objective_sub)
+	objective_panel.add_child(objective_sub)
 
 	threat_label = Label.new()
 	threat_label.text = ""
 	threat_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	threat_label.add_theme_font_size_override("font_size", 12)
+	threat_label.add_theme_font_size_override("font_size", 15)
 	threat_label.add_theme_color_override("font_color", Color(1.0, 0.36, 0.26))
+	threat_label.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+	threat_label.add_theme_constant_override("outline_size", 4)
+	threat_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.90))
+	threat_label.add_theme_constant_override("shadow_offset_x", 2)
+	threat_label.add_theme_constant_override("shadow_offset_y", 2)
 	threat_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(threat_label)
+	objective_panel.add_child(threat_label)
 
 
 func _build_rest_panel(canvas: CanvasLayer) -> void:
-	rest_panel = PanelContainer.new()
+	# Borderless smoky full-screen dim + pure floating Special Elite menu (zero rectangular boxes!)
+	rest_panel = Control.new()
 	rest_panel.name = "CampfireRestPanel"
-	rest_panel.set_anchors_preset(Control.PRESET_CENTER)
-	rest_panel.position = Vector2(-215, -135)
-	rest_panel.custom_minimum_size = Vector2(430, 0)
+	rest_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rest_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	rest_panel.visible = false
-
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.08, 0.055, 0.04, 0.92)
-	sb.border_color = Color(0.94, 0.62, 0.24, 0.95)
-	sb.set_border_width_all(2)
-	sb.set_content_margin_all(16)
-	rest_panel.add_theme_stylebox_override("panel", sb)
 	canvas.add_child(rest_panel)
 
+	var dim := ColorRect.new()
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.04, 0.03, 0.02, 0.58)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rest_panel.add_child(dim)
+
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
+	vb.set_anchors_preset(Control.PRESET_CENTER)
+	vb.position = Vector2(-240, -135)
+	vb.custom_minimum_size = Vector2(480, 0)
+	vb.add_theme_constant_override("separation", 12)
 	rest_panel.add_child(vb)
 
 	var ttl := Label.new()
-	ttl.text = "NGHỈ NGƠI TẠI LỬA TRẠI"
+	ttl.text = "REST BY THE FIRE"
 	ttl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ttl.add_theme_font_size_override("font_size", 18)
-	ttl.add_theme_color_override("font_color", Color(1.0, 0.82, 0.42))
+	ttl.add_theme_font_size_override("font_size", 28)
+	ttl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.44))
+	ttl.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.96))
+	ttl.add_theme_constant_override("outline_size", 6)
 	vb.add_child(ttl)
 
 	rest_subtitle = Label.new()
-	rest_subtitle.text = "Lửa trại an toàn | HP: 100/100"
+	rest_subtitle.text = "Safe Campfire  |  HP: 100/100"
 	rest_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	rest_subtitle.add_theme_font_size_override("font_size", 13)
-	rest_subtitle.add_theme_color_override("font_color", Color(0.90, 0.86, 0.78))
+	rest_subtitle.add_theme_font_size_override("font_size", 15)
+	rest_subtitle.add_theme_color_override("font_color", Color(0.92, 0.88, 0.78))
+	rest_subtitle.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.95))
+	rest_subtitle.add_theme_constant_override("outline_size", 4)
 	vb.add_child(rest_subtitle)
 
-	var btn_heal := _make_rest_button("[1] Hồi đầy sức lực (100 HP)")
+	var btn_heal := _make_rest_button("[1]  REST & RESTORE FULL HEALTH")
 	btn_heal.pressed.connect(perform_rest_action.bind("heal"))
 	vb.add_child(btn_heal)
 
-	var btn_dawn := _make_rest_button("[2] Ngủ tới Bình minh (07:30) + Hồi đầy HP")
+	var btn_dawn := _make_rest_button("[2]  SLEEP UNTIL DAWN (07:30)")
 	btn_dawn.pressed.connect(perform_rest_action.bind("dawn"))
 	vb.add_child(btn_dawn)
 
-	var btn_night := _make_rest_button("[3] Chờ tới Ban đêm (22:00 — Đánh lén) + Hồi đầy HP")
+	var btn_night := _make_rest_button("[3]  WAIT UNTIL NIGHTFALL (22:00)")
 	btn_night.pressed.connect(perform_rest_action.bind("night"))
 	vb.add_child(btn_night)
 
-	var btn_exit := _make_rest_button("[Esc] Rời khỏi lửa trại")
+	var btn_exit := _make_rest_button("[ESC]  LEAVE CAMPFIRE")
 	btn_exit.pressed.connect(close_campfire_rest)
 	vb.add_child(btn_exit)
 
@@ -185,23 +228,21 @@ func _build_rest_panel(canvas: CanvasLayer) -> void:
 func _make_rest_button(label_text: String) -> Button:
 	var btn := Button.new()
 	btn.text = label_text
-	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	btn.add_theme_font_size_override("font_size", 14)
-	btn.add_theme_color_override("font_color", Color(0.98, 0.94, 0.84))
-	btn.add_theme_color_override("font_hover_color", Color(1.0, 0.86, 0.46))
-	var sb_n := StyleBoxFlat.new()
-	sb_n.bg_color = Color(0.16, 0.11, 0.08, 0.92)
-	sb_n.border_color = Color(0.62, 0.42, 0.22, 0.85)
-	sb_n.set_border_width_all(1)
-	sb_n.set_content_margin_all(8)
-	var sb_h := StyleBoxFlat.new()
-	sb_h.bg_color = Color(0.28, 0.18, 0.10, 0.98)
-	sb_h.border_color = Color(1.0, 0.76, 0.34, 1.0)
-	sb_h.set_border_width_all(2)
-	sb_h.set_content_margin_all(8)
-	btn.add_theme_stylebox_override("normal", sb_n)
-	btn.add_theme_stylebox_override("hover", sb_h)
-	btn.add_theme_stylebox_override("pressed", sb_h)
+	btn.flat = true
+	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	btn.add_theme_font_size_override("font_size", 18)
+	btn.add_theme_color_override("font_color", Color(0.96, 0.92, 0.84))
+	btn.add_theme_color_override("font_hover_color", Color(1.0, 0.82, 0.36))
+	btn.add_theme_color_override("font_pressed_color", Color(1.0, 0.92, 0.56))
+	btn.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.96))
+	btn.add_theme_constant_override("outline_size", 5)
+	var empty_sb := StyleBoxEmpty.new()
+	empty_sb.content_margin_top = 6
+	empty_sb.content_margin_bottom = 6
+	btn.add_theme_stylebox_override("normal", empty_sb)
+	btn.add_theme_stylebox_override("hover", empty_sb)
+	btn.add_theme_stylebox_override("pressed", empty_sb)
+	btn.add_theme_stylebox_override("focus", empty_sb)
 	return btn
 
 
@@ -228,16 +269,16 @@ func _build_death_overlay(canvas: CanvasLayer) -> void:
 	death_overlay.add_child(vb)
 
 	var ttl := Label.new()
-	ttl.text = "BẠN ĐÃ GỤC NGÃ"
+	ttl.text = "YOU DIED"
 	ttl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ttl.add_theme_font_size_override("font_size", 36)
+	ttl.add_theme_font_size_override("font_size", 38)
 	ttl.add_theme_color_override("font_color", Color(1.0, 0.28, 0.22))
 	ttl.add_theme_color_override("font_outline_color", Color(0.05, 0.01, 0.01, 0.95))
 	ttl.add_theme_constant_override("outline_size", 8)
 	vb.add_child(ttl)
 
 	death_detail_label = Label.new()
-	death_detail_label.text = "Bị hạ bởi kẻ địch"
+	death_detail_label.text = "Killed by enemy"
 	death_detail_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	death_detail_label.add_theme_font_size_override("font_size", 17)
 	death_detail_label.add_theme_color_override("font_color", Color(0.98, 0.90, 0.82))
@@ -246,7 +287,7 @@ func _build_death_overlay(canvas: CanvasLayer) -> void:
 	vb.add_child(death_detail_label)
 
 	death_prompt_label = Label.new()
-	death_prompt_label.text = "Nhấn [R] để hồi sinh ngay tại lửa trại gần nhất"
+	death_prompt_label.text = "Press [R] to respawn at nearest campfire"
 	death_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	death_prompt_label.add_theme_font_size_override("font_size", 15)
 	death_prompt_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.46))
@@ -268,9 +309,9 @@ func emit_noise(pos: Vector3, radius: float, source: Node3D = null, kind: String
 func register_campfire(entry: Dictionary) -> void:
 	if not entry.has("display_name"):
 		if bool(entry.get("is_friendly", false)):
-			entry["display_name"] = "Lửa trại Làng Oros"
+			entry["display_name"] = "Oros Village Bonfire"
 		else:
-			entry["display_name"] = "Lửa trại"
+			entry["display_name"] = "Campfire"
 	campfires.append(entry)
 
 
@@ -463,17 +504,17 @@ func get_campfire_interact_candidate(ppos: Vector3) -> Dictionary:
 			best_cf = cf
 
 	if not best_cf.is_empty():
-		var cf_name: String = String(best_cf.get("display_name", "Lửa trại"))
+		var cf_name: String = String(best_cf.get("display_name", "Campfire"))
 		if threat_state == ThreatState.COMBAT:
 			return {
 				"kind": "campfire_combat_blocked",
 				"campfire": best_cf,
-				"label": "%s — Đang giao chiến!" % cf_name,
+				"label": "%s — IN COMBAT" % cf_name,
 			}
 		return {
 			"kind": "campfire_rest",
 			"campfire": best_cf,
-			"label": "[E] Nghỉ tại %s" % cf_name,
+			"label": "[E] Rest at %s" % cf_name,
 		}
 	return {}
 
@@ -488,7 +529,7 @@ func handle_campfire_interact(info: Dictionary) -> bool:
 		return open_campfire_rest(info.get("campfire", {}))
 	elif kind == "campfire_combat_blocked":
 		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "Không thể nghỉ lửa trại khi đang giao chiến!", Color(1.0, 0.42, 0.28))
+			main.call("show_toast", "CANNOT REST DURING COMBAT", Color(1.0, 0.42, 0.28))
 		return true
 	return false
 
@@ -502,7 +543,7 @@ func open_campfire_rest(cf: Dictionary) -> bool:
 		return false
 	if threat_state == ThreatState.COMBAT:
 		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "Không thể nghỉ lửa trại khi đang giao chiến!", Color(1.0, 0.42, 0.28))
+			main.call("show_toast", "CANNOT REST DURING COMBAT", Color(1.0, 0.42, 0.28))
 		return false
 
 	active_rest_campfire = cf
@@ -514,13 +555,13 @@ func open_campfire_rest(cf: Dictionary) -> bool:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 
 	if rest_subtitle != null:
-		var cf_name: String = String(cf.get("display_name", "Lửa trại"))
+		var cf_name: String = String(cf.get("display_name", "Campfire"))
 		var cur_hp: float = float(player.get("player_hp"))
 		var max_hp_v: float = float(player.get("player_max_hp"))
 		var tod: float = float(main.get("time_of_day")) if main != null else 8.5
 		var hh: int = int(floor(tod)) % 24
 		var mm: int = int(floor((tod - floor(tod)) * 60.0)) % 60
-		rest_subtitle.text = "%s | HP: %.0f/%.0f | Giờ: %02d:%02d" % [cf_name, cur_hp, max_hp_v, hh, mm]
+		rest_subtitle.text = "%s  |  HP: %.0f/%.0f  |  %02d:%02d" % [cf_name, cur_hp, max_hp_v, hh, mm]
 
 	if rest_panel != null:
 		rest_panel.visible = true
@@ -552,15 +593,15 @@ func perform_rest_action(action: String) -> void:
 		main.set("cur_night_factor", 0.0)
 		prev_time_of_day = 7.5
 		var revived: int = on_dawn_respawn(player.global_position, 215.0, false)
-		var msg: String = "BÌNH MINH (07:30) — HỒI ĐẦY HP & HỒI SINH KHU VỰC!" if revived > 0 else "BÌNH MINH (07:30) — HỒI ĐẦY 100 HP!"
+		var msg: String = "DAWN (07:30) — HEALTH RESTORED & VALLEY REPOPULATED" if revived > 0 else "DAWN (07:30) — FULL HEALTH RESTORED"
 		main.call("show_toast", msg, Color(1.0, 0.88, 0.48))
 	elif action == "night" and main != null:
 		main.set("time_of_day", 22.0)
 		prev_time_of_day = 22.0
-		main.call("show_toast", "BAN ĐÊM (22:00) — THỜI CƠ ĐÁNH LÉN!", Color(0.68, 0.82, 1.0))
+		main.call("show_toast", "NIGHTFALL (22:00) — STEALTH & PREDATORS AWAKE", Color(0.68, 0.82, 1.0))
 	else:
 		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "HỒI ĐẦY 100 HP!", Color(0.64, 0.96, 0.58))
+			main.call("show_toast", "FULL HEALTH RESTORED", Color(0.64, 0.96, 0.58))
 
 	close_campfire_rest(true)
 
@@ -602,7 +643,7 @@ func on_dawn_respawn(center_pos: Vector3, radius: float = 215.0, show_banner: bo
 				total_revived += int(op.call("respawn_at_dawn_if_uncaptured", center_pos))
 
 	if show_banner and total_revived > 0 and main != null and main.has_method("show_toast"):
-		main.call("show_toast", "BÌNH MINH — THÚ RỪNG & ĐỊCH ĐÃ HỒI SINH!", Color(1.0, 0.88, 0.48))
+		main.call("show_toast", "DAWN — WILDLIFE & ENEMIES HAVE RETURNED", Color(1.0, 0.88, 0.48))
 	return total_revived
 
 
@@ -628,7 +669,7 @@ func handle_rest_key(keycode: int) -> bool:
 	return true
 
 
-func on_player_died(attacker_name: String = "Kẻ địch") -> void:
+func on_player_died(attacker_name: String = "Enemy") -> void:
 	if session_state == SessionState.CAMPFIRE_REST:
 		close_campfire_rest(false)
 	last_killer_name = attacker_name
@@ -637,7 +678,7 @@ func on_player_died(attacker_name: String = "Kẻ địch") -> void:
 
 	var nearest := find_nearest_checkpoint(player.global_position if player != null else active_checkpoint_pos)
 	if death_detail_label != null:
-		death_detail_label.text = "Bị hạ bởi: %s | Checkpoint gần nhất: %s" % [last_killer_name, String(nearest["name"])]
+		death_detail_label.text = "Killed by: %s  |  Nearest Campfire: %s" % [last_killer_name, String(nearest["name"])]
 	if death_overlay != null:
 		death_overlay.visible = true
 
@@ -690,9 +731,9 @@ func respawn_player(from_death: bool = false) -> void:
 	set_session_state(SessionState.EXPLORE)
 
 	if main != null and main.has_method("show_toast"):
-		var extra: String = " (+Dao đá & Đá cuội dự phòng)" if supplied else ""
-		var prefix: String = "Đã hồi sinh tại " if from_death else "Đã trở về "
-		main.call("show_toast", "%s%s%s" % [prefix, cp_name, extra], Color(0.84, 0.96, 0.72))
+		var extra: String = " (+Knife & Stone)" if supplied else ""
+		var prefix: String = "RESPAWNED AT " if from_death else "RETURNED TO "
+		main.call("show_toast", "%s%s%s" % [prefix, cp_name.to_upper(), extra], Color(0.84, 0.96, 0.72))
 
 
 # ==============================================================================
@@ -748,6 +789,14 @@ func _find_nearest_uncaptured_outpost() -> Node:
 	return best
 
 
+func notify_squad_search_alert(msg: String = "UDAM ALERTED — SEARCHING THE AREA") -> void:
+	if squad_search_toast_cd > 0.0:
+		return
+	squad_search_toast_cd = 6.0
+	if main != null and main.has_method("show_toast"):
+		main.call("show_toast", msg, Color(1.0, 0.78, 0.30))
+
+
 func is_ai_paused() -> bool:
 	return ai_manual_pause_timer > 0.0
 
@@ -761,6 +810,10 @@ func _process(delta: float) -> void:
 		ai_manual_pause_timer = maxf(0.0, ai_manual_pause_timer - delta)
 	if combat_linger_timer > 0.0:
 		combat_linger_timer = maxf(0.0, combat_linger_timer - delta)
+	if squad_search_toast_cd > 0.0:
+		squad_search_toast_cd = maxf(0.0, squad_search_toast_cd - delta)
+	if hunt_hint_timer > 0.0:
+		hunt_hint_timer = maxf(0.0, hunt_hint_timer - delta)
 
 	_prune_melee_tokens()
 	_update_threat_state()
@@ -769,13 +822,13 @@ func _process(delta: float) -> void:
 	if session_state == SessionState.CAMPFIRE_REST and threat_state == ThreatState.COMBAT:
 		close_campfire_rest(true)
 		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "Có nguy hiểm gần lửa trại — Rời nghỉ ngơi!", Color(1.0, 0.42, 0.28))
+			main.call("show_toast", "DANGER NEARBY — LEFT CAMPFIRE", Color(1.0, 0.42, 0.28))
 
 	# Auto-respawn countdown when PLAYER_DEAD
 	if session_state == SessionState.PLAYER_DEAD:
 		death_respawn_timer -= delta
 		if death_prompt_label != null:
-			death_prompt_label.text = "Nhấn [R] để hồi sinh ngay (tự hồi sinh sau %.1fs)" % maxf(0.0, death_respawn_timer)
+			death_prompt_label.text = "Press [R] to respawn now (auto in %.1fs)" % maxf(0.0, death_respawn_timer)
 		if death_respawn_timer <= 0.0:
 			respawn_player(true)
 
@@ -822,27 +875,37 @@ func _update_objective_hud() -> void:
 		return
 
 	var cur_op := get_active_outpost_for_player()
-	var show_panel: bool = (cur_op != null) or (threat_state != ThreatState.CALM)
+	var has_prologue_obj: bool = (cave_guards_total > 0 and not tribe_hostile)
+	var has_hunt_hint: bool = (hunt_hint_timer > 0.0)
+	var show_panel: bool = (cur_op != null) or (threat_state != ThreatState.CALM) or has_prologue_obj or has_hunt_hint
 	objective_panel.visible = show_panel
 	if not show_panel:
 		return
 
-	if cur_op != null and cur_op.has_method("get_hud_status"):
+	if has_prologue_obj:
+		objective_title.visible = true
+		objective_title.text = "ESCAPE CAVE — TAKEDOWN GUARDS [F] (%d/%d)" % [cave_guards_killed, cave_guards_total]
+		objective_title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.48))
+	elif cur_op != null and cur_op.has_method("get_hud_status"):
 		var st: Dictionary = cur_op.call("get_hud_status")
 		objective_title.visible = true
 		objective_title.text = String(st.get("title", ""))
 		objective_title.add_theme_color_override("font_color", st.get("color", Color(1.0, 0.84, 0.48)))
+	elif has_hunt_hint:
+		objective_title.visible = true
+		objective_title.text = "ENEMY OF THE TRIBE — HUNT GOATS BELOW"
+		objective_title.add_theme_color_override("font_color", Color(1.0, 0.54, 0.34))
 	else:
 		objective_title.visible = false
 
 	match threat_state:
 		ThreatState.COMBAT:
 			threat_label.visible = true
-			threat_label.text = "GIAO CHIẾN"
+			threat_label.text = "HUNTED BY UDAM" if tribe_hostile else "IN COMBAT"
 			threat_label.add_theme_color_override("font_color", Color(1.0, 0.32, 0.24))
 		ThreatState.SUSPICIOUS:
 			threat_label.visible = true
-			threat_label.text = "NGHI NGỜ"
+			threat_label.text = "SEARCHING"
 			threat_label.add_theme_color_override("font_color", Color(1.0, 0.82, 0.30))
 		_:
 			threat_label.visible = false

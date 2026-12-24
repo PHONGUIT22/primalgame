@@ -49,12 +49,12 @@ const SPRINT_FOV := 80.0
 const UNDERWATER_FOV := 65.0
 
 # Swimming speeds & buoyancy (Far Cry Primal-inspired)
-const SWIM_SPEED := 4.3
-const SWIM_SPRINT_SPEED := 6.2
-const SWIM_VERT_SPEED := 3.4
-const SWIM_ENTER_DEPTH := 1.15
-const SWIM_EXIT_DEPTH := 0.85
-const SWIM_SURFACE_OFFSET := 1.34  # Eye (1.66) rides ~0.32m above waterline!
+const SWIM_SPEED := 4.6
+const SWIM_SPRINT_SPEED := 6.6
+const SWIM_VERT_SPEED := 3.8
+const SWIM_ENTER_DEPTH := 1.18
+const SWIM_EXIT_DEPTH := 0.98
+const SWIM_SURFACE_OFFSET := 1.28  # Eye (1.66) rides ~0.38m above waterline; easy shore step-out!
 
 # Throwable physics speeds & gravity multipliers
 const SPEAR_SPEED := 34.0
@@ -69,8 +69,8 @@ enum Stance { STAND, CROUCH, PRONE }
 
 var spawn_point: Vector3 = Vector3(160.0, 28.0, 122.0)
 var current_anim_name: String = "Spear_Idle"
-var current_weapon_label: String = "Lao đá"
-var current_stance_label: String = "Đứng"
+var current_weapon_label: String = "Stone Spear"
+var current_stance_label: String = "Standing"
 var fast_explore_mode: bool = false
 var is_aiming: bool = false
 var is_first_person: bool = true
@@ -153,8 +153,8 @@ var env_spark_grad: Gradient
 var env_wood_grad: Gradient
 var env_dirt_grad: Gradient
 
-# Combat & Equipment state
-var weapon_mode: int = WeaponMode.SPEAR
+# Combat & Equipment state (prologue starts with Stone Knife only!)
+var weapon_mode: int = WeaponMode.KNIFE
 var action_locked: bool = false
 var is_dead: bool = false
 var ammo_in_hand: bool = true
@@ -179,22 +179,46 @@ var swim_phase: float = 0.0
 var swim_bob_y: float = 0.0
 var swim_roll: float = 0.0
 var swim_blend: float = 0.0
+var swim_exit_cooldown: float = 0.0
 
-# Inventory, Crafting, Health & Skinning state (Far Cry Primal loop!)
+# Inventory, Capacity, Pouch Upgrades, Armor, Health & Skinning state (Far Cry Primal loop!)
 var inv: Dictionary = {
 	"meat": 0,
-	"stone": 2,
-	"branch": 2,
+	"stone": 0,
+	"branch": 0,
 	"knife": 1,
-	"spear": 1,
-	"torch": 1,
+	"spear": 0,
+	"torch": 0,
 	"mat": 1,
+	"goat_hide": 0,
+	"mammoth_hide": 0,
+	"elder_mammoth_hide": 0,
+	"mammoth_tusk": 0,
+}
+const POUCH_MAX_LEVEL := 3
+const POUCH_UPGRADE_COSTS := [2, 3, 4] # Goat Hide needed for Lv.1, Lv.2, Lv.3
+const ITEM_CAPS_BY_LEVEL := {
+	"spear":  [3, 5, 7, 9],
+	"stone":  [7, 11, 15, 20],
+	"knife":  [5, 8, 11, 14],
+	"meat":   [7, 11, 15, 20],
+	"branch": [10, 14, 18, 24],
+	"torch":  [3, 4, 5, 6],
+	"mat":    [1, 1, 1, 1],
+}
+const ARMOR_RECIPES := {
+	"armor_mammoth": {"name": "Mammoth Hide Armor", "armor": 30.0, "tier": 1, "recipe": {"mammoth_hide": 2}},
+	"armor_elder":   {"name": "Elder Tusk Armor",   "armor": 60.0, "tier": 2, "recipe": {"elder_mammoth_hide": 1, "mammoth_tusk": 2}},
 }
 const CRAFT_RECIPES := {
 	"knife": {"stone": 1},
 	"spear": {"branch": 1, "knife": 1},
 	"torch": {"branch": 1},
 }
+var pouch_level: int = 0
+var player_armor: float = 0.0
+var player_max_armor: float = 0.0
+var armor_tier: int = 0
 var player_hp: float = 100.0
 var player_max_hp: float = 100.0
 var is_wheel_open: bool = false
@@ -235,11 +259,10 @@ func _ready() -> void:
 	_setup_fp_viewmodel()
 	_setup_aim_arc()
 	_apply_perspective()
-	_equip_weapon(WeaponMode.SPEAR)
-	# Default spawn faces -Z toward central village bonfire & snow mountains
-	cam_yaw = 0.0
+	_equip_weapon(WeaponMode.KNIFE)
+	# Default spawn camera faces outward along set cam_yaw (prologue sets Mountain Cave view!)
 	cam_pitch = -0.04
-	model_root.rotation.y = PI
+	model_root.rotation.y = cam_yaw + PI
 	_apply_cam_rotation()
 	# Auto-capture mouse so user immediately plays in authentic FPS!
 	mouse_locked = true
@@ -254,6 +277,7 @@ func _setup_collision() -> void:
 	col_shape_node.shape = capsule_shape
 	col_shape_node.position = Vector3(0.0, STAND_COL_H * 0.5, 0.0)
 	add_child(col_shape_node)
+	floor_max_angle = deg_to_rad(58.0)
 	floor_snap_length = 0.45
 
 
@@ -1103,6 +1127,9 @@ func _spawn_env_impact_fx(hit_pos: Vector3, hit_norm: Vector3, col_obj: Object) 
 
 
 func _update_mob_hp_bar(mob: Node3D) -> void:
+	# Final Boss uses the dedicated top-center Far Cry Boss Health Bar instead of a tiny overhead bar!
+	if bool(mob.get_meta("is_boss", false)):
+		return
 	var max_hp: float = maxf(1.0, float(mob.get_meta("max_hp", 100.0)))
 	var cur_hp: float = clampf(float(mob.get_meta("hp", max_hp)), 0.0, max_hp)
 	var is_m_dead: bool = bool(mob.get_meta("is_dead", false))
@@ -1120,14 +1147,22 @@ func _update_mob_hp_bar(mob: Node3D) -> void:
 		if mob.has_meta("enemy_class"):
 			bar_y = 2.55 if String(mob.get_meta("enemy_class")) == "tanker" else 2.25
 		else:
+			var sp_meta: String = String(mob.get_meta("species", ""))
 			var mname: String = String(mob.get_meta("display_name", ""))
-			if "Voi" in mname:
-				bar_y = 3.85
-			elif "Tê giác" in mname or "Gấu" in mname:
-				bar_y = 2.20
-			elif "Dê" in mname:
+			var is_eld: bool = bool(mob.get_meta("is_elder", false))
+			if sp_meta == "mammoth" or "Mammoth" in mname:
+				bar_y = 5.55 if is_eld else 3.85
+			elif sp_meta == "rhino" or sp_meta == "bear" or "Rhino" in mname or "Bear" in mname:
+				bar_y = 3.45 if (is_eld and (sp_meta == "rhino" or "Rhino" in mname)) else 2.20
+			elif sp_meta == "sabertooth" or "Sabertooth" in mname:
+				bar_y = 2.45
+			elif sp_meta == "lion" or "Lion" in mname:
+				bar_y = 2.15
+			elif sp_meta == "goat" or "Goat" in mname:
 				bar_y = 1.48
 		bar_root.position = Vector3(0.0, bar_y, 0.0)
+		if bool(mob.get_meta("is_elder", false)):
+			bar_root.scale = Vector3(1.38, 1.18, 1.0)
 
 		var bg_mat := StandardMaterial3D.new()
 		bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -1435,26 +1470,115 @@ func get_item_count(item_id: String) -> int:
 	return int(inv.get(item_id, 0))
 
 
+func get_item_max(item_id: String) -> int:
+	if ITEM_CAPS_BY_LEVEL.has(item_id):
+		var caps: Array = ITEM_CAPS_BY_LEVEL[item_id]
+		return int(caps[clampi(pouch_level, 0, POUCH_MAX_LEVEL)])
+	return 99
+
+
+func is_item_full(item_id: String) -> bool:
+	return get_item_count(item_id) >= get_item_max(item_id)
+
+
 func _notify_toast(msg: String, col: Color = Color(1.0, 0.92, 0.72)) -> void:
 	var p := get_parent()
 	if p != null and p.has_method("show_toast"):
 		p.call("show_toast", msg, col)
 
 
-func add_item(item_id: String, amt: int = 1) -> void:
-	inv[item_id] = int(inv.get(item_id, 0)) + amt
+func add_item(item_id: String, amt: int = 1) -> int:
+	var cur: int = int(inv.get(item_id, 0))
+	var cap: int = get_item_max(item_id)
+	var new_val: int = clampi(cur + amt, 0, cap)
+	var added: int = maxi(0, new_val - cur)
+	inv[item_id] = new_val
 	# Auto-draw weapon if player is currently holding that empty slot!
-	if (item_id == "knife" and weapon_mode == WeaponMode.KNIFE) or (item_id == "spear" and weapon_mode == WeaponMode.SPEAR) or (item_id == "stone" and weapon_mode == WeaponMode.PEBBLE):
+	if added > 0 and ((item_id == "knife" and weapon_mode == WeaponMode.KNIFE) or (item_id == "spear" and weapon_mode == WeaponMode.SPEAR) or (item_id == "stone" and weapon_mode == WeaponMode.PEBBLE)):
 		if not ammo_in_hand and int(inv[item_id]) > 0:
 			ammo_in_hand = true
 			respawn_weapon_timer = 0.0
 			vm_equip_drop = 0.22
 			_refresh_weapon_label()
 			_sync_weapon_visibility()
+	return added
+
+
+func get_next_pouch_cost() -> int:
+	if pouch_level >= POUCH_MAX_LEVEL:
+		return 0
+	return int(POUCH_UPGRADE_COSTS[pouch_level])
+
+
+func can_upgrade_pouch() -> bool:
+	if pouch_level >= POUCH_MAX_LEVEL:
+		return false
+	return get_item_count("goat_hide") >= get_next_pouch_cost()
+
+
+func upgrade_pouch() -> bool:
+	if pouch_level >= POUCH_MAX_LEVEL:
+		_notify_toast("POUCH ALREADY MAX LEVEL", Color(0.95, 0.88, 0.60))
+		return false
+	var cost: int = get_next_pouch_cost()
+	if get_item_count("goat_hide") < cost:
+		_notify_toast("NEED %d GOAT HIDE TO UPGRADE POUCH" % cost, Color(1.0, 0.45, 0.36))
+		return false
+	inv["goat_hide"] = maxi(0, int(inv.get("goat_hide", 0)) - cost)
+	pouch_level += 1
+	_notify_toast(
+		"POUCH LV.%d — SPEAR %d | STONE %d | KNIFE %d | MEAT %d" % [
+			pouch_level,
+			get_item_max("spear"),
+			get_item_max("stone"),
+			get_item_max("knife"),
+			get_item_max("meat"),
+		],
+		Color(0.76, 0.96, 0.64)
+	)
+	return true
+
+
+func can_craft_armor(armor_id: String) -> bool:
+	if not ARMOR_RECIPES.has(armor_id):
+		return false
+	var spec: Dictionary = ARMOR_RECIPES[armor_id]
+	var target_armor: float = float(spec["armor"])
+	if player_armor >= target_armor - 0.1:
+		return false
+	var rec: Dictionary = spec["recipe"]
+	for req_id in rec.keys():
+		if get_item_count(String(req_id)) < int(rec[req_id]):
+			return false
+	return true
+
+
+func craft_armor(armor_id: String) -> bool:
+	if not ARMOR_RECIPES.has(armor_id):
+		return false
+	var spec: Dictionary = ARMOR_RECIPES[armor_id]
+	var target_armor: float = float(spec["armor"])
+	if player_armor >= target_armor - 0.1:
+		_notify_toast("ARMOR ALREADY ACTIVE (%.0f)" % player_armor, Color(0.95, 0.88, 0.60))
+		return false
+	var rec: Dictionary = spec["recipe"]
+	for req_id in rec.keys():
+		if get_item_count(String(req_id)) < int(rec[req_id]):
+			_notify_toast("NOT ENOUGH MATERIALS", Color(1.0, 0.45, 0.36))
+			return false
+	for req_id in rec.keys():
+		inv[req_id] = maxi(0, int(inv.get(req_id, 0)) - int(rec[req_id]))
+	armor_tier = int(spec["tier"])
+	player_max_armor = target_armor
+	player_armor = target_armor
+	_notify_toast("EQUIPPED %s (+%.0f ARMOR)" % [String(spec["name"]).to_upper(), target_armor], Color(0.84, 0.96, 1.0) if armor_tier >= 2 else Color(1.0, 0.84, 0.48))
+	return true
 
 
 func can_craft(item_id: String) -> bool:
 	if not CRAFT_RECIPES.has(item_id):
+		return false
+	if is_item_full(item_id):
 		return false
 	var rec: Dictionary = CRAFT_RECIPES[item_id]
 	for req_id in rec.keys():
@@ -1464,23 +1588,26 @@ func can_craft(item_id: String) -> bool:
 
 
 func craft_item(item_id: String) -> bool:
+	if is_item_full(item_id):
+		_notify_toast("%s FULL (%d/%d) — UPGRADE POUCH" % [item_id.to_upper(), get_item_count(item_id), get_item_max(item_id)], Color(1.0, 0.68, 0.34))
+		return false
 	if not can_craft(item_id):
-		_notify_toast("Không đủ nguyên liệu để chế tạo!", Color(1.0, 0.45, 0.36))
+		_notify_toast("NOT ENOUGH MATERIALS", Color(1.0, 0.45, 0.36))
 		return false
 	var rec: Dictionary = CRAFT_RECIPES[item_id]
 	for req_id in rec.keys():
 		inv[req_id] = maxi(0, int(inv.get(req_id, 0)) - int(rec[req_id]))
-	inv[item_id] = int(inv.get(item_id, 0)) + 1
+	add_item(item_id, 1)
 	if item_id == "knife":
-		_notify_toast("Đã chế tạo: +1 Dao đá", Color(0.72, 0.96, 0.62))
+		_notify_toast("CRAFTED +1 STONE KNIFE", Color(0.72, 0.96, 0.62))
 		if weapon_mode == WeaponMode.KNIFE or weapon_mode == WeaponMode.NONE or not ammo_in_hand:
 			_equip_weapon(WeaponMode.KNIFE)
 	elif item_id == "spear":
-		_notify_toast("+1 Lao đá", Color(0.72, 0.96, 0.62))
+		_notify_toast("CRAFTED +1 STONE SPEAR", Color(0.72, 0.96, 0.62))
 		if weapon_mode == WeaponMode.SPEAR or weapon_mode == WeaponMode.NONE or not ammo_in_hand:
 			_equip_weapon(WeaponMode.SPEAR)
 	elif item_id == "torch":
-		_notify_toast("+1 Đuốc lửa", Color(1.0, 0.76, 0.36))
+		_notify_toast("CRAFTED +1 FIRE TORCH", Color(1.0, 0.76, 0.36))
 		if weapon_mode == WeaponMode.TORCH or weapon_mode == WeaponMode.NONE or not ammo_in_hand:
 			_equip_weapon(WeaponMode.TORCH)
 	_refresh_weapon_label()
@@ -1490,42 +1617,42 @@ func craft_item(item_id: String) -> bool:
 
 func eat_meat() -> bool:
 	if int(inv.get("meat", 0)) <= 0:
-		_notify_toast("Chưa có thịt! Hãy săn & xẻ thịt thú [E]", Color(1.0, 0.56, 0.38))
+		_notify_toast("NO MEAT — HUNT & SKIN WILDLIFE [E]", Color(1.0, 0.56, 0.38))
 		return false
 	inv["meat"] = int(inv["meat"]) - 1
 	var healed: float = minf(player_max_hp - player_hp, 40.0)
 	player_hp = minf(player_max_hp, player_hp + 40.0)
 	if healed > 0.5:
-		_notify_toast("Đã ăn Thịt (+%.0f HP)" % healed, Color(0.72, 0.96, 0.62))
+		_notify_toast("ATE MEAT (+%.0f HP)" % healed, Color(0.72, 0.96, 0.62))
 	else:
-		_notify_toast("Đã ăn Thịt (HP đã đầy)", Color(0.95, 0.88, 0.64))
+		_notify_toast("ATE MEAT (FULL HP)", Color(0.95, 0.88, 0.64))
 	return true
 
 
 func _refresh_weapon_label() -> void:
 	match weapon_mode:
 		WeaponMode.NONE:
-			current_weapon_label = "Tay không ([Tab] kho đồ & chế tạo)"
+			current_weapon_label = "Unarmed ([Tab] Weapon Wheel)"
 		WeaponMode.KNIFE:
 			if int(inv.get("knife", 0)) > 0:
-				current_weapon_label = "Dao đá x%d (Chuột phải ngắm phi dao)" % int(inv["knife"])
+				current_weapon_label = "Stone Knife x%d" % int(inv["knife"])
 			else:
-				current_weapon_label = "Hết Dao đá — [Tab] chế từ 1 Đá cuội"
+				current_weapon_label = "Out of Knives — Craft via [Tab]"
 		WeaponMode.SPEAR:
 			if int(inv.get("spear", 0)) > 0:
-				current_weapon_label = "Lao đá x%d (Chuột phải ngắm ném lao)" % int(inv["spear"])
+				current_weapon_label = "Stone Spear x%d" % int(inv["spear"])
 			else:
-				current_weapon_label = "Hết Lao đá — [Tab] chế (1 Cành + 1 Dao)"
+				current_weapon_label = "Out of Spears — Craft via [Tab]"
 		WeaponMode.PEBBLE:
 			if int(inv.get("stone", 0)) > 0:
-				current_weapon_label = "Đá cuội x%d" % int(inv["stone"])
+				current_weapon_label = "Stone x%d" % int(inv["stone"])
 			else:
-				current_weapon_label = "Hết Đá cuội"
+				current_weapon_label = "Out of Stones"
 		WeaponMode.TORCH:
 			if int(inv.get("torch", 0)) > 0:
-				current_weapon_label = "Đuốc lửa x%d" % int(inv["torch"])
+				current_weapon_label = "Fire Torch x%d" % int(inv["torch"])
 			else:
-				current_weapon_label = "Hết Đuốc"
+				current_weapon_label = "Out of Torches"
 
 
 func _equip_weapon(mode: int) -> void:
@@ -1608,11 +1735,11 @@ func _set_stance(new_stance: int) -> void:
 	stance = new_stance
 	match stance:
 		Stance.STAND:
-			current_stance_label = "Đứng"
+			current_stance_label = "Standing"
 		Stance.CROUCH:
-			current_stance_label = "Ngồi [C]"
+			current_stance_label = "Crouch [C]"
 		Stance.PRONE:
-			current_stance_label = "Nằm [Ctrl]"
+			current_stance_label = "Prone [Ctrl]"
 
 
 func _cycle_weapon(dir: int) -> void:
@@ -1775,7 +1902,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_play_anim("Death", true, 0.12)
 					var px := get_parent()
 					if px != null and px.has_method("on_player_died"):
-						px.call("on_player_died", "Thử nghiệm")
+						px.call("on_player_died", "Test")
 			KEY_R:
 				var pr := get_parent()
 				if pr != null and pr.has_method("request_player_respawn"):
@@ -1793,7 +1920,7 @@ func _trigger_primary_action() -> void:
 		_trigger_throw()
 		return
 	if not ammo_in_hand:
-		_notify_toast("Hết vũ khí! Nhấn [Tab] mở kho đồ để chế tạo hoặc [E] nhặt lại", Color(1.0, 0.56, 0.36))
+		_notify_toast("OUT OF AMMO — [TAB] CRAFT OR [E] RECOVER", Color(1.0, 0.56, 0.36))
 		return
 	if weapon_mode == WeaponMode.TORCH:
 		action_locked = true
@@ -1977,22 +2104,39 @@ func _check_melee_hit(range_m: float) -> void:
 		last_melee_hit_info = {"kind": "env", "surface": surf_k, "pos": eh_pos, "dist": sqrt(best_env_d2)}
 
 
-func take_damage(amount: float, from_pos: Vector3 = Vector3.ZERO, attacker_name: String = "Thú dữ") -> void:
+func take_damage(amount: float, from_pos: Vector3 = Vector3.ZERO, attacker_name: String = "Beast") -> void:
 	if is_dead or amount <= 0.0:
 		return
-	player_hp = maxf(0.0, player_hp - amount)
-	hit_recoil = maxf(hit_recoil, 0.10)
-	fov_kick = -5.5
-	cam_punch_pitch = 0.045
-	cam_punch_roll = 0.042 if randf() > 0.5 else -0.042
+	var hp_dmg: float = amount
+	var absorbed: float = 0.0
+	if player_armor > 0.0:
+		absorbed = minf(player_armor, amount)
+		player_armor = maxf(0.0, player_armor - absorbed)
+		hp_dmg = maxf(0.0, amount - absorbed)
+		if player_armor <= 0.01:
+			player_armor = 0.0
+			player_max_armor = 0.0
+			armor_tier = 0
+			_notify_toast("ARMOR SHATTERED!", Color(1.0, 0.56, 0.28))
+	player_hp = maxf(0.0, player_hp - hp_dmg)
+	if hp_dmg <= 0.01:
+		hit_recoil = maxf(hit_recoil, 0.05)
+		fov_kick = -2.5
+		cam_punch_pitch = 0.022
+		cam_punch_roll = 0.020 if randf() > 0.5 else -0.020
+	else:
+		hit_recoil = maxf(hit_recoil, 0.10)
+		fov_kick = -5.5
+		cam_punch_pitch = 0.045
+		cam_punch_roll = 0.042 if randf() > 0.5 else -0.042
 	if from_pos != Vector3.ZERO:
 		var push: Vector3 = (global_position - from_pos)
 		push.y = 0.0
 		if push.length_squared() > 0.01:
-			velocity += push.normalized() * 6.5
+			velocity += push.normalized() * (4.0 if hp_dmg <= 0.01 else 6.5)
 	var p := get_parent()
-	if p != null and p.has_method("on_player_hurt"):
-		p.call("on_player_hurt", amount, attacker_name)
+	if p != null and hp_dmg > 0.01 and p.has_method("on_player_hurt"):
+		p.call("on_player_hurt", hp_dmg, attacker_name)
 	if player_hp <= 0.0:
 		is_dead = true
 		is_aiming = false
@@ -2005,7 +2149,7 @@ func take_damage(amount: float, from_pos: Vector3 = Vector3.ZERO, attacker_name:
 		if p != null and p.has_method("on_player_died"):
 			p.call("on_player_died", attacker_name)
 		else:
-			_notify_toast("Bạn đã bị %s hạ gục! Nhấn [R] để hồi sinh" % attacker_name, Color(1.0, 0.30, 0.24))
+			_notify_toast("KILLED BY %s — PRESS [R] TO RESPAWN" % attacker_name.to_upper(), Color(1.0, 0.30, 0.24))
 
 
 func _damage_mob(mob: Node3D, damage: float, attacker: Node3D = null, hit_info: Dictionary = {}) -> bool:
@@ -2042,16 +2186,16 @@ func _damage_mob(mob: Node3D, damage: float, attacker: Node3D = null, hit_info: 
 			for ch in body_node.get_children():
 				if ch is CollisionShape3D and String(ch.name) in ["HeadCollider", "HeadNeckCollider", "LegsCollider"]:
 					(ch as CollisionShape3D).set_deferred("disabled", true)
-		var m_name: String = String(mob.get_meta("display_name", "Thú rừng"))
+		var m_name: String = String(mob.get_meta("display_name", "Wildlife"))
 		var meat_y: int = int(mob.get_meta("meat_yield", 0))
 		if by_player:
-			var hs_tag: String = " [TRÚNG ĐẦU!]" if is_hs else ""
+			var hs_tag: String = " [HEADSHOT]" if is_hs else ""
 			if meat_y > 0:
-				_notify_toast("Đã hạ %s%s! Tới gần nhấn [E] để xẻ thịt (+%d Thịt)" % [m_name, hs_tag, meat_y], Color(1.0, 0.84, 0.42))
+				_notify_toast("KILLED %s%s — [E] SKIN (+%d MEAT)" % [m_name.to_upper(), hs_tag, meat_y], Color(1.0, 0.84, 0.42))
 			else:
-				_notify_toast("Đã hạ %s%s!" % [m_name, hs_tag], Color(1.0, 0.78, 0.48))
+				_notify_toast("KILLED %s%s" % [m_name.to_upper(), hs_tag], Color(1.0, 0.78, 0.48))
 		elif meat_y > 0 and global_position.distance_to(mob.global_position) <= 45.0:
-			_notify_toast("Thú dữ đã hạ %s! Tới gần [E] xẻ thịt (+%d Thịt)" % [m_name, meat_y], Color(0.95, 0.72, 0.46))
+			_notify_toast("PREDATOR KILLED %s — [E] SKIN (+%d MEAT)" % [m_name.to_upper(), meat_y], Color(0.95, 0.72, 0.46))
 	elif by_player and is_hs:
 		_notify_toast("HEADSHOT! (-%.0f HP)" % damage, Color(1.0, 0.62, 0.24))
 	return died
@@ -2098,13 +2242,13 @@ func _react_mob_hit(mob: Node3D, push_dir: Vector3, damage: float = 0.0, hit_pos
 			var ename: String = String(mob.get_meta("display_name", "Udam"))
 			if died:
 				if String(info.get("weapon_kind", "")) == "takedown":
-					_notify_toast("ÁM SÁT!", Color(1.0, 0.38, 0.24))
+					_notify_toast("TAKEDOWN", Color(1.0, 0.38, 0.24))
 				elif is_hs:
-					_notify_toast("HEADSHOT!", Color(1.0, 0.62, 0.24))
+					_notify_toast("HEADSHOT", Color(1.0, 0.62, 0.24))
 			elif is_hs:
-				_notify_toast("HEADSHOT!", Color(1.0, 0.54, 0.22))
+				_notify_toast("HEADSHOT", Color(1.0, 0.54, 0.22))
 			elif super_armored:
-				_notify_toast("GIÁP NẶNG!", Color(0.95, 0.76, 0.44))
+				_notify_toast("HEAVY ARMOR", Color(0.95, 0.76, 0.44))
 		return
 
 	var died: bool = _damage_mob(mob, damage, attacker, hit_info)
@@ -2320,7 +2464,7 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 		var hzone: String = _detect_hit_zone(hit)
 		var is_hs: bool = (hzone == "head")
 		hitstop_timer = 0.058 if is_hs else 0.04
-		var base_dmg: float = 85.0 if kind == WeaponMode.SPEAR else 45.0
+		var base_dmg: float = 85.0 if kind == WeaponMode.SPEAR else 65.0
 		var p_dmg: float = base_dmg * (2.0 if is_hs else 1.0)
 		var wkind: String = "thrown_spear" if kind == WeaponMode.SPEAR else "thrown_knife"
 		var tinfo := {
@@ -2574,9 +2718,30 @@ func _finish_skinning() -> void:
 	if is_instance_valid(target):
 		target.set_meta("skinned", true)
 		var meat_amt: int = int(target.get_meta("meat_yield", 2))
-		var m_name: String = String(target.get_meta("display_name", "thú rừng"))
-		add_item("meat", meat_amt)
-		_notify_toast("Đã xẻ %s: +%d Thịt (Tổng: %d)" % [m_name, meat_amt, int(inv["meat"])], Color(1.0, 0.56, 0.44))
+		var m_name: String = String(target.get_meta("display_name", "Wildlife"))
+		var species: String = String(target.get_meta("species", ""))
+		var is_elder: bool = bool(target.get_meta("is_elder", false))
+		var meat_added: int = add_item("meat", meat_amt)
+		var parts: Array[String] = []
+		if meat_added > 0:
+			parts.append("+%d MEAT" % meat_added)
+		else:
+			parts.append("MEAT FULL")
+		if species == "goat":
+			add_item("goat_hide", 1)
+			parts.append("+1 GOAT HIDE")
+		elif species == "mammoth":
+			if is_elder:
+				add_item("elder_mammoth_hide", 1)
+				add_item("mammoth_tusk", 2)
+				parts.append("+1 ELDER HIDE")
+				parts.append("+2 TUSK")
+			else:
+				add_item("mammoth_hide", 1)
+				add_item("mammoth_tusk", 1)
+				parts.append("+1 MAMMOTH HIDE")
+				parts.append("+1 TUSK")
+		_notify_toast("SKINNED %s: %s" % [m_name.to_upper(), ", ".join(parts)], Color(1.0, 0.72, 0.44))
 		if carve_fx_particles != null:
 			carve_fx_particles.global_position = target.global_position + Vector3(0.0, 0.52, 0.0)
 			carve_fx_particles.restart()
@@ -2943,7 +3108,7 @@ func _respawn() -> void:
 	ammo_in_hand = true
 	respawn_weapon_timer = 0.0
 	stance = Stance.STAND
-	current_stance_label = "Đứng"
+	current_stance_label = "Standing"
 	is_swimming = false
 	is_underwater = false
 	is_skinning = false
@@ -2963,6 +3128,7 @@ func _respawn() -> void:
 	_apply_perspective()
 	velocity = Vector3.ZERO
 	global_position = spawn_point
+	reset_physics_interpolation()
 	_play_anim(_idle_anim(), true, 0.08)
 
 
@@ -3018,7 +3184,7 @@ func find_takedown_target() -> CharacterBody3D:
 		if not (node is CharacterBody3D) or not is_instance_valid(node):
 			continue
 		var en := node as CharacterBody3D
-		if bool(en.get_meta("is_dead", false)):
+		if bool(en.get_meta("is_dead", false)) or bool(en.get_meta("is_boss", false)) or bool(en.get_meta("is_elite_tanker", false)) or String(en.get_meta("enemy_class", "")) == "tanker":
 			continue
 		var epos: Vector3 = en.global_position
 		var diff: Vector3 = epos - ppos
@@ -3231,11 +3397,16 @@ func _physics_process(delta: float) -> void:
 		water_type = ""
 	water_depth = (water_surface_y - global_position.y) if water_surface_y > -900.0 else 0.0
 
+	if swim_exit_cooldown > 0.0:
+		swim_exit_cooldown = maxf(0.0, swim_exit_cooldown - delta)
+
 	if not is_dead and water_surface_y > -900.0:
-		if not is_swimming and water_depth >= SWIM_ENTER_DEPTH:
+		var enter_d: float = 1.48 if swim_exit_cooldown > 0.0 else SWIM_ENTER_DEPTH
+		if not is_swimming and water_depth >= enter_d:
 			is_swimming = true
-		elif is_swimming and (water_depth <= SWIM_EXIT_DEPTH or (is_on_floor() and water_depth <= 1.02)):
+		elif is_swimming and (water_depth <= SWIM_EXIT_DEPTH or (is_on_floor() and water_depth <= 1.22)):
 			is_swimming = false
+			swim_exit_cooldown = 0.42
 	else:
 		is_swimming = false
 
@@ -3285,7 +3456,7 @@ func _physics_process(delta: float) -> void:
 
 	var cam_basis := Basis(Vector3.UP, cam_yaw)
 	if is_swimming:
-		# Far Cry Primal swimming: buoyant surface ride, pitch downward + W to dive, Space ascends, Ctrl/C dives!
+		# Far Cry Primal swimming + effortless Shoreline Climb-Out & Bank Mantle!
 		var swim_spd: float = EXPLORE_SPEED * 0.5 if fast_explore_mode else (SWIM_SPRINT_SPEED if want_sprint else SWIM_SPEED)
 		var fwd_3d: Vector3 = -camera.global_transform.basis.z.normalized()
 		var right_3d: Vector3 = camera.global_transform.basis.x.normalized()
@@ -3302,8 +3473,8 @@ func _physics_process(delta: float) -> void:
 			var steer_3d: Vector3 = (fwd_3d * (-input_vec.y) + right_3d * input_vec.x)
 			if steer_3d.length_squared() > 0.001:
 				steer_3d = steer_3d.normalized()
-			var diving_by_look: bool = (input_vec.y < -0.15 and cam_pitch < -0.22) or (global_position.y < target_surf_y - 0.12 and input_vec.y < -0.15 and cam_pitch < 0.08)
-			if diving_by_look or (global_position.y < target_surf_y - 0.18 and input_vec.y < -0.15):
+			var diving_by_look: bool = (input_vec.y < -0.15 and cam_pitch < -0.26) or (global_position.y < target_surf_y - 0.14 and input_vec.y < -0.15 and cam_pitch < 0.04)
+			if diving_by_look or (global_position.y < target_surf_y - 0.22 and input_vec.y < -0.15):
 				horiz_dir = Vector3(steer_3d.x, 0.0, steer_3d.z)
 				vert_vel = steer_3d.y * swim_spd
 			else:
@@ -3311,10 +3482,49 @@ func _physics_process(delta: float) -> void:
 			if not is_first_person and horiz_dir.length() > 0.05:
 				var swim_yaw: float = atan2(horiz_dir.x, horiz_dir.z)
 				model_root.rotation.y = lerp_angle(model_root.rotation.y, swim_yaw, 9.0 * delta)
+
+		# Smart Shoreline Probe: detect approaching riverbank, lake slope, marsh bank, or hot-spring ledge!
+		var probe_dir: Vector3 = horiz_dir.normalized() if horiz_dir.length() > 0.05 else Vector3(fwd_3d.x, 0.0, fwd_3d.z).normalized()
+		var near_shore: bool = is_on_floor() or is_on_wall()
+		var shore_ground_y: float = -9999.0
+		if not dive_key and water_depth <= 1.85 and probe_dir.length_squared() > 0.01:
+			var space := get_world_3d().direct_space_state
+			var p_ahead := Vector3(global_position.x + probe_dir.x * 1.45, water_surface_y + 1.85, global_position.z + probe_dir.z * 1.45)
+			var q_sh := PhysicsRayQueryParameters3D.create(p_ahead, Vector3(p_ahead.x, water_surface_y - 1.18, p_ahead.z))
+			q_sh.exclude = [get_rid()]
+			var h_sh := space.intersect_ray(q_sh)
+			if not h_sh.is_empty():
+				shore_ground_y = (h_sh["position"] as Vector3).y
+				if shore_ground_y >= water_surface_y - 1.15:
+					near_shore = true
+
+		# Pressing [Space] near shore/wall vaults straight out onto the bank / hot spring rim!
+		if ascend_key and near_shore and water_depth <= 1.55:
+			is_swimming = false
+			swim_exit_cooldown = 0.55
+			velocity.y = 6.6
+			if probe_dir.length_squared() > 0.01:
+				velocity.x = probe_dir.x * maxf(swim_spd, WALK_SPEED)
+				velocity.z = probe_dir.z * maxf(swim_spd, WALK_SPEED)
+			vm_equip_drop = 0.18
+			_sync_weapon_visibility()
+			_play_anim("Jump", true, 0.08)
+			move_and_slide()
+			return
+
+		var climbing_shore: bool = false
 		if ascend_key:
 			vert_vel = SWIM_VERT_SPEED
 		elif dive_key:
 			vert_vel = -SWIM_VERT_SPEED
+		elif near_shore and input_vec.length() > 0.05 and cam_pitch > -0.35:
+			# Smooth auto-climb up rising shorelines & rocky banks without downward buoyancy drag!
+			var climb_target_y: float = maxf(shore_ground_y + 0.12, water_surface_y - 0.45)
+			if shore_ground_y > -900.0 and shore_ground_y <= water_surface_y + 1.45 and (is_on_wall() or climb_target_y > global_position.y + 0.08):
+				climbing_shore = true
+				vert_vel = 5.4 if is_on_wall() else 4.2
+			else:
+				vert_vel = clampf((target_surf_y - global_position.y) * 4.8, -1.6, 3.4)
 		elif absf(vert_vel) < 0.05:
 			# Gentle surface buoyancy keeps head/shoulders neatly floating right at waterline
 			var diff_y: float = target_surf_y - global_position.y
@@ -3324,18 +3534,27 @@ func _physics_process(delta: float) -> void:
 				# Underwater slight positive buoyancy (rises gently unless holding Ctrl/C or pitching down)
 				vert_vel = 0.25 if global_position.y < target_surf_y - 0.20 else clampf(diff_y * 4.0, -1.5, 2.0)
 
-		if global_position.y > target_surf_y + 0.05 and vert_vel > 0.0 and not (ascend_key and water_depth < 1.25):
+		# Only clamp surface overshoot in OPEN water (NEVER pull player back down while climbing onto shore!)
+		if not climbing_shore and not near_shore and global_position.y > target_surf_y + 0.05 and vert_vel > 0.0:
 			vert_vel = (target_surf_y - global_position.y) * 6.0
 
 		if horiz_dir.length() > 0.02:
-			velocity.x = lerpf(velocity.x, horiz_dir.x * swim_spd, clampf(6.5 * delta, 0.0, 1.0))
-			velocity.z = lerpf(velocity.z, horiz_dir.z * swim_spd, clampf(6.5 * delta, 0.0, 1.0))
+			velocity.x = lerpf(velocity.x, horiz_dir.x * swim_spd, clampf(8.5 * delta, 0.0, 1.0))
+			velocity.z = lerpf(velocity.z, horiz_dir.z * swim_spd, clampf(8.5 * delta, 0.0, 1.0))
 		else:
 			velocity.x = move_toward(velocity.x, 0.0, 8.5 * delta)
 			velocity.z = move_toward(velocity.z, 0.0, 8.5 * delta)
-		velocity.y = lerpf(velocity.y, vert_vel, clampf(8.0 * delta, 0.0, 1.0))
+		velocity.y = lerpf(velocity.y, vert_vel, clampf((12.0 if climbing_shore else 8.0) * delta, 0.0, 1.0))
 
 		move_and_slide()
+		# If climbing lifted us onto the bank during this step, exit swim cleanly right away!
+		var post_depth: float = (water_surface_y - global_position.y) if water_surface_y > -900.0 else 0.0
+		if climbing_shore and (post_depth <= 1.08 or (is_on_floor() and post_depth <= 1.24)):
+			is_swimming = false
+			swim_exit_cooldown = 0.45
+			vm_equip_drop = 0.18
+			_sync_weapon_visibility()
+			_play_anim(_walk_anim(), true, 0.14)
 		was_on_floor = false
 		jump_buffered = false
 

@@ -458,7 +458,7 @@ scale = Vector3(0.940, 0.940, 0.940)
 [node name="ZoneAtmosphereArea" type="Area3D" parent="Atmosphere" groups=["zone_atmosphere"]]
 monitoring = true
 monitorable = false
-metadata/zone_name = "Hẻm Băng Bắc (Glacier Canyon)"
+metadata/zone_name = "North Glacier Canyon"
 metadata/fog_col = Color(0.46, 0.56, 0.66, 1.0)
 metadata/fog_den = 0.0068
 metadata/fog_scat = 0.22
