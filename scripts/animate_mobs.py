@@ -120,7 +120,132 @@ def build_upgraded_rig_spec(mesh_name, old_arm):
         bones.append(("Tail_1", th,    t_mid, "Spine_B"))
         bones.append(("Tail_2", t_mid, tt,    "Tail_1"))
 
+    # Add hinged lower Jaw bone for predators so they roar & open wide when pouncing!
+    if mesh_name == "Mob_Grizzly_Bear":
+        bones.append(("Jaw", Vector((0.0, -1.24, 1.01)), Vector((0.0, -1.66, 0.90)), "Head"))
+    elif mesh_name == "Mob_Mountain_Lion":
+        bones.append(("Jaw", Vector((0.0, -0.84, 0.71)), Vector((0.0, -1.07, 0.65)), "Head"))
+    elif mesh_name == "Mob_Sabertooth":
+        bones.append(("Jaw", Vector((0.0, -0.88, 0.77)), Vector((0.0, -1.14, 0.69)), "Head"))
+
     return bones
+
+
+def _make_solid_mat(name, rgba):
+    if name in bpy.data.materials:
+        return bpy.data.materials[name]
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = rgba
+        bsdf.inputs["Roughness"].default_value = 0.78
+    return mat
+
+
+def _append_predator_jaw_geometry(mesh_obj):
+    """Append hinged lower jaw + crimson inner mouth + sharp ivory teeth for Bear/Lion/Sabertooth.
+    Returns (jaw_vert_indices, head_vert_indices) so skinning binds lower jaw cleanly to Jaw bone!
+    """
+    mname = mesh_obj.name
+    specs = {
+        "Mob_Grizzly_Bear":  {"hinge": (0.0, -1.24, 1.01), "len": 0.40, "w": 0.145, "h": 0.112, "fang_h": 0.072, "jaw_mat_idx": 1},
+        "Mob_Mountain_Lion": {"hinge": (0.0, -0.84, 0.71), "len": 0.22, "w": 0.108, "h": 0.078, "fang_h": 0.048, "jaw_mat_idx": 2},
+        "Mob_Sabertooth":    {"hinge": (0.0, -0.88, 0.77), "len": 0.24, "w": 0.115, "h": 0.084, "fang_h": 0.052, "jaw_mat_idx": 3},
+    }
+    if mname not in specs:
+        return set(), set()
+    sp = specs[mname]
+    hx, hy, hz = sp["hinge"]
+    ln, hw, hh, fh = sp["len"], sp["w"], sp["h"], sp["fang_h"]
+
+    mat_mouth = _make_solid_mat("mob_mouth_red", (0.28, 0.03, 0.03, 1.0))
+    mat_teeth = _make_solid_mat("mob_tooth_ivory", (0.92, 0.88, 0.76, 1.0))
+    idx_mouth = len(mesh_obj.data.materials)
+    mesh_obj.data.materials.append(mat_mouth)
+    idx_teeth = len(mesh_obj.data.materials)
+    mesh_obj.data.materials.append(mat_teeth)
+    idx_jaw = min(sp["jaw_mat_idx"], idx_mouth - 1)
+
+    bm = bmesh.new()
+    bm.from_mesh(mesh_obj.data)
+    bm.verts.ensure_lookup_table()
+    old_count = len(bm.verts)
+
+    def add_box_part(center, half_xyz, mat_i, rot_x_deg=0.0):
+        ret = bmesh.ops.create_cube(bm, size=2.0)
+        vs = ret["verts"]
+        rm = Euler((math.radians(rot_x_deg), 0.0, 0.0), 'XYZ').to_matrix().to_4x4()
+        c = Vector(center)
+        for v in vs:
+            p = Vector((v.co.x * half_xyz[0], v.co.y * half_xyz[1], v.co.z * half_xyz[2]))
+            v.co = rm @ p + c
+        vset = set(vs)
+        for f in bm.faces:
+            if all(v in vset for v in f.verts):
+                f.material_index = mat_i
+        return vs
+
+    def add_fang(base_pt, tip_pt, rad, mat_i):
+        v0, v1 = Vector(base_pt), Vector(tip_pt)
+        ax = (v1 - v0).normalized()
+        ref = Vector((1, 0, 0)) if abs(ax.x) < 0.9 else Vector((0, 1, 0))
+        yd = ax.cross(ref).normalized()
+        xd = yd.cross(ax).normalized()
+        ring = [bm.verts.new(v0 + (xd * math.cos(2 * math.pi * k / 4) + yd * math.sin(2 * math.pi * k / 4)) * rad) for k in range(4)]
+        tv = bm.verts.new(v1)
+        for k in range(4):
+            nk = (k + 1) % 4
+            f = bm.faces.new((ring[k], ring[nk], tv))
+            f.material_index = mat_i
+        fb = bm.faces.new(list(reversed(ring)))
+        fb.material_index = mat_i
+        return ring + [tv]
+
+    # 1. Fixed upper dark crimson palate tucked cleanly inside snout (weighted to Head)
+    head_new = []
+    head_new += add_box_part((hx, hy - ln * 0.44, hz + hh * 0.14), (hw * 0.86, ln * 0.46, hh * 0.28), idx_mouth)
+    # Upper throat shadow wall so open roaring mouth looks deep & menacing!
+    head_new += add_box_part((hx, hy - ln * 0.08, hz - hh * 0.05), (hw * 0.82, ln * 0.16, hh * 0.56), idx_mouth)
+    # Extra upper sharp fangs for Bear & Mountain Lion (Sabertooth already has huge iconic saber tusks!)
+    if mname != "Mob_Sabertooth":
+        for side in (-1.0, 1.0):
+            head_new += add_fang((hx + side * hw * 0.62, hy - ln * 0.72, hz + hh * 0.06),
+                                 (hx + side * hw * 0.56, hy - ln * 0.76, hz - fh * 1.12), hw * 0.16, idx_teeth)
+
+    # 2. Hinged lower jaw + tongue/inner red mouth + gleaming lower teeth/fangs (weighted to Jaw!)
+    jaw_new = []
+    # Solid lower jawbone shell
+    jaw_new += add_box_part((hx, hy - ln * 0.50, hz - hh * 0.58), (hw * 0.90, ln * 0.52, hh * 0.46), idx_jaw, rot_x_deg=4.0)
+    # Crimson inner tongue & floor of lower jaw
+    jaw_new += add_box_part((hx, hy - ln * 0.46, hz - hh * 0.18), (hw * 0.74, ln * 0.44, hh * 0.24), idx_mouth, rot_x_deg=4.0)
+    # Lower front canines + row of small sharp teeth!
+    for side in (-1.0, 1.0):
+        jaw_new += add_fang((hx + side * hw * 0.58, hy - ln * 0.86, hz - hh * 0.12),
+                            (hx + side * hw * 0.54, hy - ln * 0.90, hz + fh * 0.98), hw * 0.15, idx_teeth)
+    for tx_f in (-0.30, 0.0, 0.30):
+        jaw_new += add_fang((hx + tx_f * hw, hy - ln * 0.90, hz - hh * 0.14),
+                            (hx + tx_f * hw, hy - ln * 0.93, hz + fh * 0.48), hw * 0.10, idx_teeth)
+
+    # Collect final indices cleanly before converting back to mesh
+    bm.verts.ensure_lookup_table()
+    head_idx_set = set()
+    jaw_idx_set = set()
+    head_vset = set(head_new)
+    jaw_vset = set(jaw_new)
+    for vi, v in enumerate(bm.verts):
+        v.index = vi
+        if v in jaw_vset:
+            jaw_idx_set.add(vi)
+        elif v in head_vset:
+            head_idx_set.add(vi)
+
+    bm.to_mesh(mesh_obj.data)
+    bm.free()
+    for p in mesh_obj.data.polygons:
+        p.use_smooth = False
+    print(f"  Added hinged Jaw to {mname}: +{len(jaw_idx_set)} jaw verts, +{len(head_idx_set)} palate verts (total={old_count + len(jaw_idx_set) + len(head_idx_set)})")
+    return jaw_idx_set, head_idx_set
 
 
 def rebuild_and_skin_mob(mesh_obj, old_arm, col):
@@ -138,6 +263,9 @@ def rebuild_and_skin_mob(mesh_obj, old_arm, col):
         if m.type == 'ARMATURE':
             mesh_obj.modifiers.remove(m)
     mesh_obj.vertex_groups.clear()
+
+    # Append hinged lower jaw + crimson inner mouth + sharp teeth to predators BEFORE skinning!
+    jaw_vert_ids, palate_vert_ids = _append_predator_jaw_geometry(mesh_obj)
 
     # Remove old armature
     old_data = old_arm.data
@@ -185,6 +313,14 @@ def rebuild_and_skin_mob(mesh_obj, old_arm, col):
 
     for v in mesh_obj.data.vertices:
         p = v.co
+
+        # 0. Predator hinged lower jaw & palate (100% locked to Jaw / Head bones!)
+        if v.index in jaw_vert_ids and "Jaw" in vgs:
+            vgs["Jaw"].add([v.index], 1.0, 'REPLACE')
+            continue
+        if v.index in palate_vert_ids:
+            vgs["Head"].add([v.index], 1.0, 'REPLACE')
+            continue
 
         # 1. Mammoth trunk vertices (low front extension below skull!)
         if has_trunk and p.y < bones_spec[3][1].y - 0.15 and p.z < bones_spec[3][1].z - 0.25 and abs(p.x) < 0.42:
@@ -272,6 +408,11 @@ def apply_mob_pose(arm, bone_order, pose_dict, frame, keyframe=True):
         b_rest_world = arm_mw3 @ b_rest_arm
 
         rx, ry, rz = pose_dict.get(bname, (0.0, 0.0, 0.0))
+        if bname == "Jaw":
+            # Keep Jaw smoothly hinged directly under Head! Positive jaw_open drops lower jaw DOWN (-Z)!
+            hrx, hry, hrz = pose_dict.get("Head", (0.0, 0.0, 0.0))
+            j_open = float(pose_dict.get("jaw_open", 0.0))
+            rx, ry, rz = hrx + j_open, hry, hrz
         r_target_world = w_euler(rx, ry, rz) @ b_rest_world
         r_target_arm = arm_inv3 @ r_target_world
 
@@ -484,6 +625,7 @@ def make_mob_animations(arm, mesh_obj, bone_order):
         pb_crouch = {
             "root_loc": (0.0, 0.28, 0.22),
             "Root": (10, 0, 0), "Spine_B": (-6, 0, 0), "Neck": (10, 0, 0), "Head": (-14, 0, 0),
+            "jaw_open": 24.0,
             "Leg_FL_U": (18, 0, 8), "Leg_FL_L": (26, 0, 4),
             "Leg_FR_U": (18, 0, -8), "Leg_FR_L": (26, 0, -4),
             "Leg_BL_U": (-20, 0, 0), "Leg_BL_L": (30, 0, 0),
@@ -492,6 +634,7 @@ def make_mob_animations(arm, mesh_obj, bone_order):
         pb_leap = {
             "root_loc": (0.0, -0.68, h_scl * 0.20),
             "Root": (-16, 0, 0), "Spine_B": (12, 0, 0), "Neck": (-10, 0, 0), "Head": (12, 0, 0),
+            "jaw_open": 38.0,
             "Leg_FL_U": (-62, 0, 14), "Leg_FL_L": (-18, 0, 6),
             "Leg_FR_U": (-62, 0, -14), "Leg_FR_L": (-18, 0, -6),
             "Leg_BL_U": ( 42, 0, 0), "Leg_BL_L": ( 24, 0, 0),
@@ -500,6 +643,7 @@ def make_mob_animations(arm, mesh_obj, bone_order):
         pb_slam = {
             "root_loc": (0.0, -0.92, 0.08),
             "Root": (16, 0, 0), "Spine_B": (2, 0, 0), "Neck": (32, 0, 0), "Head": (38, 0, 0),
+            "jaw_open": 34.0,
             "Leg_FL_U": (-26, 0, 10), "Leg_FL_L": (-6, 0, 0),
             "Leg_FR_U": (-26, 0, -10), "Leg_FR_L": (-6, 0, 0),
             "Leg_BL_U": ( 24, 0, 0), "Leg_BL_L": ( 12, 0, 0),
@@ -508,18 +652,21 @@ def make_mob_animations(arm, mesh_obj, bone_order):
         pb_shake_l = {
             "root_loc": (0.0, -0.90, 0.10),
             "Root": (14, 4, -7), "Spine_B": (2, 0, 5), "Neck": (26, 8, 18), "Head": (30, 10, 26),
+            "jaw_open": 16.0,
             "Leg_FL_U": (-24, 0, 10), "Leg_FR_U": (-24, 0, -10),
             "Leg_BL_U": ( 22, 0, 0), "Leg_BR_U": ( 22, 0, 0),
         }
         pb_shake_r = {
             "root_loc": (0.0, -0.88, 0.10),
             "Root": (14, -4, 7), "Spine_B": (2, 0, -5), "Neck": (28, -8, -18), "Head": (32, -10, -26),
+            "jaw_open": 16.0,
             "Leg_FL_U": (-24, 0, 10), "Leg_FR_U": (-24, 0, -10),
             "Leg_BL_U": ( 22, 0, 0), "Leg_BR_U": ( 22, 0, 0),
         }
         pb_yank = {
             "root_loc": (0.0, -0.70, 0.08),
             "Root": (-10, 0, 0), "Spine_B": (-4, 0, 0), "Neck": (-16, 0, 4), "Head": (-22, 0, 6),
+            "jaw_open": 22.0,
             "Leg_FL_U": (-14, 0, 6), "Leg_FR_U": (-14, 0, -6),
             "Leg_BL_U": ( 14, 0, 0), "Leg_BR_U": ( 14, 0, 0),
         }
@@ -540,6 +687,7 @@ def make_mob_animations(arm, mesh_obj, bone_order):
         pb_crouch = bonus({
             "root_loc": (0.0, 0.24, 0.10),
             "Root": (10, 0, 0), "Spine_B": (-8, 0, 0), "Neck": (8, 0, 0), "Head": (-12, 0, 0),
+            "jaw_open": 24.0,
             "Leg_FL_U": (24, 0, 6), "Leg_FL_L": (34, 0, 0),
             "Leg_FR_U": (24, 0, -6), "Leg_FR_L": (34, 0, 0),
             "Leg_BL_U": (-28, 0, 0), "Leg_BL_L": (42, 0, 0),
@@ -548,6 +696,7 @@ def make_mob_animations(arm, mesh_obj, bone_order):
         pb_leap = bonus({
             "root_loc": (0.0, leap_y, leap_h),
             "Root": (-18, 0, 0), "Spine_B": (14, 0, 0), "Neck": (-10, 0, 0), "Head": (16, 0, 0),
+            "jaw_open": 38.0,
             "Leg_FL_U": (-60, 0, 12), "Leg_FL_L": (-16, 0, 4),
             "Leg_FR_U": (-60, 0, -12), "Leg_FR_L": (-16, 0, -4),
             "Leg_BL_U": ( 46, 0, 0), "Leg_BL_L": ( 28, 0, 0),
@@ -556,6 +705,7 @@ def make_mob_animations(arm, mesh_obj, bone_order):
         pb_slam = bonus({
             "root_loc": (0.0, slam_y, 0.12),
             "Root": (18, 0, 0), "Spine_B": (4, 0, 0), "Neck": (bite_n, 0, 0), "Head": (bite_h, 0, 0),
+            "jaw_open": 32.0,
             "Leg_FL_U": (-24, 0, 8), "Leg_FL_L": (-4, 0, 0),
             "Leg_FR_U": (-24, 0, -8), "Leg_FR_L": (-4, 0, 0),
             "Leg_BL_U": ( 26, 0, 0), "Leg_BL_L": ( 14, 0, 0),
@@ -564,18 +714,21 @@ def make_mob_animations(arm, mesh_obj, bone_order):
         pb_shake_l = bonus({
             "root_loc": (0.0, slam_y + 0.03, 0.12),
             "Root": (15, 5, -7), "Spine_B": (2, 0, 6), "Neck": (bite_n - 8, 8, 20), "Head": (bite_h - 10, 12, 28),
+            "jaw_open": 14.0,
             "Leg_FL_U": (-22, 0, 8), "Leg_FR_U": (-22, 0, -8),
             "Leg_BL_U": ( 24, 0, 0), "Leg_BR_U": ( 24, 0, 0),
         }, tl1=(4, 0, -28), tl2=(8, 0, -46))
         pb_shake_r = bonus({
             "root_loc": (0.0, slam_y + 0.05, 0.12),
             "Root": (15, -5, 7), "Spine_B": (2, 0, -6), "Neck": (bite_n - 6, -8, -20), "Head": (bite_h - 8, -12, -28),
+            "jaw_open": 14.0,
             "Leg_FL_U": (-22, 0, 8), "Leg_FR_U": (-22, 0, -8),
             "Leg_BL_U": ( 24, 0, 0), "Leg_BR_U": ( 24, 0, 0),
         }, tl1=(4, 0, 28), tl2=(8, 0, 46))
         pb_yank = bonus({
             "root_loc": (0.0, slam_y + 0.24, 0.05),
             "Root": (-10, 0, 0), "Spine_B": (-4, 0, 0), "Neck": (-16, 0, 4), "Head": (-22, 0, 6),
+            "jaw_open": 22.0,
             "Leg_FL_U": (-12, 0, 4), "Leg_FR_U": (-12, 0, -4),
             "Leg_BL_U": ( 14, 0, 0), "Leg_BR_U": ( 14, 0, 0),
         }, tl1=(-14, 0, -10), tl2=(-22, 0, -18))

@@ -64,7 +64,7 @@ const KNIFE_GRAV_MULT := 0.48
 const PEBBLE_SPEED := 24.0
 const PEBBLE_GRAV_MULT := 0.85
 
-enum WeaponMode { NONE, KNIFE, SPEAR, PEBBLE }
+enum WeaponMode { NONE, KNIFE, SPEAR, PEBBLE, TORCH }
 enum Stance { STAND, CROUCH, PRONE }
 
 var spawn_point: Vector3 = Vector3(160.0, 28.0, 122.0)
@@ -87,6 +87,7 @@ var skeleton: Skeleton3D
 var hand_attach: BoneAttachment3D
 var tp_knife_node: Node3D
 var tp_spear_node: Node3D
+var tp_torch_node: Node3D
 
 # Camera & FP Viewmodel
 var cam_pivot: Node3D
@@ -106,6 +107,12 @@ var surface_splash_particles: CPUParticles3D
 var fp_knife_node: Node3D
 var fp_spear_node: Node3D
 var fp_pebble_node: Node3D
+var fp_torch_node: Node3D
+var fp_torch_flame_outer: MeshInstance3D
+var fp_torch_flame_inner: MeshInstance3D
+var fp_torch_embers: CPUParticles3D
+var torch_light: OmniLight3D
+var torch_flicker_t: float = 0.0
 var fp_slash_arc: MeshInstance3D
 var fp_slash_mat: StandardMaterial3D
 var knife_slash_flip: bool = false
@@ -132,6 +139,19 @@ var hit_recoil: float = 0.0
 var cam_punch_pitch: float = 0.0
 var cam_punch_roll: float = 0.0
 var jump_buffered: bool = false
+var vm_wall_pull: float = 0.0
+var vm_bounce_pos: Vector3 = Vector3.ZERO
+var vm_bounce_rot: Vector3 = Vector3.ZERO
+var last_melee_hit_info: Dictionary = {}  # Exposed for diagnostics/verification
+var blood_pool: Array[CPUParticles3D] = []
+var blood_pool_idx: int = 0
+var blood_decals: Array[MeshInstance3D] = []
+var blood_decal_mat: StandardMaterial3D
+var env_fx_pool: Array[CPUParticles3D] = []
+var env_fx_idx: int = 0
+var env_spark_grad: Gradient
+var env_wood_grad: Gradient
+var env_dirt_grad: Gradient
 
 # Combat & Equipment state
 var weapon_mode: int = WeaponMode.SPEAR
@@ -159,6 +179,51 @@ var swim_phase: float = 0.0
 var swim_bob_y: float = 0.0
 var swim_roll: float = 0.0
 var swim_blend: float = 0.0
+
+# Inventory, Crafting, Health & Skinning state (Far Cry Primal loop!)
+var inv: Dictionary = {
+	"meat": 0,
+	"stone": 2,
+	"branch": 2,
+	"knife": 1,
+	"spear": 1,
+	"torch": 1,
+	"mat": 1,
+}
+const CRAFT_RECIPES := {
+	"knife": {"stone": 1},
+	"spear": {"branch": 1, "knife": 1},
+	"torch": {"branch": 1},
+}
+var player_hp: float = 100.0
+var player_max_hp: float = 100.0
+var is_wheel_open: bool = false
+var is_resting: bool = false
+var hit_marker_timer: float = 0.0
+var hit_marker_kill: bool = false
+var hit_marker_headshot: bool = false
+var footstep_noise_timer: float = 0.0
+
+var is_skinning: bool = false
+var skin_target: Node3D = null
+var skin_timer: float = 0.0
+const SKIN_DURATION := 1.65
+var skin_slice_count: int = 0
+var skin_prev_pitch: float = -0.04
+var skin_prev_weapon: int = WeaponMode.SPEAR
+var carve_fx_particles: CPUParticles3D
+
+# Far Cry Primal [F] Rush-Stab Assassination Takedown
+var is_takedown: bool = false
+var takedown_candidate: CharacterBody3D = null
+var takedown_victim: CharacterBody3D = null
+var takedown_timer: float = 0.0
+const TAKEDOWN_DURATION := 0.64
+var takedown_did_kill: bool = false
+var takedown_start_pos: Vector3 = Vector3.ZERO
+var takedown_stop_pos: Vector3 = Vector3.ZERO
+var takedown_prev_weapon: int = WeaponMode.SPEAR
+var takedown_scan_timer: float = 0.0
 
 var projectiles: Array[Node3D] = []
 
@@ -288,7 +353,7 @@ func _setup_character_model() -> void:
 	skeleton = _find_first(inst, "Skeleton3D") as Skeleton3D
 
 	if anim_player != null:
-		for loop_name in ["Idle", "Walk", "Run", "Spear_Idle", "Spear_Walk", "Spear_Run", "Swim_Idle", "Swim_Forward"]:
+		for loop_name in ["Idle", "Walk", "Run", "Spear_Idle", "Spear_Walk", "Spear_Run", "Swim_Idle", "Swim_Forward", "Skinning"]:
 			if anim_player.has_animation(loop_name):
 				anim_player.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 		for oneshot_name in ["Jump", "Knife_Slash", "Spear_Thrust", "Spear_Throw", "Hit_React", "Death"]:
@@ -308,6 +373,10 @@ func _setup_character_model() -> void:
 
 		tp_knife_node = _load_weapon_into(hand_attach, KNIFE_PATH, "TP_StoneKnife", Vector3(0.0, 0.05, 0.0), Vector3.ZERO, Vector3.ONE)
 		tp_spear_node = _load_weapon_into(hand_attach, SPEAR_PATH, "TP_StoneSpear", Vector3(0.0, 0.05, 0.0), Vector3.ZERO, Vector3.ONE)
+		tp_torch_node = _build_torch_node("TP_TribalTorch", false)
+		tp_torch_node.position = Vector3(0.0, 0.14, 0.0)
+		tp_torch_node.visible = false
+		hand_attach.add_child(tp_torch_node)
 
 
 func _make_faceted_mesh(src: Mesh) -> ArrayMesh:
@@ -509,12 +578,33 @@ func _setup_fp_viewmodel() -> void:
 	fp_rig.add_child(fp_right_swim_arm)
 
 	_setup_surface_splash_particles()
+	_setup_carve_fx_particles()
+	_setup_combat_vfx_pools()
 
 	# Fist-sized cobblestone pebble sits solidly inside the cupped round fist!
 	fp_pebble_node = _load_weapon_into(
 		fp_weapon_holder, PEBBLE_PATH, "FP_Pebble",
 		Vector3(-0.006, 0.024, -0.010), Vector3(16.0, 28.0, 10.0), Vector3.ONE * 0.155
 	)
+
+	# Burning Tribal Torch for navigating dark prehistoric nights & warding off predators!
+	fp_torch_node = _build_torch_node("FP_TribalTorch", true)
+	fp_torch_node.position = Vector3(-0.01, 0.02, -0.02)
+	fp_torch_node.rotation_degrees = Vector3(-8.0, 6.0, -4.0)
+	fp_torch_node.visible = false
+	fp_weapon_holder.add_child(fp_torch_node)
+
+	# Warm dynamic point light projecting from held Torch into the dark valley/caves
+	torch_light = OmniLight3D.new()
+	torch_light.name = "PlayerTorchLight"
+	torch_light.position = Vector3(0.28, 0.14, -0.62)
+	torch_light.light_color = Color(1.0, 0.56, 0.18)
+	torch_light.light_energy = 4.6
+	torch_light.omni_range = 24.0
+	torch_light.omni_attenuation = 1.25
+	torch_light.shadow_enabled = false
+	torch_light.visible = false
+	fp_rig.add_child(torch_light)
 
 	# Crisp PS1 crescent slash streak in front of camera so knife slashes read unmistakably!
 	fp_slash_arc = _build_fp_slash_arc()
@@ -523,6 +613,124 @@ func _setup_fp_viewmodel() -> void:
 	fp_rig.add_child(fp_slash_arc)
 
 	_disable_shadows_recursive(fp_rig)
+
+
+func _build_torch_node(tname: String, is_fp: bool) -> Node3D:
+	var root := Node3D.new()
+	root.name = tname
+
+	# 1. Charred gnarled hardwood handle
+	var wood_mat := _make_ps1_pixel_mat(Color(0.24, 0.14, 0.08), 0.14, 711)
+	var shaft_mi := MeshInstance3D.new()
+	var shaft_cyl := CylinderMesh.new()
+	shaft_cyl.top_radius = 0.030
+	shaft_cyl.bottom_radius = 0.019
+	shaft_cyl.height = 0.62
+	shaft_cyl.radial_segments = 6
+	shaft_mi.mesh = _make_faceted_mesh(shaft_cyl)
+	shaft_mi.material_override = wood_mat
+	shaft_mi.position = Vector3(0.0, 0.24, 0.0)
+	root.add_child(shaft_mi)
+
+	# 2. Rawhide leather wrap around grip & pitch collar
+	var wrap_mat := _make_ps1_pixel_mat(Color(0.38, 0.22, 0.12), 0.12, 712)
+	var wrap_mi := MeshInstance3D.new()
+	var wrap_cyl := CylinderMesh.new()
+	wrap_cyl.top_radius = 0.044
+	wrap_cyl.bottom_radius = 0.033
+	wrap_cyl.height = 0.12
+	wrap_cyl.radial_segments = 6
+	wrap_mi.mesh = _make_faceted_mesh(wrap_cyl)
+	wrap_mi.material_override = wrap_mat
+	wrap_mi.position = Vector3(0.0, 0.50, 0.0)
+	root.add_child(wrap_mi)
+
+	# 3. Glowing charred resin & ember bulb
+	var coal_mat := StandardMaterial3D.new()
+	coal_mat.albedo_color = Color(0.18, 0.08, 0.04)
+	coal_mat.emission_enabled = true
+	coal_mat.emission = Color(1.0, 0.36, 0.06)
+	coal_mat.emission_energy_multiplier = 2.4
+	coal_mat.roughness = 0.92
+	var coal_mi := MeshInstance3D.new()
+	var coal_sph := SphereMesh.new()
+	coal_sph.radius = 0.052
+	coal_sph.height = 0.115
+	coal_sph.radial_segments = 7
+	coal_sph.rings = 4
+	coal_mi.mesh = coal_sph
+	coal_mi.material_override = coal_mat
+	coal_mi.position = Vector3(0.0, 0.57, 0.0)
+	root.add_child(coal_mi)
+
+	# 4. Outer dancing orange flame + bright incandescent inner core
+	var outer_mat := StandardMaterial3D.new()
+	outer_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	outer_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	outer_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	outer_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	outer_mat.albedo_color = Color(1.0, 0.44, 0.06, 0.88)
+	var outer_mi := MeshInstance3D.new()
+	var outer_cone := CylinderMesh.new()
+	outer_cone.top_radius = 0.004
+	outer_cone.bottom_radius = 0.062
+	outer_cone.height = 0.24
+	outer_cone.radial_segments = 6
+	outer_mi.mesh = outer_cone
+	outer_mi.material_override = outer_mat
+	outer_mi.position = Vector3(0.0, 0.70, 0.0)
+	root.add_child(outer_mi)
+
+	var inner_mat := StandardMaterial3D.new()
+	inner_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	inner_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	inner_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	inner_mat.albedo_color = Color(1.0, 0.92, 0.48, 0.95)
+	var inner_mi := MeshInstance3D.new()
+	var inner_cone := CylinderMesh.new()
+	inner_cone.top_radius = 0.002
+	inner_cone.bottom_radius = 0.036
+	inner_cone.height = 0.16
+	inner_cone.radial_segments = 5
+	inner_mi.mesh = inner_cone
+	inner_mi.material_override = inner_mat
+	inner_mi.position = Vector3(0.0, 0.66, 0.0)
+	root.add_child(inner_mi)
+
+	if is_fp:
+		fp_torch_flame_outer = outer_mi
+		fp_torch_flame_inner = inner_mi
+		var sp := CPUParticles3D.new()
+		sp.name = "TorchEmbers"
+		sp.position = Vector3(0.0, 0.66, 0.0)
+		sp.amount = 14
+		sp.lifetime = 0.72
+		sp.emitting = false
+		var qm := QuadMesh.new()
+		qm.size = Vector2(0.022, 0.022)
+		var em_mat := StandardMaterial3D.new()
+		em_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		em_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		em_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		em_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		em_mat.albedo_color = Color(1.0, 0.76, 0.24, 0.95)
+		qm.material = em_mat
+		sp.mesh = qm
+		sp.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		sp.emission_sphere_radius = 0.045
+		sp.direction = Vector3(0.0, 1.0, 0.0)
+		sp.spread = 32.0
+		sp.gravity = Vector3(0.0, 0.9, 0.0)
+		sp.initial_velocity_min = 0.35
+		sp.initial_velocity_max = 0.95
+		root.add_child(sp)
+		fp_torch_embers = sp
+
+	return root
+
+
+func is_torch_lit() -> bool:
+	return (weapon_mode == WeaponMode.TORCH and ammo_in_hand and not is_swimming and not is_dead and not is_skinning and not is_takedown)
 
 
 func _build_open_hand_node(hname: String, skin_mat: StandardMaterial3D, is_right: bool) -> Node3D:
@@ -617,6 +825,345 @@ func _setup_surface_splash_particles() -> void:
 	surface_splash_particles.color_ramp = grad
 	surface_splash_particles.emitting = false
 	add_child(surface_splash_particles)
+
+
+func _setup_carve_fx_particles() -> void:
+	# Crimson & fur puff burst spawned over carcass on each knife slice while skinning!
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.billboard_keep_scale = true
+	mat.vertex_color_use_as_albedo = true
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+
+	var img := Image.create(12, 12, false, Image.FORMAT_RGBA8)
+	for py in range(12):
+		for px in range(12):
+			var nx: float = (float(px) - 5.5) / 5.5
+			var ny: float = (float(py) - 5.5) / 5.5
+			var d: float = sqrt(nx * nx + ny * ny)
+			var a: float = pow(clampf(1.0 - d, 0.0, 1.0), 1.4)
+			img.set_pixel(px, py, Color(1.0, 1.0, 1.0, a))
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.14, 0.14)
+	quad.material = mat
+
+	var grad := Gradient.new()
+	grad.colors = PackedColorArray([
+		Color(0.72, 0.08, 0.06, 0.92),
+		Color(0.54, 0.09, 0.07, 0.72),
+		Color(0.32, 0.18, 0.12, 0.0),
+	])
+	grad.offsets = PackedFloat32Array([0.0, 0.45, 1.0])
+
+	carve_fx_particles = CPUParticles3D.new()
+	carve_fx_particles.name = "CarveFX"
+	carve_fx_particles.top_level = true
+	carve_fx_particles.mesh = quad
+	carve_fx_particles.amount = 18
+	carve_fx_particles.lifetime = 0.48
+	carve_fx_particles.one_shot = true
+	carve_fx_particles.explosiveness = 0.85
+	carve_fx_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	carve_fx_particles.emission_sphere_radius = 0.16
+	carve_fx_particles.direction = Vector3(0.0, 1.0, 0.0)
+	carve_fx_particles.spread = 65.0
+	carve_fx_particles.gravity = Vector3(0.0, -7.8, 0.0)
+	carve_fx_particles.initial_velocity_min = 0.9
+	carve_fx_particles.initial_velocity_max = 2.4
+	carve_fx_particles.scale_amount_min = 0.65
+	carve_fx_particles.scale_amount_max = 1.45
+	carve_fx_particles.color_ramp = grad
+	carve_fx_particles.emitting = false
+	add_child(carve_fx_particles)
+
+
+func _setup_combat_vfx_pools() -> void:
+	# 1. Blood splatter burst pool (4 reusable CPUParticles3D nodes so rapid hits never clip each other!)
+	var b_mat := StandardMaterial3D.new()
+	b_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	b_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	b_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	b_mat.billboard_keep_scale = true
+	b_mat.vertex_color_use_as_albedo = true
+	b_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+
+	var b_img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	for py in range(16):
+		for px in range(16):
+			var nx: float = (float(px) - 7.5) / 7.5
+			var ny: float = (float(py) - 7.5) / 7.5
+			var d: float = sqrt(nx * nx + ny * ny)
+			var a: float = pow(clampf(1.0 - d, 0.0, 1.0), 1.25)
+			b_img.set_pixel(px, py, Color(1.0, 1.0, 1.0, a))
+	b_mat.albedo_texture = ImageTexture.create_from_image(b_img)
+
+	var b_quad := QuadMesh.new()
+	b_quad.size = Vector2(0.18, 0.18)
+	b_quad.material = b_mat
+
+	var b_grad := Gradient.new()
+	b_grad.colors = PackedColorArray([
+		Color(0.86, 0.06, 0.05, 0.98),
+		Color(0.62, 0.04, 0.04, 0.90),
+		Color(0.32, 0.02, 0.02, 0.0),
+	])
+	b_grad.offsets = PackedFloat32Array([0.0, 0.50, 1.0])
+
+	for i in range(4):
+		var bp := CPUParticles3D.new()
+		bp.name = "BloodBurst_%d" % i
+		bp.top_level = true
+		bp.mesh = b_quad
+		bp.amount = 22
+		bp.lifetime = 0.52
+		bp.one_shot = true
+		bp.explosiveness = 0.92
+		bp.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		bp.emission_sphere_radius = 0.08
+		bp.spread = 52.0
+		bp.gravity = Vector3(0.0, -11.5, 0.0)
+		bp.initial_velocity_min = 1.6
+		bp.initial_velocity_max = 4.6
+		bp.scale_amount_min = 0.55
+		bp.scale_amount_max = 1.55
+		bp.color_ramp = b_grad
+		bp.emitting = false
+		add_child(bp)
+		blood_pool.append(bp)
+
+	# Ground blood splatter decal material (irregular dark crimson blotch!)
+	var d_img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 6661
+	var blobs: Array[Vector3] = [Vector3(16, 16, 9.0)]
+	for _k in range(7):
+		var ang: float = rng.randf_range(0.0, TAU)
+		var dist: float = rng.randf_range(5.0, 12.5)
+		blobs.append(Vector3(16.0 + cos(ang) * dist, 16.0 + sin(ang) * dist, rng.randf_range(2.2, 5.2)))
+	for py in range(32):
+		for px in range(32):
+			var inside: float = 0.0
+			for bl in blobs:
+				var dd: float = Vector2(float(px) - bl.x, float(py) - bl.y).length() / bl.z
+				inside = maxf(inside, clampf(1.0 - dd, 0.0, 1.0))
+			if inside > 0.08:
+				var shade: float = lerpf(0.32, 0.72, inside)
+				d_img.set_pixel(px, py, Color(shade, 0.03, 0.02, clampf(inside * 2.2, 0.0, 0.88)))
+			else:
+				d_img.set_pixel(px, py, Color(0.0, 0.0, 0.0, 0.0))
+	blood_decal_mat = StandardMaterial3D.new()
+	blood_decal_mat.albedo_texture = ImageTexture.create_from_image(d_img)
+	blood_decal_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	blood_decal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	blood_decal_mat.roughness = 0.38
+	blood_decal_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	blood_decal_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+
+	# 2. Environment impact FX pool (sparks on rock/ice, bark chips on wood/trees, dust on dirt!)
+	var e_mat := StandardMaterial3D.new()
+	e_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	e_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	e_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	e_mat.billboard_keep_scale = true
+	e_mat.vertex_color_use_as_albedo = true
+	e_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	e_mat.albedo_texture = b_mat.albedo_texture
+
+	var e_quad := QuadMesh.new()
+	e_quad.size = Vector2(0.11, 0.11)
+	e_quad.material = e_mat
+
+	env_spark_grad = Gradient.new()
+	env_spark_grad.colors = PackedColorArray([Color(1.0, 0.96, 0.72, 1.0), Color(1.0, 0.62, 0.16, 0.92), Color(0.75, 0.68, 0.60, 0.0)])
+	env_spark_grad.offsets = PackedFloat32Array([0.0, 0.35, 1.0])
+
+	env_wood_grad = Gradient.new()
+	env_wood_grad.colors = PackedColorArray([Color(0.54, 0.36, 0.18, 1.0), Color(0.36, 0.22, 0.10, 0.88), Color(0.24, 0.16, 0.09, 0.0)])
+	env_wood_grad.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
+
+	env_dirt_grad = Gradient.new()
+	env_dirt_grad.colors = PackedColorArray([Color(0.68, 0.58, 0.44, 0.88), Color(0.52, 0.44, 0.34, 0.58), Color(0.42, 0.36, 0.28, 0.0)])
+	env_dirt_grad.offsets = PackedFloat32Array([0.0, 0.50, 1.0])
+
+	for i in range(3):
+		var ep := CPUParticles3D.new()
+		ep.name = "EnvImpactFX_%d" % i
+		ep.top_level = true
+		ep.mesh = e_quad
+		ep.amount = 16
+		ep.lifetime = 0.42
+		ep.one_shot = true
+		ep.explosiveness = 0.94
+		ep.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		ep.emission_sphere_radius = 0.06
+		ep.spread = 62.0
+		ep.gravity = Vector3(0.0, -9.8, 0.0)
+		ep.initial_velocity_min = 1.4
+		ep.initial_velocity_max = 4.2
+		ep.scale_amount_min = 0.55
+		ep.scale_amount_max = 1.45
+		ep.color_ramp = env_dirt_grad
+		ep.emitting = false
+		add_child(ep)
+		env_fx_pool.append(ep)
+
+
+func _spawn_blood_burst(hit_pos: Vector3, hit_norm: Vector3, heavy: bool = false) -> void:
+	if not blood_pool.is_empty():
+		var bp: CPUParticles3D = blood_pool[blood_pool_idx]
+		blood_pool_idx = (blood_pool_idx + 1) % blood_pool.size()
+		bp.global_position = hit_pos
+		var d: Vector3 = hit_norm.normalized() if hit_norm.length_squared() > 0.01 else Vector3.UP
+		bp.direction = (d + Vector3(0.0, 0.35, 0.0)).normalized()
+		bp.amount = 30 if heavy else 20
+		bp.restart()
+		bp.emitting = true
+
+	# Paint a lingering irregular blood blotch on the ground below the wounded/killed mob!
+	# Exclude all mob/enemy bodies so the ray passes straight down to terrain/rock/floor!
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(hit_pos + Vector3(0.0, 0.35, 0.0), hit_pos - Vector3(0.0, 5.5, 0.0))
+	var excl_rids: Array[RID] = [get_rid()]
+	for mn in get_tree().get_nodes_in_group("demo_mobs"):
+		if mn is CollisionObject3D:
+			excl_rids.append((mn as CollisionObject3D).get_rid())
+		if mn is Node:
+			var mb := (mn as Node).get_node_or_null("MobBody")
+			if mb == null:
+				mb = (mn as Node).get_node_or_null("EnemyBody")
+			if mb is CollisionObject3D:
+				excl_rids.append((mb as CollisionObject3D).get_rid())
+	q.exclude = excl_rids
+	var ghit := space.intersect_ray(q)
+	if not ghit.is_empty() and blood_decal_mat != null:
+		var dec := MeshInstance3D.new()
+		dec.name = "BloodDecal"
+		var pm := PlaneMesh.new()
+		var sz: float = randf_range(0.58, 0.96) if heavy else randf_range(0.36, 0.62)
+		pm.size = Vector2(sz, sz)
+		dec.mesh = pm
+		dec.material_override = blood_decal_mat
+		dec.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dec.top_level = true
+		var gpos: Vector3 = ghit["position"]
+		var gn: Vector3 = (ghit["normal"] as Vector3).normalized()
+		var ref: Vector3 = Vector3.FORWARD if absf(gn.dot(Vector3.FORWARD)) < 0.92 else Vector3.RIGHT
+		var x_ax: Vector3 = ref.cross(gn).normalized()
+		var z_ax: Vector3 = x_ax.cross(gn).normalized()
+		get_parent().add_child(dec)
+		dec.global_position = gpos + gn * 0.03
+		dec.global_basis = Basis(x_ax, gn, z_ax).rotated(gn, randf_range(0.0, TAU))
+		blood_decals.append(dec)
+		if blood_decals.size() > 26:
+			var old_d: MeshInstance3D = blood_decals.pop_front()
+			if is_instance_valid(old_d):
+				old_d.queue_free()
+
+
+func _spawn_env_impact_fx(hit_pos: Vector3, hit_norm: Vector3, col_obj: Object) -> String:
+	var surface_kind: String = "dirt"
+	if col_obj is Node:
+		var cur: Node = col_obj as Node
+		var check_names: String = ""
+		for _step in range(3):
+			if cur == null:
+				break
+			check_names += " " + String(cur.name)
+			cur = cur.get_parent()
+		if "Rock" in check_names or "Boulder" in check_names or "Ice" in check_names or "Glacier" in check_names or "Cave" in check_names or "Cliff" in check_names or "Obsidian" in check_names:
+			surface_kind = "stone"
+		elif "Tree" in check_names or "Hut" in check_names or "Tent" in check_names or "Stake" in check_names or "Totem" in check_names or "Pyre" in check_names or "Pine" in check_names:
+			surface_kind = "wood"
+
+	if not env_fx_pool.is_empty():
+		var ep: CPUParticles3D = env_fx_pool[env_fx_idx]
+		env_fx_idx = (env_fx_idx + 1) % env_fx_pool.size()
+		ep.global_position = hit_pos + hit_norm * 0.04
+		var d: Vector3 = hit_norm.normalized() if hit_norm.length_squared() > 0.01 else Vector3.UP
+		ep.direction = (d + Vector3(0.0, 0.28, 0.0)).normalized()
+		if surface_kind == "stone":
+			ep.color_ramp = env_spark_grad
+			ep.initial_velocity_min = 2.6
+			ep.initial_velocity_max = 5.4
+		elif surface_kind == "wood":
+			ep.color_ramp = env_wood_grad
+			ep.initial_velocity_min = 1.6
+			ep.initial_velocity_max = 3.8
+		else:
+			ep.color_ramp = env_dirt_grad
+			ep.initial_velocity_min = 1.1
+			ep.initial_velocity_max = 2.6
+		ep.restart()
+		ep.emitting = true
+	return surface_kind
+
+
+func _update_mob_hp_bar(mob: Node3D) -> void:
+	var max_hp: float = maxf(1.0, float(mob.get_meta("max_hp", 100.0)))
+	var cur_hp: float = clampf(float(mob.get_meta("hp", max_hp)), 0.0, max_hp)
+	var is_m_dead: bool = bool(mob.get_meta("is_dead", false))
+	var bar_root := mob.get_node_or_null("MobHPBar") as Node3D
+
+	if is_m_dead or cur_hp >= max_hp:
+		if bar_root != null:
+			bar_root.visible = false
+		return
+
+	if bar_root == null:
+		bar_root = Node3D.new()
+		bar_root.name = "MobHPBar"
+		var bar_y: float = 2.15
+		if mob.has_meta("enemy_class"):
+			bar_y = 2.55 if String(mob.get_meta("enemy_class")) == "tanker" else 2.25
+		else:
+			var mname: String = String(mob.get_meta("display_name", ""))
+			if "Voi" in mname:
+				bar_y = 3.85
+			elif "Tê giác" in mname or "Gấu" in mname:
+				bar_y = 2.20
+			elif "Dê" in mname:
+				bar_y = 1.48
+		bar_root.position = Vector3(0.0, bar_y, 0.0)
+
+		var bg_mat := StandardMaterial3D.new()
+		bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		bg_mat.no_depth_test = true
+		bg_mat.albedo_color = Color(0.06, 0.04, 0.03, 0.90)
+		bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		var bg_mi := MeshInstance3D.new()
+		bg_mi.name = "BG"
+		var bg_q := QuadMesh.new()
+		bg_q.size = Vector2(1.06, 0.14)
+		bg_mi.mesh = bg_q
+		bg_mi.material_override = bg_mat
+		bar_root.add_child(bg_mi)
+
+		var fill_mat := StandardMaterial3D.new()
+		fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fill_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		fill_mat.no_depth_test = true
+		fill_mat.albedo_color = Color(0.90, 0.16, 0.12, 0.98)
+		fill_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fill_mat.render_priority = 1
+		var fill_mi := MeshInstance3D.new()
+		fill_mi.name = "Fill"
+		var fill_q := QuadMesh.new()
+		fill_q.size = Vector2(0.98, 0.08)
+		fill_mi.mesh = fill_q
+		fill_mi.material_override = fill_mat
+		bar_root.add_child(fill_mi)
+		mob.add_child(bar_root)
+
+	bar_root.visible = true
+	var fill := bar_root.get_node_or_null("Fill") as MeshInstance3D
+	if fill != null:
+		var frac: float = clampf(cur_hp / max_hp, 0.0, 1.0)
+		fill.scale.x = maxf(0.01, frac)
 
 
 func _build_fp_slash_arc() -> MeshInstance3D:
@@ -715,6 +1262,33 @@ func _find_hit_mob(col_obj: Object) -> Node3D:
 			return cur as Node3D
 		cur = cur.get_parent()
 	return null
+
+
+func _detect_hit_zone(hit: Dictionary) -> String:
+	var col: Object = hit.get("collider", null)
+	if not (col is CollisionObject3D):
+		return "torso"
+	var shape_idx: int = int(hit.get("shape", -1))
+	if shape_idx < 0:
+		return "torso"
+	var co := col as CollisionObject3D
+	var owner_id: int = co.shape_find_owner(shape_idx)
+	if owner_id < 0:
+		return "torso"
+	var shape_owner: Object = co.shape_owner_get_owner(owner_id)
+	if shape_owner is Node:
+		var sname: String = String((shape_owner as Node).name)
+		if "Head" in sname:
+			return "head"
+		if "Leg" in sname:
+			return "legs"
+	return "torso"
+
+
+func _emit_noise(pos: Vector3, radius: float, kind: String) -> void:
+	var p := get_parent()
+	if p != null and p.has_method("emit_game_noise"):
+		p.call("emit_game_noise", pos, radius, self, kind)
 
 
 func _compute_throw_solution(kind: int) -> Dictionary:
@@ -843,33 +1417,169 @@ func _run_anim() -> String:
 	return "Run"
 
 
+func _weapon_inv_key(mode: int) -> String:
+	match mode:
+		WeaponMode.KNIFE:
+			return "knife"
+		WeaponMode.SPEAR:
+			return "spear"
+		WeaponMode.PEBBLE:
+			return "stone"
+		WeaponMode.TORCH:
+			return "torch"
+		_:
+			return ""
+
+
+func get_item_count(item_id: String) -> int:
+	return int(inv.get(item_id, 0))
+
+
+func _notify_toast(msg: String, col: Color = Color(1.0, 0.92, 0.72)) -> void:
+	var p := get_parent()
+	if p != null and p.has_method("show_toast"):
+		p.call("show_toast", msg, col)
+
+
+func add_item(item_id: String, amt: int = 1) -> void:
+	inv[item_id] = int(inv.get(item_id, 0)) + amt
+	# Auto-draw weapon if player is currently holding that empty slot!
+	if (item_id == "knife" and weapon_mode == WeaponMode.KNIFE) or (item_id == "spear" and weapon_mode == WeaponMode.SPEAR) or (item_id == "stone" and weapon_mode == WeaponMode.PEBBLE):
+		if not ammo_in_hand and int(inv[item_id]) > 0:
+			ammo_in_hand = true
+			respawn_weapon_timer = 0.0
+			vm_equip_drop = 0.22
+			_refresh_weapon_label()
+			_sync_weapon_visibility()
+
+
+func can_craft(item_id: String) -> bool:
+	if not CRAFT_RECIPES.has(item_id):
+		return false
+	var rec: Dictionary = CRAFT_RECIPES[item_id]
+	for req_id in rec.keys():
+		if int(inv.get(req_id, 0)) < int(rec[req_id]):
+			return false
+	return true
+
+
+func craft_item(item_id: String) -> bool:
+	if not can_craft(item_id):
+		_notify_toast("Không đủ nguyên liệu để chế tạo!", Color(1.0, 0.45, 0.36))
+		return false
+	var rec: Dictionary = CRAFT_RECIPES[item_id]
+	for req_id in rec.keys():
+		inv[req_id] = maxi(0, int(inv.get(req_id, 0)) - int(rec[req_id]))
+	inv[item_id] = int(inv.get(item_id, 0)) + 1
+	if item_id == "knife":
+		_notify_toast("Đã chế tạo: +1 Dao đá", Color(0.72, 0.96, 0.62))
+		if weapon_mode == WeaponMode.KNIFE or weapon_mode == WeaponMode.NONE or not ammo_in_hand:
+			_equip_weapon(WeaponMode.KNIFE)
+	elif item_id == "spear":
+		_notify_toast("+1 Lao đá", Color(0.72, 0.96, 0.62))
+		if weapon_mode == WeaponMode.SPEAR or weapon_mode == WeaponMode.NONE or not ammo_in_hand:
+			_equip_weapon(WeaponMode.SPEAR)
+	elif item_id == "torch":
+		_notify_toast("+1 Đuốc lửa", Color(1.0, 0.76, 0.36))
+		if weapon_mode == WeaponMode.TORCH or weapon_mode == WeaponMode.NONE or not ammo_in_hand:
+			_equip_weapon(WeaponMode.TORCH)
+	_refresh_weapon_label()
+	_sync_weapon_visibility()
+	return true
+
+
+func eat_meat() -> bool:
+	if int(inv.get("meat", 0)) <= 0:
+		_notify_toast("Chưa có thịt! Hãy săn & xẻ thịt thú [E]", Color(1.0, 0.56, 0.38))
+		return false
+	inv["meat"] = int(inv["meat"]) - 1
+	var healed: float = minf(player_max_hp - player_hp, 40.0)
+	player_hp = minf(player_max_hp, player_hp + 40.0)
+	if healed > 0.5:
+		_notify_toast("Đã ăn Thịt (+%.0f HP)" % healed, Color(0.72, 0.96, 0.62))
+	else:
+		_notify_toast("Đã ăn Thịt (HP đã đầy)", Color(0.95, 0.88, 0.64))
+	return true
+
+
+func _refresh_weapon_label() -> void:
+	match weapon_mode:
+		WeaponMode.NONE:
+			current_weapon_label = "Tay không ([Tab] kho đồ & chế tạo)"
+		WeaponMode.KNIFE:
+			if int(inv.get("knife", 0)) > 0:
+				current_weapon_label = "Dao đá x%d (Chuột phải ngắm phi dao)" % int(inv["knife"])
+			else:
+				current_weapon_label = "Hết Dao đá — [Tab] chế từ 1 Đá cuội"
+		WeaponMode.SPEAR:
+			if int(inv.get("spear", 0)) > 0:
+				current_weapon_label = "Lao đá x%d (Chuột phải ngắm ném lao)" % int(inv["spear"])
+			else:
+				current_weapon_label = "Hết Lao đá — [Tab] chế (1 Cành + 1 Dao)"
+		WeaponMode.PEBBLE:
+			if int(inv.get("stone", 0)) > 0:
+				current_weapon_label = "Đá cuội x%d" % int(inv["stone"])
+			else:
+				current_weapon_label = "Hết Đá cuội"
+		WeaponMode.TORCH:
+			if int(inv.get("torch", 0)) > 0:
+				current_weapon_label = "Đuốc lửa x%d" % int(inv["torch"])
+			else:
+				current_weapon_label = "Hết Đuốc"
+
+
 func _equip_weapon(mode: int) -> void:
 	weapon_mode = mode
-	ammo_in_hand = true
+	var key: String = _weapon_inv_key(mode)
+	ammo_in_hand = (mode == WeaponMode.NONE) or (key != "" and int(inv.get(key, 0)) > 0)
 	respawn_weapon_timer = 0.0
 	is_aiming = false
-	if not is_swimming:
+	if not is_swimming and not is_skinning:
 		vm_equip_drop = 0.24
 	_sync_weapon_visibility()
-	match mode:
-		WeaponMode.NONE:
-			current_weapon_label = "Tay không"
-		WeaponMode.KNIFE:
-			current_weapon_label = "Dao đá (Chuột phải ngắm phi dao)"
-		WeaponMode.SPEAR:
-			current_weapon_label = "Lao đá (Chuột phải ngắm ném lao)"
-		WeaponMode.PEBBLE:
-			current_weapon_label = "Đá cuội (Chuột phải ngắm ném đá)"
-	if not action_locked and not is_dead and not is_swimming:
+	_refresh_weapon_label()
+	if not action_locked and not is_dead and not is_swimming and not is_skinning:
 		_play_anim(_idle_anim(), true, 0.14)
 
 
 func _sync_weapon_visibility() -> void:
 	var stowed: bool = is_swimming
+	if is_skinning or is_takedown:
+		# Skinning & Takedown both draw Stone Knife cleanly in right hand!
+		if tp_knife_node != null:
+			tp_knife_node.visible = true
+		if tp_spear_node != null:
+			tp_spear_node.visible = false
+		if tp_torch_node != null:
+			tp_torch_node.visible = false
+		if fp_weapon_holder != null:
+			fp_weapon_holder.visible = true
+		if fp_knife_node != null:
+			fp_knife_node.visible = true
+		if fp_spear_node != null:
+			fp_spear_node.visible = false
+		if fp_pebble_node != null:
+			fp_pebble_node.visible = false
+		if fp_torch_node != null:
+			fp_torch_node.visible = false
+		if torch_light != null:
+			torch_light.visible = false
+		if fp_torch_embers != null:
+			fp_torch_embers.emitting = false
+		if fp_arm_mesh != null:
+			fp_arm_mesh.visible = true
+		if fp_left_arm_mesh != null:
+			fp_left_arm_mesh.visible = is_skinning
+		if fp_right_swim_arm != null:
+			fp_right_swim_arm.visible = false
+		return
+	var torch_on: bool = (not stowed and weapon_mode == WeaponMode.TORCH and ammo_in_hand)
 	if tp_knife_node != null:
 		tp_knife_node.visible = (not stowed and weapon_mode == WeaponMode.KNIFE and ammo_in_hand)
 	if tp_spear_node != null:
 		tp_spear_node.visible = (not stowed and weapon_mode == WeaponMode.SPEAR and ammo_in_hand)
+	if tp_torch_node != null:
+		tp_torch_node.visible = torch_on
 	if fp_weapon_holder != null:
 		fp_weapon_holder.visible = not stowed
 	if fp_knife_node != null:
@@ -878,6 +1588,12 @@ func _sync_weapon_visibility() -> void:
 		fp_spear_node.visible = (not stowed and weapon_mode == WeaponMode.SPEAR and ammo_in_hand)
 	if fp_pebble_node != null:
 		fp_pebble_node.visible = (not stowed and weapon_mode == WeaponMode.PEBBLE and ammo_in_hand)
+	if fp_torch_node != null:
+		fp_torch_node.visible = torch_on
+	if torch_light != null:
+		torch_light.visible = torch_on
+	if fp_torch_embers != null:
+		fp_torch_embers.emitting = torch_on
 	if fp_arm_mesh != null:
 		fp_arm_mesh.visible = (not stowed and weapon_mode != WeaponMode.NONE and ammo_in_hand)
 	if fp_left_arm_mesh != null:
@@ -900,7 +1616,7 @@ func _set_stance(new_stance: int) -> void:
 
 
 func _cycle_weapon(dir: int) -> void:
-	var order: Array[int] = [WeaponMode.KNIFE, WeaponMode.SPEAR, WeaponMode.PEBBLE]
+	var order: Array[int] = [WeaponMode.KNIFE, WeaponMode.SPEAR, WeaponMode.PEBBLE, WeaponMode.TORCH]
 	var idx: int = order.find(weapon_mode)
 	if idx == -1:
 		idx = 0
@@ -927,6 +1643,10 @@ func _on_animation_finished(anim_name: StringName) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if is_wheel_open or is_resting or is_skinning or is_takedown:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE and is_skinning:
+			_cancel_skinning()
+		return
 	if event is InputEventMouseMotion:
 		if mouse_locked or dragging_cam:
 			var sens: float = 0.0026 if is_aiming else 0.0038
@@ -1011,6 +1731,11 @@ func _unhandled_input(event: InputEvent) -> void:
 						_set_stance(Stance.STAND)
 					elif is_on_floor():
 						jump_buffered = true
+			KEY_E:
+				if not is_dead and not is_skinning:
+					var p := get_parent()
+					if p != null and p.has_method("try_interact") and bool(p.call("try_interact")):
+						get_viewport().set_input_as_handled()
 			KEY_0:
 				_equip_weapon(WeaponMode.NONE)
 			KEY_1:
@@ -1019,6 +1744,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				_equip_weapon(WeaponMode.SPEAR)
 			KEY_3:
 				_equip_weapon(WeaponMode.PEBBLE)
+			KEY_4:
+				_equip_weapon(WeaponMode.TORCH)
+			KEY_F:
+				if not is_dead and not is_swimming:
+					try_start_takedown()
 			KEY_J:
 				if not is_dead:
 					_trigger_primary_action()
@@ -1035,6 +1765,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_play_anim("Hit_React", true, 0.06)
 			KEY_X:
 				if not is_dead:
+					player_hp = 0.0
 					is_dead = true
 					is_aiming = false
 					action_locked = true
@@ -1042,23 +1773,46 @@ func _unhandled_input(event: InputEvent) -> void:
 					melee_hit_pending = false
 					_apply_perspective()
 					_play_anim("Death", true, 0.12)
+					var px := get_parent()
+					if px != null and px.has_method("on_player_died"):
+						px.call("on_player_died", "Thử nghiệm")
 			KEY_R:
-				_respawn()
-			KEY_F:
+				var pr := get_parent()
+				if pr != null and pr.has_method("request_player_respawn"):
+					pr.call("request_player_respawn", is_dead)
+				else:
+					_respawn()
+			KEY_F4:
 				fast_explore_mode = not fast_explore_mode
 
 
 func _trigger_primary_action() -> void:
-	if action_locked or is_swimming:
+	if action_locked or is_swimming or is_skinning or is_wheel_open or is_resting:
 		return
 	if weapon_mode == WeaponMode.PEBBLE:
 		_trigger_throw()
 		return
+	if not ammo_in_hand:
+		_notify_toast("Hết vũ khí! Nhấn [Tab] mở kho đồ để chế tạo hoặc [E] nhặt lại", Color(1.0, 0.56, 0.36))
+		return
+	if weapon_mode == WeaponMode.TORCH:
+		action_locked = true
+		melee_hit_pending = true
+		melee_hit_timer = 0.13
+		melee_hit_range = 2.55
+		vm_attack_kind = "torch_swing"
+		vm_attack_dur = 0.42
+		vm_attack_timer = vm_attack_dur
+		fov_kick = 3.2
+		cam_punch_pitch = 0.016
+		cam_punch_roll = -0.022
+		_play_anim("Knife_Slash", true, 0.05)
+		return
 	if weapon_mode == WeaponMode.KNIFE:
 		action_locked = true
 		melee_hit_pending = true
-		melee_hit_timer = 0.12
-		melee_hit_range = 2.8
+		melee_hit_timer = 0.11
+		melee_hit_range = 2.25  # Exact close-quarters Stone Knife slash reach!
 		knife_slash_flip = not knife_slash_flip
 		vm_attack_kind = "slash"
 		vm_attack_dur = 0.36
@@ -1072,8 +1826,8 @@ func _trigger_primary_action() -> void:
 			_equip_weapon(WeaponMode.SPEAR)
 		action_locked = true
 		melee_hit_pending = true
-		melee_hit_timer = 0.11
-		melee_hit_range = 3.9
+		melee_hit_timer = 0.10
+		melee_hit_range = 3.35  # Exact lunged Stone Spear thrust reach!
 		vm_attack_kind = "thrust"
 		vm_attack_dur = 0.35
 		vm_attack_timer = vm_attack_dur
@@ -1084,13 +1838,29 @@ func _trigger_primary_action() -> void:
 
 
 func _trigger_throw() -> void:
-	if action_locked or not ammo_in_hand or is_swimming:
+	if action_locked or not ammo_in_hand or is_swimming or is_skinning or is_wheel_open or is_resting or is_takedown:
+		return
+	if weapon_mode == WeaponMode.TORCH:
+		_trigger_primary_action()
 		return
 	if weapon_mode == WeaponMode.NONE:
 		_equip_weapon(WeaponMode.PEBBLE)
 	pending_throw_weapon = weapon_mode
 	action_locked = true
 	throw_pending = true
+	if weapon_mode == WeaponMode.TORCH:
+		action_locked = true
+		melee_hit_pending = true
+		melee_hit_timer = 0.13
+		melee_hit_range = 2.55
+		vm_attack_kind = "torch_swing"
+		vm_attack_dur = 0.42
+		vm_attack_timer = vm_attack_dur
+		fov_kick = 3.2
+		cam_punch_pitch = 0.016
+		cam_punch_roll = -0.022
+		_play_anim("Knife_Slash", true, 0.05)
+		return
 	if weapon_mode == WeaponMode.KNIFE:
 		throw_timer = 0.06 if is_first_person else 0.24
 		vm_attack_kind = "throw_knife"
@@ -1117,22 +1887,233 @@ func _trigger_throw() -> void:
 
 
 func _check_melee_hit(range_m: float) -> void:
+	# TRUE PHYSICS MELEE HITBOX (no fake origin cone, no stabbing through walls/rocks/trees!):
+	# - Stone Spear Thrust: tight forward crosshair ray + 0.06m guard rays matching exact jab tip!
+	# - Stone Knife Slash : 5-ray horizontal/diagonal blade-arc fan matching the visual slash sweep!
+	var space := get_world_3d().direct_space_state
+	var cam_pos: Vector3 = camera.global_position
 	var fwd: Vector3 = -camera.global_transform.basis.z.normalized()
-	for node in get_tree().get_nodes_in_group("demo_mobs"):
-		if not (node is Node3D):
+	var right: Vector3 = camera.global_transform.basis.x.normalized()
+	var up: Vector3 = camera.global_transform.basis.y.normalized()
+	var excl: Array[RID] = [get_rid()]
+	var is_knife: bool = (weapon_mode == WeaponMode.KNIFE)
+	var is_torch: bool = (weapon_mode == WeaponMode.TORCH)
+	var dmg: float = 22.0 if is_torch else (28.0 if is_knife else 42.0)
+
+	var ray_dirs: Array[Vector3] = []
+	if is_knife or is_torch:
+		var flip_s: float = -1.0 if knife_slash_flip else 1.0
+		for ang_deg in [-18.0, -9.0, 0.0, 9.0, 18.0]:
+			var rad: float = deg_to_rad(float(ang_deg))
+			var v_tilt: float = (float(ang_deg) / 18.0) * 0.06 * flip_s
+			ray_dirs.append((fwd * cos(rad) + right * sin(rad) + up * v_tilt).normalized())
+	else:
+		# Tight straight-line spear thrust (center ray first, tiny 0.06m tip tolerance)
+		ray_dirs.append(fwd)
+		ray_dirs.append((fwd + right * 0.032).normalized())
+		ray_dirs.append((fwd - right * 0.032).normalized())
+		ray_dirs.append((fwd + up * 0.032).normalized())
+		ray_dirs.append((fwd - up * 0.032).normalized())
+
+	var best_mob_hit: Dictionary = {}
+	var best_mob_d2: float = INF
+	var best_mob_node: Node3D = null
+	var best_env_hit: Dictionary = {}
+	var best_env_d2: float = INF
+
+	for rd in ray_dirs:
+		var q := PhysicsRayQueryParameters3D.create(cam_pos, cam_pos + rd * range_m)
+		q.exclude = excl
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
 			continue
-		var mob := node as Node3D
-		var to_mob: Vector3 = (mob.global_position + Vector3(0.0, 0.85, 0.0)) - camera.global_position
-		var dist: float = to_mob.length()
-		if dist <= range_m and dist > 0.1:
-			var ang_dot: float = fwd.dot(to_mob.normalized())
-			if ang_dot > 0.62:
-				hitstop_timer = 0.05
-				fov_kick = 4.6
-				_react_mob_hit(mob, Vector3(fwd.x, 0.0, fwd.z).normalized())
+		var hpos: Vector3 = hit["position"]
+		var d2: float = cam_pos.distance_squared_to(hpos)
+		var mob := _find_hit_mob(hit.get("collider", null))
+		if mob != null and not bool(mob.get_meta("is_dead", false)):
+			if d2 < best_mob_d2:
+				best_mob_d2 = d2
+				best_mob_hit = hit
+				best_mob_node = mob
+		else:
+			if d2 < best_env_d2:
+				best_env_d2 = d2
+				best_env_hit = hit
+
+	last_melee_hit_info = {}
+	# Prioritize closer solid environment if it blocks the ray straight to the mob!
+	if best_mob_node != null and best_mob_d2 <= best_env_d2 + 0.04:
+		var mh_pos: Vector3 = best_mob_hit["position"]
+		var mh_norm: Vector3 = (best_mob_hit["normal"] as Vector3).normalized()
+		var hzone: String = _detect_hit_zone(best_mob_hit)
+		var is_hs: bool = (hzone == "head")
+		var final_dmg: float = dmg * (2.0 if (is_hs and not is_torch) else 1.0)
+		var wkind: String = "torch" if is_torch else ("melee_knife" if is_knife else "melee_spear")
+		hitstop_timer = 0.068 if is_hs else 0.052
+		fov_kick = 5.4 if is_hs else 4.6
+		var hinfo := {
+			"damage": final_dmg,
+			"hit_zone": hzone,
+			"is_headshot": is_hs,
+			"weapon_kind": wkind,
+			"attacker": self,
+			"push_dir": Vector3(fwd.x, 0.0, fwd.z).normalized(),
+			"hit_pos": mh_pos,
+			"hit_norm": mh_norm,
+		}
+		_react_mob_hit(best_mob_node, Vector3(fwd.x, 0.0, fwd.z).normalized(), final_dmg, mh_pos, mh_norm, self, hinfo)
+		_emit_noise(mh_pos, 14.0, "combat_impact")
+		last_melee_hit_info = {"kind": "mob", "target": String(best_mob_node.get_meta("display_name", "")), "hit_zone": hzone, "damage": final_dmg, "pos": mh_pos, "dist": sqrt(best_mob_d2)}
+	elif not best_env_hit.is_empty():
+		var eh_pos: Vector3 = best_env_hit["position"]
+		var eh_norm: Vector3 = (best_env_hit["normal"] as Vector3).normalized()
+		var surf_k: String = _spawn_env_impact_fx(eh_pos, eh_norm, best_env_hit.get("collider", null))
+		_emit_noise(eh_pos, 8.5, "combat_impact")
+		# Physical weapon collision bounce-back against rock, tree, ice, hut, or ground!
+		hitstop_timer = 0.028
+		cam_punch_pitch = -0.022
+		vm_bounce_pos = Vector3(0.06, -0.05, 0.24) if not is_knife else Vector3(0.10, 0.06, 0.16)
+		vm_bounce_rot = Vector3(16.0, 12.0, -14.0) if not is_knife else Vector3(-18.0, -24.0, 22.0)
+		last_melee_hit_info = {"kind": "env", "surface": surf_k, "pos": eh_pos, "dist": sqrt(best_env_d2)}
 
 
-func _react_mob_hit(mob: Node3D, push_dir: Vector3) -> void:
+func take_damage(amount: float, from_pos: Vector3 = Vector3.ZERO, attacker_name: String = "Thú dữ") -> void:
+	if is_dead or amount <= 0.0:
+		return
+	player_hp = maxf(0.0, player_hp - amount)
+	hit_recoil = maxf(hit_recoil, 0.10)
+	fov_kick = -5.5
+	cam_punch_pitch = 0.045
+	cam_punch_roll = 0.042 if randf() > 0.5 else -0.042
+	if from_pos != Vector3.ZERO:
+		var push: Vector3 = (global_position - from_pos)
+		push.y = 0.0
+		if push.length_squared() > 0.01:
+			velocity += push.normalized() * 6.5
+	var p := get_parent()
+	if p != null and p.has_method("on_player_hurt"):
+		p.call("on_player_hurt", amount, attacker_name)
+	if player_hp <= 0.0:
+		is_dead = true
+		is_aiming = false
+		is_resting = false
+		action_locked = true
+		throw_pending = false
+		melee_hit_pending = false
+		_apply_perspective()
+		_play_anim("Death", true, 0.12)
+		if p != null and p.has_method("on_player_died"):
+			p.call("on_player_died", attacker_name)
+		else:
+			_notify_toast("Bạn đã bị %s hạ gục! Nhấn [R] để hồi sinh" % attacker_name, Color(1.0, 0.30, 0.24))
+
+
+func _damage_mob(mob: Node3D, damage: float, attacker: Node3D = null, hit_info: Dictionary = {}) -> bool:
+	if damage <= 0.0 or bool(mob.get_meta("is_dead", false)):
+		return false
+	var by_player: bool = (attacker == null or attacker == self)
+	var real_attacker: Node3D = self if by_player else attacker
+	var is_hs: bool = bool(hit_info.get("is_headshot", false))
+	var cur_hp: float = float(mob.get_meta("hp", 100.0)) - damage
+	mob.set_meta("hp", maxf(0.0, cur_hp))
+	var died: bool = (cur_hp <= 0.0)
+	if died:
+		mob.set_meta("is_dead", true)
+	var parent_n := get_parent()
+	if parent_n != null and parent_n.has_method("on_mob_attacked"):
+		parent_n.call("on_mob_attacked", mob, real_attacker, died)
+	if by_player:
+		hit_marker_timer = 0.28 if (died or is_hs) else 0.14
+		hit_marker_kill = died
+		hit_marker_headshot = is_hs
+	_update_mob_hp_bar(mob)
+	if died:
+		var ap := _find_first(mob, "AnimationPlayer") as AnimationPlayer
+		if ap != null and ap.has_animation("Death"):
+			ap.get_animation("Death").loop_mode = Animation.LOOP_NONE
+			ap.play("Death", 0.10)
+		# Shrink legs/head colliders so player walks comfortably beside the fallen carcass
+		var body_node := mob.get_node_or_null("MobBody")
+		if body_node == null:
+			body_node = mob.get_node_or_null("EnemyBody")
+		if body_node == null and mob is CollisionObject3D:
+			body_node = mob
+		if body_node != null:
+			for ch in body_node.get_children():
+				if ch is CollisionShape3D and String(ch.name) in ["HeadCollider", "HeadNeckCollider", "LegsCollider"]:
+					(ch as CollisionShape3D).set_deferred("disabled", true)
+		var m_name: String = String(mob.get_meta("display_name", "Thú rừng"))
+		var meat_y: int = int(mob.get_meta("meat_yield", 0))
+		if by_player:
+			var hs_tag: String = " [TRÚNG ĐẦU!]" if is_hs else ""
+			if meat_y > 0:
+				_notify_toast("Đã hạ %s%s! Tới gần nhấn [E] để xẻ thịt (+%d Thịt)" % [m_name, hs_tag, meat_y], Color(1.0, 0.84, 0.42))
+			else:
+				_notify_toast("Đã hạ %s%s!" % [m_name, hs_tag], Color(1.0, 0.78, 0.48))
+		elif meat_y > 0 and global_position.distance_to(mob.global_position) <= 45.0:
+			_notify_toast("Thú dữ đã hạ %s! Tới gần [E] xẻ thịt (+%d Thịt)" % [m_name, meat_y], Color(0.95, 0.72, 0.46))
+	elif by_player and is_hs:
+		_notify_toast("HEADSHOT! (-%.0f HP)" % damage, Color(1.0, 0.62, 0.24))
+	return died
+
+
+func _react_mob_hit(mob: Node3D, push_dir: Vector3, damage: float = 0.0, hit_pos: Vector3 = Vector3.ZERO, hit_norm: Vector3 = Vector3.UP, attacker: Node3D = null, hit_info: Dictionary = {}) -> void:
+	if bool(mob.get_meta("is_dead", false)):
+		return
+	var by_player: bool = (attacker == null or attacker == self)
+	var real_attacker: Node3D = self if by_player else attacker
+
+	# Humanoid AI (udam_enemy_ai.gd) owns its own state machine, super-armor, stagger & death!
+	if mob.has_method("take_hit"):
+		var info: Dictionary = hit_info.duplicate()
+		if not info.has("damage"):
+			info["damage"] = damage
+		if not info.has("hit_zone"):
+			info["hit_zone"] = "torso"
+		if not info.has("is_headshot"):
+			info["is_headshot"] = (String(info.get("hit_zone", "")) == "head")
+		if not info.has("weapon_kind"):
+			info["weapon_kind"] = "generic"
+		info["attacker"] = real_attacker
+		info["push_dir"] = push_dir
+		info["hit_pos"] = hit_pos
+		info["hit_norm"] = hit_norm
+
+		var res: Dictionary = mob.call("take_hit", info)
+		var dealt: float = float(res.get("damage", damage))
+		var died: bool = bool(res.get("died", false))
+		var is_hs: bool = bool(res.get("is_headshot", info.get("is_headshot", false)))
+		var super_armored: bool = bool(res.get("super_armored", false))
+		var is_stealth: bool = bool(res.get("stealth_strike", false))
+		if dealt > 0.0:
+			var b_pos: Vector3 = hit_pos if hit_pos != Vector3.ZERO else (mob.global_position + Vector3(0.0, 1.15, 0.0))
+			var b_norm: Vector3 = hit_norm if hit_norm.length_squared() > 0.01 else (-push_dir.normalized() if push_dir.length_squared() > 0.01 else Vector3.UP)
+			_spawn_blood_burst(b_pos, b_norm, died or is_hs)
+		if by_player and dealt > 0.0:
+			hit_marker_timer = 0.28 if (died or is_hs) else 0.14
+			hit_marker_kill = died
+			hit_marker_headshot = is_hs
+		_update_mob_hp_bar(mob)
+		if by_player:
+			var ename: String = String(mob.get_meta("display_name", "Udam"))
+			if died:
+				if String(info.get("weapon_kind", "")) == "takedown":
+					_notify_toast("ÁM SÁT!", Color(1.0, 0.38, 0.24))
+				elif is_hs:
+					_notify_toast("HEADSHOT!", Color(1.0, 0.62, 0.24))
+			elif is_hs:
+				_notify_toast("HEADSHOT!", Color(1.0, 0.54, 0.22))
+			elif super_armored:
+				_notify_toast("GIÁP NẶNG!", Color(0.95, 0.76, 0.44))
+		return
+
+	var died: bool = _damage_mob(mob, damage, attacker, hit_info)
+	if damage > 0.0:
+		var b_pos: Vector3 = hit_pos if hit_pos != Vector3.ZERO else (mob.global_position + Vector3(0.0, 0.95, 0.0))
+		var b_norm: Vector3 = hit_norm if hit_norm.length_squared() > 0.01 else (-push_dir.normalized() if push_dir.length_squared() > 0.01 else Vector3.UP)
+		_spawn_blood_burst(b_pos, b_norm, died)
+	if died:
+		return
 	var tw := create_tween()
 	var start: Vector3 = mob.position
 	var flat_push: Vector3 = Vector3(push_dir.x, 0.0, push_dir.z)
@@ -1142,8 +2123,8 @@ func _react_mob_hit(mob: Node3D, push_dir: Vector3) -> void:
 	tw.tween_property(mob, "position", start + flat_push * 0.28 + Vector3(0.0, 0.18, 0.0), 0.06)
 	tw.tween_property(mob, "position", Vector3(start.x + flat_push.x * 0.12, base_y, start.z + flat_push.z * 0.12), 0.14)
 	var ap := _find_first(mob, "AnimationPlayer") as AnimationPlayer
-	if ap != null and ap.has_animation("Attack"):
-		ap.play("Attack", 0.10)
+	if ap != null and ap.has_animation("Hit_React"):
+		ap.play("Hit_React", 0.08)
 
 
 func _free_projectile(proj: Node3D) -> void:
@@ -1195,22 +2176,32 @@ func _launch_projectile(kind: int) -> void:
 	proj.set_meta("kind", kind)
 	proj.set_meta("bounces", 0)
 	proj.set_meta("spin", 0.0)
-	proj.set_meta("life", 10.0)
+	proj.set_meta("life", 60.0)
 	proj.set_meta("stuck", false)
+	proj.set_meta("pickup_id", _weapon_inv_key(kind))
 	projectiles.append(proj)
+
+	# Consume 1 ammo from inventory (Spear/Knife can be picked back up where stuck!)
+	var wkey: String = _weapon_inv_key(kind)
+	if wkey != "":
+		inv[wkey] = maxi(0, int(inv.get(wkey, 0)) - 1)
 
 	# Point-blank immediate impact (prevents spawning past a close animal, tree, or wall!)
 	var imm: Dictionary = sol["immediate_hit"]
 	if not imm.is_empty():
 		_handle_projectile_impact(proj, kind, vel, imm)
 
-	# Hide in-hand weapon briefly then draw next knife/spear/pebble cleanly
+	# Hide in-hand weapon briefly; auto-draw next ONLY if player still has ammo in inventory!
 	ammo_in_hand = false
-	respawn_weapon_timer = 0.58 if kind == WeaponMode.PEBBLE else 0.72
+	if wkey != "" and int(inv.get(wkey, 0)) > 0:
+		respawn_weapon_timer = 0.56 if kind == WeaponMode.PEBBLE else 0.68
+	else:
+		respawn_weapon_timer = 0.0
+	_refresh_weapon_label()
 	_sync_weapon_visibility()
 	action_locked = false
 
-	if projectiles.size() > 14:
+	if projectiles.size() > 16:
 		var old: Node3D = projectiles.pop_front()
 		_free_projectile(old)
 
@@ -1237,7 +2228,13 @@ func _attach_weapon_to_mob(proj: Node3D, mob: Node3D, hit_pos: Vector3) -> void:
 		return
 	var best_idx: int = -1
 	var best_d2: float = INF
-	for bname in ["Head", "Neck", "Spine_B", "Root"]:
+	var candidate_bones := [
+		"Head", "Neck", "Spine_B", "Root",
+		"mixamorig:Head", "mixamorig:Spine2", "mixamorig:Spine1", "mixamorig:Hips",
+		"mixamorig:LeftArm", "mixamorig:RightArm", "mixamorig:LeftUpLeg", "mixamorig:RightUpLeg",
+		"mixamorig_Head", "mixamorig_Spine2", "mixamorig_Spine1", "mixamorig_Hips",
+	]
+	for bname in candidate_bones:
 		var bi: int = skel.find_bone(bname)
 		if bi == -1:
 			continue
@@ -1275,9 +2272,25 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 			p.global_position = hpos + hnorm * 0.05
 			p.set_meta("stuck", true)
 		if hit_mob != null:
-			_react_mob_hit(hit_mob, vel)
+			var pz: String = _detect_hit_zone(hit)
+			var pdmg: float = 12.0 if pz == "head" else 8.0
+			var pinfo := {
+				"damage": pdmg,
+				"hit_zone": pz,
+				"is_headshot": (pz == "head"),
+				"weapon_kind": "pebble",
+				"attacker": self,
+				"push_dir": vel,
+				"hit_pos": hpos,
+				"hit_norm": hnorm,
+			}
+			_react_mob_hit(hit_mob, vel, pdmg, hpos, hnorm, self, pinfo)
 		else:
+			_spawn_env_impact_fx(hpos, hnorm, hit.get("collider", null))
 			_notify_nearby_mob_hit(hpos, vel, kind)
+		# Pebble distraction noise reaches ~18m to pull Udam (and predators in Phase 5) to INVESTIGATE!
+		if bounces == 0:
+			_emit_noise(hpos, 18.0, "pebble")
 		return
 
 	# Stone Knife & Stone Spear: point straight along impact vector (tilt slightly inward on grazing shots
@@ -1300,12 +2313,31 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 		back_offset = 0.188 if hit_mob != null else 0.198
 	p.global_position = hpos - embed_dir * back_offset
 	p.set_meta("stuck", true)
-	p.set_meta("life", 20.0)
+	p.set_meta("life", 120.0)
 
 	if hit_mob != null:
 		_attach_weapon_to_mob(p, hit_mob, hpos)
-		hitstop_timer = 0.04
-		_react_mob_hit(hit_mob, vel)
+		var hzone: String = _detect_hit_zone(hit)
+		var is_hs: bool = (hzone == "head")
+		hitstop_timer = 0.058 if is_hs else 0.04
+		var base_dmg: float = 85.0 if kind == WeaponMode.SPEAR else 45.0
+		var p_dmg: float = base_dmg * (2.0 if is_hs else 1.0)
+		var wkind: String = "thrown_spear" if kind == WeaponMode.SPEAR else "thrown_knife"
+		var tinfo := {
+			"damage": p_dmg,
+			"hit_zone": hzone,
+			"is_headshot": is_hs,
+			"weapon_kind": wkind,
+			"attacker": self,
+			"push_dir": vel,
+			"hit_pos": hpos,
+			"hit_norm": hnorm,
+		}
+		_react_mob_hit(hit_mob, vel, p_dmg, hpos, hnorm, self, tinfo)
+		_emit_noise(hpos, 12.0, "combat_impact")
+	else:
+		_spawn_env_impact_fx(hpos, hnorm, hit.get("collider", null))
+		_emit_noise(hpos, 10.0, "combat_impact")
 
 
 func _update_projectiles(delta: float) -> void:
@@ -1495,7 +2527,128 @@ func _update_fp_swim_arms(delta: float, move_speed_flat: float, is_sprinting: bo
 		fp_right_swim_pivot.basis = Basis(rx, r_dir, rz)
 
 
+func start_skinning(carcass: Node3D) -> void:
+	if is_skinning or is_dead or is_swimming or carcass == null:
+		return
+	if not bool(carcass.get_meta("is_dead", false)) or bool(carcass.get_meta("skinned", false)):
+		return
+	if int(carcass.get_meta("meat_yield", 0)) <= 0:
+		return
+	is_skinning = true
+	skin_target = carcass
+	skin_timer = 0.0
+	skin_slice_count = 0
+	skin_prev_pitch = cam_pitch
+	skin_prev_weapon = weapon_mode
+	is_aiming = false
+	action_locked = true
+	throw_pending = false
+	melee_hit_pending = false
+	_set_stance(Stance.CROUCH)
+	# Face the animal carcass neatly so camera looks straight down at carving hands
+	var to_c: Vector3 = carcass.global_position - global_position
+	if Vector2(to_c.x, to_c.z).length() > 0.08:
+		cam_yaw = atan2(-to_c.x, -to_c.z)
+	_sync_weapon_visibility()
+	_play_anim("Skinning", true, 0.14)
+
+
+func _cancel_skinning() -> void:
+	if not is_skinning:
+		return
+	is_skinning = false
+	skin_target = null
+	action_locked = false
+	cam_pitch = skin_prev_pitch
+	_set_stance(Stance.STAND)
+	_equip_weapon(skin_prev_weapon)
+
+
+func _finish_skinning() -> void:
+	var target: Node3D = skin_target
+	is_skinning = false
+	skin_target = null
+	action_locked = false
+	cam_pitch = clampf(skin_prev_pitch, -0.45, 0.35)
+	_set_stance(Stance.STAND)
+	if is_instance_valid(target):
+		target.set_meta("skinned", true)
+		var meat_amt: int = int(target.get_meta("meat_yield", 2))
+		var m_name: String = String(target.get_meta("display_name", "thú rừng"))
+		add_item("meat", meat_amt)
+		_notify_toast("Đã xẻ %s: +%d Thịt (Tổng: %d)" % [m_name, meat_amt, int(inv["meat"])], Color(1.0, 0.56, 0.44))
+		if carve_fx_particles != null:
+			carve_fx_particles.global_position = target.global_position + Vector3(0.0, 0.52, 0.0)
+			carve_fx_particles.restart()
+			carve_fx_particles.emitting = true
+	_equip_weapon(skin_prev_weapon)
+
+
+func _update_fp_skinning_arms(delta: float) -> void:
+	var u: float = clampf(skin_timer / SKIN_DURATION, 0.0, 1.0)
+	# Pitch camera down cleanly toward the carcass with visceral nod on each slice!
+	var slice_nod: float = sin(u * PI * 3.0) * 0.035
+	cam_pitch = lerpf(cam_pitch, -0.62 + slice_nod, clampf(8.0 * delta, 0.0, 1.0))
+	cam_punch_roll = lerpf(cam_punch_roll, cos(u * PI * 3.0) * 0.028, clampf(10.0 * delta, 0.0, 1.0))
+
+	if not is_first_person or fp_weapon_holder == null or fp_left_arm_mesh == null:
+		return
+
+	# Trigger fur/blood puff burst at the 3 exact slice peaks!
+	var cur_slice: int = int(floor(u * 3.0))
+	if cur_slice > skin_slice_count and cur_slice <= 2:
+		skin_slice_count = cur_slice
+		if carve_fx_particles != null and is_instance_valid(skin_target):
+			carve_fx_particles.global_position = skin_target.global_position + Vector3(0.0, 0.48, 0.0)
+			carve_fx_particles.restart()
+			carve_fx_particles.emitting = true
+
+	# Left bare open hand presses & holds down the pelt in the lower-left foreground
+	fp_left_arm_mesh.visible = true
+	if fp_left_fist_node != null:
+		fp_left_fist_node.visible = false
+	if fp_left_open_hand_node != null:
+		fp_left_open_hand_node.visible = true
+	var brace_pos := Vector3(-0.22, -0.26 + sin(u * PI * 3.0) * 0.015, -0.44)
+	fp_left_arm_mesh.position = fp_left_arm_mesh.position.lerp(brace_pos, clampf(18.0 * delta, 0.0, 1.0))
+	fp_left_arm_mesh.rotation_degrees = fp_left_arm_mesh.rotation_degrees.lerp(Vector3.ZERO, clampf(16.0 * delta, 0.0, 1.0))
+	if fp_left_open_hand_node != null:
+		fp_left_open_hand_node.rotation_degrees = fp_left_open_hand_node.rotation_degrees.lerp(Vector3(-28.0, -10.0, -18.0), clampf(16.0 * delta, 0.0, 1.0))
+	if fp_left_arm_pivot != null:
+		var sh := Vector3(-0.38, -0.48, 0.24)
+		var ldir: Vector3 = (sh - fp_left_arm_mesh.position).normalized()
+		var lref: Vector3 = Vector3.UP if absf(ldir.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
+		var lx: Vector3 = lref.cross(ldir).normalized()
+		var lz: Vector3 = lx.cross(ldir).normalized()
+		fp_left_arm_pivot.basis = Basis(lx, ldir, lz)
+
+	# Right forearm sweeps the Stone Knife across the carcass in 3 crisp carving strokes!
+	var s_phase: float = fmod(u * 3.0, 1.0)
+	var cut_pos := Vector3.ZERO
+	var cut_rot := Vector3.ZERO
+	if s_phase < 0.28:
+		var t0: float = s_phase / 0.28
+		cut_pos = Vector3(lerpf(0.24, 0.30, t0), lerpf(-0.22, -0.14, t0), lerpf(-0.38, -0.34, t0))
+		cut_rot = Vector3(lerpf(8.0, 22.0, t0), lerpf(16.0, -12.0, t0), lerpf(14.0, -18.0, t0))
+	elif s_phase < 0.72:
+		var t1: float = (s_phase - 0.28) / 0.44
+		var e1: float = t1 * t1 * (3.0 - 2.0 * t1)
+		cut_pos = Vector3(lerpf(0.30, -0.06, e1), lerpf(-0.14, -0.30, e1), lerpf(-0.34, -0.52, e1))
+		cut_rot = Vector3(lerpf(22.0, -28.0, e1), lerpf(-12.0, 42.0, e1), lerpf(-18.0, 44.0, e1))
+	else:
+		var t2: float = (s_phase - 0.72) / 0.28
+		cut_pos = Vector3(lerpf(-0.06, 0.24, t2), lerpf(-0.30, -0.22, t2), lerpf(-0.52, -0.38, t2))
+		cut_rot = Vector3(lerpf(-28.0, 8.0, t2), lerpf(42.0, 16.0, t2), lerpf(44.0, 14.0, t2))
+
+	var rate: float = clampf(26.0 * delta, 0.0, 1.0)
+	fp_weapon_holder.position = fp_weapon_holder.position.lerp(cut_pos, rate)
+	fp_weapon_holder.rotation_degrees = fp_weapon_holder.rotation_degrees.lerp(cut_rot, rate)
+
+
 func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bool) -> void:
+	if is_skinning:
+		_update_fp_skinning_arms(delta)
+		return
 	if is_swimming:
 		_update_fp_swim_arms(delta, move_speed_flat, is_sprinting)
 		return
@@ -1521,6 +2674,15 @@ func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bo
 	elif weapon_mode == WeaponMode.PEBBLE:
 		base_pos = Vector3(0.27, -0.28, -0.44)
 		base_rot = Vector3(14.0, 12.0, 12.0)
+	elif weapon_mode == WeaponMode.TORCH:
+		base_pos = Vector3(0.30, -0.24, -0.48)
+		base_rot = Vector3(-10.0, 10.0, 8.0)
+		if is_aiming:
+			base_pos = Vector3(0.24, -0.08, -0.58)
+			base_rot = Vector3(-16.0, 14.0, 4.0)
+		elif is_sprinting:
+			base_pos = Vector3(0.26, -0.28, -0.44)
+			base_rot = Vector3(-18.0, 16.0, 14.0)
 	elif weapon_mode == WeaponMode.KNIFE and is_sprinting and not is_aiming:
 		base_pos = Vector3(0.26, -0.32, -0.40)
 		base_rot = Vector3(-6.0, 28.0, 26.0)
@@ -1616,6 +2778,41 @@ func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bo
 				fp_slash_arc.rotation_degrees = Vector3(0.0, 0.0, -24.0 if not knife_slash_flip else 24.0)
 				fp_slash_arc.scale = Vector3(-1.0 if knife_slash_flip else 1.0, 1.0, 1.0) * lerpf(0.82, 1.15, sp)
 				fp_slash_mat.albedo_color = Color(0.96, 0.92, 0.82, alpha)
+		elif vm_attack_kind == "torch_swing":
+			var sp_t := Vector3(0.16, 0.14, 0.04)
+			var ep_t := Vector3(-0.34, 0.04, -0.24)
+			var sr_t := Vector3(12.0, -16.0, -24.0)
+			var er_t := Vector3(-34.0, 38.0, 42.0)
+			if p < 0.25:
+				var e1: float = (p / 0.25) * (p / 0.25)
+				atk_pos = sp_t * e1
+				atk_rot = sr_t * e1
+			elif p < 0.56:
+				var e2: float = 1.0 - pow(1.0 - (p - 0.25) / 0.31, 3.0)
+				atk_pos = sp_t.lerp(ep_t, e2)
+				atk_rot = sr_t.lerp(er_t, e2)
+			else:
+				var e3: float = (p - 0.56) / 0.44
+				atk_pos = ep_t.lerp(Vector3.ZERO, e3)
+				atk_rot = er_t.lerp(Vector3.ZERO, e3)
+		elif vm_attack_kind == "takedown":
+			# Brutal Far Cry Primal overhead/chest knife plunge!
+			var raise_p := Vector3(0.08, 0.28, -0.02)
+			var plunge_p := Vector3(-0.22, -0.06, -0.36)
+			var raise_r := Vector3(32.0, -12.0, -34.0)
+			var plunge_r := Vector3(-56.0, 34.0, 38.0)
+			if p < 0.28:
+				var e1: float = 1.0 - pow(1.0 - p / 0.28, 2.0)
+				atk_pos = raise_p * e1
+				atk_rot = raise_r * e1
+			elif p < 0.52:
+				var e2: float = 1.0 - pow(1.0 - (p - 0.28) / 0.24, 3.0)
+				atk_pos = raise_p.lerp(plunge_p, e2)
+				atk_rot = raise_r.lerp(plunge_r, e2)
+			else:
+				var e3: float = (p - 0.52) / 0.48
+				atk_pos = plunge_p.lerp(Vector3.ZERO, e3)
+				atk_rot = plunge_r.lerp(Vector3.ZERO, e3)
 		elif vm_attack_kind == "thrust":
 			# Snappy 4-beat Far Cry Primal two-handed thrust:
 			# 1) Fast coil-back -> 2) Explosive straight snap-lunge -> 3) Crisp impact hold -> 4) Weighty recover!
@@ -1670,8 +2867,29 @@ func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bo
 			atk_pos = Vector3(-0.22 * heave, -0.18 * heave, -0.40 * heave)
 			atk_rot = Vector3(-42.0 * heave, 16.0 * heave, 18.0 * heave)
 
-	var target_pos: Vector3 = aim_pos + bob_vec + atk_pos
-	var target_rot: Vector3 = aim_rot + atk_rot
+	# First-person weapon-vs-environment collision pullback!
+	# Keeps the 2.15m Stone Spear & Knife from clipping inside walls, boulders, trees, or huts.
+	var target_pull: float = 0.0
+	if ammo_in_hand and weapon_mode != WeaponMode.NONE:
+		var probe_len: float = 1.65 if weapon_mode == WeaponMode.SPEAR else (0.72 if weapon_mode == WeaponMode.KNIFE else 0.55)
+		var q_wall := PhysicsRayQueryParameters3D.create(camera.global_position, camera.global_position + (-camera.global_transform.basis.z.normalized()) * probe_len)
+		q_wall.exclude = [get_rid()]
+		var wall_hit := get_world_3d().direct_space_state.intersect_ray(q_wall)
+		if not wall_hit.is_empty():
+			var wd: float = camera.global_position.distance_to(wall_hit["position"] as Vector3)
+			target_pull = clampf(1.0 - (wd - 0.25) / maxf(probe_len - 0.25, 0.1), 0.0, 1.0)
+	vm_wall_pull = lerpf(vm_wall_pull, target_pull, clampf(14.0 * delta, 0.0, 1.0))
+	vm_bounce_pos = vm_bounce_pos.lerp(Vector3.ZERO, clampf(14.0 * delta, 0.0, 1.0))
+	vm_bounce_rot = vm_bounce_rot.lerp(Vector3.ZERO, clampf(14.0 * delta, 0.0, 1.0))
+
+	if vm_wall_pull > 0.01:
+		aim_pos.z += vm_wall_pull * (0.28 if weapon_mode == WeaponMode.SPEAR else 0.14)
+		aim_pos.y -= vm_wall_pull * 0.07
+		aim_rot.x += vm_wall_pull * (26.0 if weapon_mode == WeaponMode.SPEAR else 16.0)
+		aim_rot.y += vm_wall_pull * 10.0
+
+	var target_pos: Vector3 = aim_pos + bob_vec + atk_pos + vm_bounce_pos
+	var target_rot: Vector3 = aim_rot + atk_rot + vm_bounce_rot
 	var lerp_speed: float = 44.0 if attacking_now else (20.0 if aiming_throwable else 15.0)
 	var lerp_rate: float = clampf(lerp_speed * delta, 0.0, 1.0)
 	fp_weapon_holder.position = fp_weapon_holder.position.lerp(target_pos, lerp_rate)
@@ -1728,6 +2946,14 @@ func _respawn() -> void:
 	current_stance_label = "Đứng"
 	is_swimming = false
 	is_underwater = false
+	is_skinning = false
+	skin_target = null
+	is_takedown = false
+	takedown_victim = null
+	takedown_candidate = null
+	is_wheel_open = false
+	is_resting = false
+	player_hp = player_max_hp
 	swim_bob_y = 0.0
 	swim_roll = 0.0
 	swim_blend = 0.0
@@ -1738,6 +2964,188 @@ func _respawn() -> void:
 	velocity = Vector3.ZERO
 	global_position = spawn_point
 	_play_anim(_idle_anim(), true, 0.08)
+
+
+func ensure_armed_after_respawn() -> void:
+	var wkey: String = _weapon_inv_key(weapon_mode)
+	if weapon_mode == WeaponMode.NONE or (wkey != "" and int(inv.get(wkey, 0)) <= 0):
+		if int(inv.get("spear", 0)) > 0:
+			weapon_mode = WeaponMode.SPEAR
+		elif int(inv.get("knife", 0)) > 0:
+			weapon_mode = WeaponMode.KNIFE
+		elif int(inv.get("stone", 0)) > 0:
+			weapon_mode = WeaponMode.PEBBLE
+	ammo_in_hand = true
+	respawn_weapon_timer = 0.0
+	_refresh_weapon_label()
+	_sync_weapon_visibility()
+	_play_anim(_idle_anim(), true, 0.08)
+
+
+func _update_torch_fx(delta: float) -> void:
+	var lit: bool = is_torch_lit()
+	if torch_light != null:
+		torch_light.visible = lit
+	if fp_torch_embers != null:
+		fp_torch_embers.emitting = lit
+	if not lit:
+		return
+	torch_flicker_t += delta
+	var wave: float = 0.88 + 0.08 * sin(torch_flicker_t * 14.2) + 0.05 * cos(torch_flicker_t * 23.7)
+	var parent_n := get_parent()
+	var nf: float = float(parent_n.get("cur_night_factor")) if parent_n != null else 0.0
+	if torch_light != null:
+		var base_e: float = lerpf(3.4, 5.8, nf) * (1.22 if is_aiming else 1.0)
+		torch_light.light_energy = base_e * wave
+		torch_light.omni_range = lerpf(18.0, 26.0, nf) * (1.25 if is_aiming else 1.0)
+	if fp_torch_flame_outer != null:
+		fp_torch_flame_outer.scale = Vector3(0.92 + 0.14 * sin(torch_flicker_t * 18.0), 0.90 + 0.22 * wave, 0.92 + 0.14 * cos(torch_flicker_t * 16.0))
+	if fp_torch_flame_inner != null:
+		fp_torch_flame_inner.scale = Vector3(0.94 + 0.10 * cos(torch_flicker_t * 21.0), 0.92 + 0.18 * wave, 0.94 + 0.10 * sin(torch_flicker_t * 19.0))
+
+
+func find_takedown_target() -> CharacterBody3D:
+	if is_dead or is_swimming or is_skinning or is_wheel_open or is_resting or is_takedown or camera == null:
+		return null
+	var space := get_world_3d().direct_space_state
+	var cam_pos: Vector3 = camera.global_position
+	var cam_fwd: Vector3 = -camera.global_transform.basis.z.normalized()
+	var ppos: Vector3 = global_position
+	var best: CharacterBody3D = null
+	var best_score: float = 999.0
+
+	for node in get_tree().get_nodes_in_group("demo_enemies"):
+		if not (node is CharacterBody3D) or not is_instance_valid(node):
+			continue
+		var en := node as CharacterBody3D
+		if bool(en.get_meta("is_dead", false)):
+			continue
+		var epos: Vector3 = en.global_position
+		var diff: Vector3 = epos - ppos
+		var flat_d: float = Vector2(diff.x, diff.z).length()
+		if flat_d > 7.4 or flat_d < 0.7 or absf(diff.y) > 2.6:
+			continue
+		var dir_cam: Vector3 = ((epos + Vector3(0.0, 1.15, 0.0)) - cam_pos).normalized()
+		if cam_fwd.dot(dir_cam) < 0.60:
+			continue
+		# Valid if unaware (GUARD/PATROL/SUSPICIOUS/INVESTIGATE) OR player approaches from behind!
+		var threat_lvl: int = int(en.call("get_threat_level")) if en.has_method("get_threat_level") else 0
+		var efwd: Vector3 = en.global_transform.basis.z.normalized()
+		var to_player_n: Vector3 = Vector3(-diff.x, 0.0, -diff.z).normalized()
+		var from_behind: bool = (efwd.dot(to_player_n) < -0.12)
+		if threat_lvl >= 2 and not from_behind:
+			continue
+		# Physics LOS check so you never dash through walls/huts!
+		var q := PhysicsRayQueryParameters3D.create(cam_pos, epos + Vector3(0.0, 1.15, 0.0))
+		q.exclude = [get_rid()]
+		var hit := space.intersect_ray(q)
+		if not hit.is_empty() and hit.get("collider") != en:
+			continue
+		var score: float = flat_d + (1.0 - cam_fwd.dot(dir_cam)) * 4.0
+		if score < best_score:
+			best_score = score
+			best = en
+	return best
+
+
+func try_start_takedown() -> bool:
+	var victim := find_takedown_target()
+	if victim == null:
+		return false
+	is_takedown = true
+	takedown_victim = victim
+	takedown_candidate = null
+	takedown_timer = 0.0
+	takedown_did_kill = false
+	takedown_prev_weapon = weapon_mode
+	is_aiming = false
+	action_locked = true
+	throw_pending = false
+	melee_hit_pending = false
+	if stance != Stance.STAND:
+		_set_stance(Stance.STAND)
+	takedown_start_pos = global_position
+	var to_v: Vector3 = victim.global_position - global_position
+	var flat_dir: Vector3 = Vector3(to_v.x, 0.0, to_v.z).normalized() if Vector2(to_v.x, to_v.z).length() > 0.05 else Vector3.FORWARD
+	takedown_stop_pos = victim.global_position - flat_dir * 1.18
+	takedown_stop_pos.y = victim.global_position.y + 0.05
+	if victim.has_method("enter_takedown_victim"):
+		victim.call("enter_takedown_victim", self)
+	_sync_weapon_visibility()
+	fov_kick = 9.5
+	return true
+
+
+func _update_takedown(delta: float) -> void:
+	takedown_timer += delta
+	if takedown_victim == null or not is_instance_valid(takedown_victim):
+		_finish_takedown()
+		return
+	var vpos: Vector3 = takedown_victim.global_position
+	# Smooth camera lock onto victim's shoulders/neck during the rush-stab!
+	var look_v: Vector3 = (vpos + Vector3(0.0, 1.28, 0.0)) - camera.global_position
+	if look_v.length_squared() > 0.01:
+		var target_yaw: float = atan2(-look_v.x, -look_v.z)
+		var flat_l: float = maxf(0.1, Vector2(look_v.x, look_v.z).length())
+		var target_pitch: float = clampf(atan2(look_v.y, flat_l), -0.75, 0.65)
+		cam_yaw = lerp_angle(cam_yaw, target_yaw, clampf(16.0 * delta, 0.0, 1.0))
+		cam_pitch = lerpf(cam_pitch, target_pitch, clampf(16.0 * delta, 0.0, 1.0))
+		_apply_cam_rotation()
+
+	# Beat 1 (0.00..0.27s): Explosive rush dash straight into blade range!
+	if takedown_timer < 0.27:
+		var t: float = clampf(takedown_timer / 0.27, 0.0, 1.0)
+		var ease_t: float = 1.0 - pow(1.0 - t, 3.0)
+		var next_p: Vector3 = takedown_start_pos.lerp(takedown_stop_pos, ease_t)
+		velocity = (next_p - global_position) / maxf(delta, 0.008)
+		velocity.y = clampf(velocity.y, -8.0, 8.0)
+		move_and_slide()
+	else:
+		velocity = Vector3.ZERO
+
+	# Beat 2 (t >= 0.27s): Brutal Stone Knife plunge + silent lethal kill!
+	if not takedown_did_kill and takedown_timer >= 0.27:
+		takedown_did_kill = true
+		vm_attack_kind = "takedown"
+		vm_attack_dur = 0.34
+		vm_attack_timer = vm_attack_dur
+		hitstop_timer = 0.072
+		fov_kick = -5.0
+		cam_punch_pitch = 0.062
+		cam_punch_roll = -0.052
+		var push_d: Vector3 = (vpos - global_position).normalized()
+		var hit_p: Vector3 = vpos + Vector3(0.0, 1.24, 0.0)
+		var tinfo := {
+			"damage": 999.0,
+			"hit_zone": "head",
+			"is_headshot": true,
+			"weapon_kind": "takedown",
+			"stealth_takedown": true,
+			"attacker": self,
+			"push_dir": push_d,
+			"hit_pos": hit_p,
+			"hit_norm": -push_d,
+		}
+		_react_mob_hit(takedown_victim, push_d, 999.0, hit_p, -push_d, self, tinfo)
+		_emit_noise(vpos, 4.0, "combat_impact")
+
+	fov_kick = lerpf(fov_kick, 0.0, clampf(8.0 * delta, 0.0, 1.0))
+	camera.fov = BASE_FOV + fov_kick
+	_update_fp_viewmodel(delta, 0.0, false)
+
+	if takedown_timer >= TAKEDOWN_DURATION:
+		_finish_takedown()
+
+
+func _finish_takedown() -> void:
+	is_takedown = false
+	takedown_victim = null
+	action_locked = false
+	weapon_mode = takedown_prev_weapon
+	var wkey: String = _weapon_inv_key(weapon_mode)
+	ammo_in_hand = (weapon_mode == WeaponMode.NONE) or (wkey != "" and int(inv.get(wkey, 0)) > 0)
+	_sync_weapon_visibility()
+	_refresh_weapon_label()
 
 
 func _physics_process(delta: float) -> void:
@@ -1753,6 +3161,16 @@ func _physics_process(delta: float) -> void:
 
 	_update_projectiles(delta)
 	_update_stance_geometry(delta)
+	_update_torch_fx(delta)
+
+	if is_takedown:
+		_update_takedown(delta)
+		return
+
+	takedown_scan_timer -= delta
+	if takedown_scan_timer <= 0.0:
+		takedown_scan_timer = 0.08
+		takedown_candidate = find_takedown_target()
 
 	if melee_hit_pending:
 		melee_hit_timer -= delta
@@ -1769,9 +3187,37 @@ func _physics_process(delta: float) -> void:
 	if not ammo_in_hand and respawn_weapon_timer > 0.0:
 		respawn_weapon_timer -= delta
 		if respawn_weapon_timer <= 0.0:
-			ammo_in_hand = true
-			vm_equip_drop = 0.22
-			_sync_weapon_visibility()
+			var wkey: String = _weapon_inv_key(weapon_mode)
+			if wkey == "" or int(inv.get(wkey, 0)) > 0:
+				ammo_in_hand = true
+				vm_equip_drop = 0.22
+				_sync_weapon_visibility()
+
+	if hit_marker_timer > 0.0:
+		hit_marker_timer = maxf(0.0, hit_marker_timer - delta)
+
+	# Handle active Far Cry Primal carcass skinning sequence!
+	if is_skinning:
+		skin_timer += delta
+		velocity.x = move_toward(velocity.x, 0.0, 22.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 22.0 * delta)
+		if not is_on_floor():
+			velocity.y -= GRAVITY * delta
+		move_and_slide()
+		_update_fp_skinning_arms(delta)
+		_update_aim_arc()
+		if skin_timer >= SKIN_DURATION:
+			_finish_skinning()
+		return
+
+	if is_wheel_open or is_resting:
+		velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
+		if not is_on_floor():
+			velocity.y -= GRAVITY * delta
+		move_and_slide()
+		_update_aim_arc()
+		return
 
 	# Query exact water surface height & type from demo_main.gd
 	var prev_swimming: bool = is_swimming
@@ -1955,10 +3401,12 @@ func _physics_process(delta: float) -> void:
 
 	move_and_slide()
 
-	# Crisp landing dip feedback in FPS camera
+	# Crisp landing dip feedback in FPS camera + landing thud noise
 	var now_on_floor: bool = is_on_floor()
 	if now_on_floor and not was_on_floor:
 		land_dip = 0.14
+		if stance == Stance.STAND:
+			_emit_noise(global_position, 7.5, "footstep_land")
 	was_on_floor = now_on_floor
 
 	# Smooth FPS FOV zoom (Aiming / Sprinting / Hit punch)
@@ -1968,6 +3416,23 @@ func _physics_process(delta: float) -> void:
 	camera.fov = cur_fov + fov_kick
 
 	var flat_spd: float = Vector2(velocity.x, velocity.z).length()
+	if now_on_floor and flat_spd > 0.65:
+		footstep_noise_timer -= delta
+		if footstep_noise_timer <= 0.0:
+			if want_sprint:
+				footstep_noise_timer = 0.34
+				_emit_noise(global_position, 11.5, "footstep_sprint")
+			elif stance == Stance.STAND:
+				footstep_noise_timer = 0.46
+				_emit_noise(global_position, 4.5, "footstep_walk")
+			elif stance == Stance.CROUCH:
+				footstep_noise_timer = 0.60
+				_emit_noise(global_position, 1.2, "footstep_crouch")
+			else:
+				footstep_noise_timer = 0.70
+	else:
+		footstep_noise_timer = minf(footstep_noise_timer, 0.12)
+
 	_update_fp_viewmodel(delta, flat_spd, want_sprint)
 	_update_aim_arc()
 

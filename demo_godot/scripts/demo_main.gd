@@ -7,6 +7,12 @@ extends Node3D
 # ==============================================================================
 
 const CavemanPlayerScript := preload("res://scripts/caveman_player.gd")
+const GameFlowScript := preload("res://scripts/systems/game_flow.gd")
+const OutpostControllerScript := preload("res://scripts/systems/outpost_controller.gd")
+const WildlifeDirectorScript := preload("res://scripts/ai/wildlife_director.gd")
+const UdamEnemyAIScript := preload("res://scripts/ai/udam_enemy_ai.gd")
+const PopulationDirectorScript := preload("res://scripts/systems/population_director.gd")
+const FarCryHealthBarScript := preload("res://scripts/ui/far_cry_health_bar.gd")
 
 const MAP_PATH := "res://assets/map_valley.glb"
 const BASE_TERRAIN_PATH := "res://assets/base_terrain.glb"
@@ -30,19 +36,87 @@ var crosshair_root: Control
 var crosshair_dot: ColorRect
 var crosshair_ticks: Array[ColorRect] = []
 var mob_anim_players: Array[AnimationPlayer] = []
+var wildlife_entries: Array[Dictionary] = []
+var ground_ray_exclude: Array[RID] = []
+var wildlife_manual_timer: float = 0.0
+var hurt_flash_panel: Panel
+var hurt_flash_timer: float = 0.0
+var enemy_anim_players: Array[Dictionary] = []  # {ap: AnimationPlayer, kind: "warrior"|"tanker"}
 var mob_anim_modes := ["Idle", "Walk", "Run", "Attack", "Graze", "Charge", "Death"]
 var mob_mode_idx: int = 0
+var enemy_anim_modes := ["Idle", "Walk", "Run", "Club_Smash", "Club_Swing", "Hit_React", "Death"]
+var enemy_mode_idx: int = 0
 var stealth_grass_grid: Dictionary = {}
 var zone_grass_exclusions: Array[Vector3] = []  # (godot_x, godot_z, radius) collected from mounted Zones
 var active_zone_areas: Array[Area3D] = []
 var flicker_lights: Array[Dictionary] = []  # {light: OmniLight3D, base_energy: float, phase: float}
+var campfire_entries: Array[Dictionary] = []
+var zone_particles: Array[CPUParticles3D] = []
+var hud_canvas: CanvasLayer = null
+var game_flow: Node = null
+var wildlife_director: Node = null
+var population_director: Node = null
+var camp_obstacles: Array[Vector3] = []        # (world_x, world_z, clearance_radius) for huts, tents, pyres & fires
+var spawned_giant_herds: Array[Dictionary] = [] # [{species: "mammoth"|"rhino", entries: Array[Dictionary]}]
+var pickup_root_node: Node3D = null
+var pickup_rock_ps: PackedScene = null
+var pickup_branch_ps: PackedScene = null
 var fire_time: float = 0.0
+var vfx_lod_timer: float = 0.0
+var interact_prompt_timer: float = 0.0
 var stealth_label: Label
 var stealth_vignette: Panel
 var underwater_overlay: Panel
 var underwater_silt: CPUParticles3D
 var is_hidden_in_grass: bool = false
 var cur_water_type: String = ""
+
+# Pickups, Hunting/Skinning & Far Cry Primal Radial Wheel UI
+var world_pickups: Array[Dictionary] = []  # {node: Node3D, item_id: "stone"|"branch", label: String, pos: Vector3}
+var active_interact: Dictionary = {}       # {kind: "skin"|"projectile"|"pickup", target: Variant, label: String}
+var interact_label: Label
+var takedown_label: Label = null
+var sleep_fade_rect: ColorRect = null
+var sleep_fade_timer: float = 0.0
+var roaming_enemies: Array[Node] = []
+var skin_bar_root: Control
+var skin_bar_fill: ColorRect
+var toast_label: Label
+var toast_timer: float = 0.0
+var hp_label: Label
+var fc_health_bar: Control = null
+
+var wheel_root: Control
+var wheel_open: bool = false
+var wheel_selected_idx: int = 0
+var wheel_slot_nodes: Array[Dictionary] = []
+var wheel_banner_label: Label
+var wheel_craft_panel: Control
+var wheel_craft_btn: Button
+var wheel_req_box: VBoxContainer
+var wheel_hint_label: Label
+var wheel_icon_textures: Dictionary = {}
+var wheel_slot_bg_tex: Texture2D
+var wheel_select_bg_tex: Texture2D
+var wheel_banner_bg_tex: Texture2D
+const WHEEL_ITEMS := [
+	{"id": "spear",  "name": "LAO ĐÁ",    "angle_deg": -90.0,  "weapon_mode": 2, "recipe": {"branch": 1, "knife": 1}},
+	{"id": "knife",  "name": "DAO ĐÁ",    "angle_deg": -38.6,  "weapon_mode": 1, "recipe": {"stone": 1}},
+	{"id": "torch",  "name": "ĐUỐC LỬA",  "angle_deg":  12.9,  "weapon_mode": 4, "recipe": {"branch": 1}},
+	{"id": "stone",  "name": "ĐÁ CUỘI",   "angle_deg":  64.3,  "weapon_mode": 3, "recipe": {}},
+	{"id": "branch", "name": "CÀNH CÂY",  "angle_deg": 115.7,  "weapon_mode": -1, "recipe": {}},
+	{"id": "meat",   "name": "THỊT",      "angle_deg": 167.1,  "weapon_mode": -1, "recipe": {}},
+	{"id": "mat",    "name": "CHIẾU NGỦ", "angle_deg": 218.6,  "weapon_mode": -1, "recipe": {}},
+]
+const ITEM_NAMES := {
+	"spear": "Lao đá",
+	"knife": "Dao đá",
+	"torch": "Đuốc lửa",
+	"stone": "Đá cuội",
+	"branch": "Cành cây",
+	"meat": "Thịt",
+	"mat": "Chiếu ngủ",
+}
 var world_env: Environment
 var sky_mat: ProceduralSkyMaterial
 var sun_light: DirectionalLight3D
@@ -80,8 +154,10 @@ func _ready() -> void:
 	# Wait for StaticBody3D trimesh collider to register in physics space before raycasting spawn heights!
 	await get_tree().physics_frame
 	await get_tree().physics_frame
-	_spawn_demo_mobs()
 	_spawn_player()
+	_spawn_demo_mobs()
+	_spawn_world_pickups()
+	_init_gameplay_systems()
 
 
 func _setup_environment() -> void:
@@ -137,14 +213,16 @@ func _setup_environment() -> void:
 	we.environment = env
 	add_child(we)
 
-	# Soft morning sun filtering through light overcast clouds (orbits smoothly for Day/Night!)
+	# Soft morning sun filtering through light overcast clouds (2-split 128m shadows = 2x faster & sharper!)
 	sun_light = DirectionalLight3D.new()
 	sun_light.name = "Sun_Demo"
 	sun_light.light_color = Color(0.91, 0.87, 0.79)
 	sun_light.light_energy = 0.82
 	sun_light.shadow_enabled = true
 	sun_light.shadow_opacity = 0.76
-	sun_light.directional_shadow_max_distance = 220.0
+	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun_light.directional_shadow_max_distance = 128.0
+	sun_light.directional_shadow_fade_start = 0.82
 	sun_light.rotation_degrees = Vector3(-24.0, -38.0, 0.0)
 	add_child(sun_light)
 
@@ -722,11 +800,25 @@ func _register_zone_node(zone_root: Node) -> void:
 			zone_col_bodies += 1
 		elif n is OmniLight3D and ("Hearth" in String(n.name) or "Fire" in String(n.name)):
 			var ol := n as OmniLight3D
+			ol.shadow_enabled = false
 			flicker_lights.append({"light": ol, "base_energy": ol.light_energy, "base_range": ol.omni_range, "phase": randf() * TAU})
+		elif n is CPUParticles3D:
+			zone_particles.append(n as CPUParticles3D)
 		elif n is Area3D and n.is_in_group("zone_atmosphere"):
 			var area := n as Area3D
 			area.body_entered.connect(_on_zone_area_entered.bind(area))
 			area.body_exited.connect(_on_zone_area_exited.bind(area))
+		elif n is MeshInstance3D:
+			var zmi := n as MeshInstance3D
+			var zmname: String = String(zmi.name)
+			if zmi.mesh != null and ("Hut" in zmname or "Tent" in zmname or "Pyre" in zmname or "Campfire" in zmname):
+				var za: AABB = zmi.mesh.get_aabb()
+				var zx: Transform3D = zmi.global_transform
+				var zs: Vector3 = zx.basis.get_scale()
+				var zws := Vector3(za.size.x * absf(zs.x), za.size.y * absf(zs.y), za.size.z * absf(zs.z))
+				var zc: Vector3 = zx * za.get_center()
+				var zrad: float = maxf(zws.x, zws.z) * 0.52 + (1.25 if ("Hut" in zmname or "Tent" in zmname) else 0.90)
+				camp_obstacles.append(Vector3(zc.x, zc.z, zrad))
 	print("ZONE READY [", zone_root.name, "]: static_colliders=", zone_col_bodies, " grass_exclusions=", zone_grass_exclusions.size())
 
 
@@ -743,6 +835,7 @@ func _on_zone_area_exited(body: Node3D, area: Area3D) -> void:
 func _load_oros_map() -> void:
 	zone_grass_exclusions.clear()
 	active_zone_areas.clear()
+	camp_obstacles.clear()
 
 	# Prefer separated modular architecture (base_terrain + backdrop + legacy_props + handcrafted zones)!
 	if ResourceLoader.exists(BASE_TERRAIN_PATH):
@@ -857,11 +950,20 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 
 		# Skip terrain (already collided), walk-through bushes/grass, sleeping mats, small loot, and water!
 		if "Terrain" in mname or "Flora" in mname or "Loot" in mname or "Water" in mname or "Mat" in mname:
+			if "Loot_" in mname:
+				_register_existing_loot_node(mi)
 			continue
 
 		# Exact trimesh collision for hollow walkable structures AND all boulders/rocks
 		# (eliminates BoxShape3D sinking knee-deep into rocks & floating box corners on tilted stones!).
 		if "Cave_" in mname or "Mammoth_Skeleton_" in mname or "_Hut_" in mname or "_Tent_" in mname or "Rock" in mname:
+			if "_Hut_" in mname or "_Tent_" in mname:
+				var h_aabb: AABB = mi.mesh.get_aabb()
+				var h_xform: Transform3D = mi.global_transform
+				var h_scale: Vector3 = h_xform.basis.get_scale()
+				var h_wsz := Vector3(h_aabb.size.x * absf(h_scale.x), h_aabb.size.y * absf(h_scale.y), h_aabb.size.z * absf(h_scale.z))
+				var h_center: Vector3 = h_xform * h_aabb.get_center()
+				camp_obstacles.append(Vector3(h_center.x, h_center.z, maxf(h_wsz.x, h_wsz.z) * 0.54 + 1.35))
 			mi.create_trimesh_collision()
 			trimesh_count += 1
 			continue
@@ -910,12 +1012,14 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 			cyl_p.height = maxf(w_sz.y * 0.62, 3.2)
 			cs.shape = cyl_p
 			cs.transform = Transform3D(Basis.IDENTITY, Vector3(g_center.x, g_bottom_y + cyl_p.height * 0.5, g_center.z))
+			camp_obstacles.append(Vector3(g_center.x, g_center.z, cyl_p.radius + 1.05))
 		elif "Campfire" in mname or "SideFire" in mname or "_Fire" in mname:
 			var cyl_f := CylinderShape3D.new()
 			cyl_f.radius = maxf(minf(w_sz.x, w_sz.z) * 0.40, 0.75)
 			cyl_f.height = 1.0
 			cs.shape = cyl_f
 			cs.transform = Transform3D(Basis.IDENTITY, Vector3(g_center.x, g_bottom_y + cyl_f.height * 0.5, g_center.z))
+			camp_obstacles.append(Vector3(g_center.x, g_center.z, cyl_f.radius + 0.90))
 		elif "Totem" in mname:
 			var cyl_t := CylinderShape3D.new()
 			cyl_t.radius = 0.42
@@ -933,7 +1037,40 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 
 		sb.add_child(cs)
 		shape_count += 1
-	print("COLLIDERS READY: primitive_shapes=", shape_count, " trimesh_hollow=", trimesh_count)
+	print("COLLIDERS READY: primitive_shapes=", shape_count, " trimesh_hollow=", trimesh_count, " camp_obstacles=", camp_obstacles.size())
+
+
+func _find_clear_ground_point(target_xz: Vector2, ref_y: float, extra_pad: float = 1.2) -> Vector3:
+	# Iteratively pushes target_xz outside every registered hut/tent/pyre/campfire circle so
+	# neither Udam spawns nor patrol waypoints ever land inside concave hut walls!
+	var pt := target_xz
+	for _iter in range(5):
+		var moved: bool = false
+		for obs in camp_obstacles:
+			var ox: float = obs.x
+			var oz: float = obs.y
+			var min_r: float = obs.z + extra_pad
+			var diff := Vector2(pt.x - ox, pt.y - oz)
+			var d: float = diff.length()
+			if d < min_r:
+				var push_dir: Vector2 = diff / maxf(d, 0.001)
+				if d < 0.05:
+					push_dir = Vector2(1.0, 0.0)
+				var cand := Vector2(ox, oz) + push_dir * (min_r + 0.35)
+				# Keep clear of deep water if radial push crosses a shoreline (e.g., Central Island!)
+				if float(get_water_info(Vector3(cand.x, ref_y, cand.y))["y"]) > -900.0:
+					for k in range(1, 8):
+						var alt_a: float = atan2(push_dir.y, push_dir.x) + float(k) * (PI * 0.25)
+						var alt_c := Vector2(ox, oz) + Vector2(cos(alt_a), sin(alt_a)) * (min_r + 0.35)
+						if float(get_water_info(Vector3(alt_c.x, ref_y, alt_c.y))["y"]) < -900.0:
+							cand = alt_c
+							break
+				pt = cand
+				moved = true
+		if not moved:
+			break
+	var gy: float = _mob_ground_height_at(pt.x, pt.y, ref_y)
+	return Vector3(pt.x, gy, pt.y)
 
 
 func _build_flame_cluster_mesh(width: float, height: float) -> ArrayMesh:
@@ -1174,6 +1311,7 @@ func _spawn_camp_fire_and_smoke(map_root: Node3D) -> void:
 		var flame_origin: Vector3 = (gxform * Vector3(aabb.get_center().x, aabb.position.y + aabb.size.y * 0.62, aabb.get_center().z)) if is_pyre else (base_center + Vector3(0.0, 0.16, 0.0))
 
 		# A. Multi-layered Animated Shader Flame Cluster!
+		var cf_flames: Array[Node3D] = []
 		var fmi := MeshInstance3D.new()
 		fmi.name = "AnimatedFlame_%d" % fire_count
 		fmi.position = flame_origin
@@ -1181,6 +1319,7 @@ func _spawn_camp_fire_and_smoke(map_root: Node3D) -> void:
 		fmi.material_override = _make_animated_fire_shader_mat(float(fire_count) * 1.73, 2.55 if is_pyre else 2.25, 1.95 if is_pyre else 1.75)
 		fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		fx_root.add_child(fmi)
+		cf_flames.append(fmi)
 
 		# Extra secondary licking flames around giant Bonfire Pyres
 		if is_pyre:
@@ -1192,6 +1331,7 @@ func _spawn_camp_fire_and_smoke(map_root: Node3D) -> void:
 				smi.material_override = _make_animated_fire_shader_mat(float(fire_count) * 2.1 + float(s_i) * 1.9, 2.8, 1.65)
 				smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				fx_root.add_child(smi)
+				cf_flames.append(smi)
 
 		# B. Rising Glowing Ember Sparks!
 		var sp := CPUParticles3D.new()
@@ -1225,6 +1365,7 @@ func _spawn_camp_fire_and_smoke(map_root: Node3D) -> void:
 			flicker_lights.append({"light": ol, "base_energy": ol.light_energy, "base_range": ol.omni_range, "phase": float(fire_count) * 1.3})
 
 		# D. Rising Smoke Plume (starts softly above animated flames)
+		var smoke_node: CPUParticles3D = null
 		if not is_side:
 			var p := CPUParticles3D.new()
 			p.name = "Smoke_%d" % fire_count
@@ -1245,6 +1386,27 @@ func _spawn_camp_fire_and_smoke(map_root: Node3D) -> void:
 			p.scale_amount_max = 8.0 if is_pyre else 4.0
 			p.color_ramp = grad_smoke
 			fx_root.add_child(p)
+			smoke_node = p
+
+		var matched_lights: Array = []
+		for fl in flicker_lights:
+			var fl_light: OmniLight3D = fl["light"]
+			if is_instance_valid(fl_light) and fl_light.global_position.distance_to(base_center) <= 7.5:
+				matched_lights.append(fl)
+		campfire_entries.append({
+			"id": "campfire_%d" % fire_count,
+			"name": mname,
+			"parent_name": pname,
+			"pos": base_center,
+			"flames": cf_flames,
+			"embers": sp,
+			"smoke": smoke_node,
+			"lights": matched_lights,
+			"is_pyre": is_pyre,
+			"is_lit": true,
+			"is_friendly": ("Village_Central_Heart" in mname) or ("Village_Central_Heart" in pname),
+			"outpost": null,
+		})
 		fire_count += 1
 	print("LIVING CAMPFIRE VFX SPAWNED: fires=", fire_count, " flicker_lights=", flicker_lights.size())
 
@@ -1272,50 +1434,299 @@ func _create_fallback_ground() -> void:
 func _ground_height_at(x: float, z: float, fallback_y: float = 28.0) -> float:
 	var space := get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.create(Vector3(x, 900.0, z), Vector3(x, -100.0, z))
+	if not ground_ray_exclude.is_empty():
+		q.exclude = ground_ray_exclude
 	var hit := space.intersect_ray(q)
 	if not hit.is_empty():
 		return (hit["position"] as Vector3).y
 	return fallback_y
 
 
-func _spawn_demo_mobs() -> void:
-	# Place all 6 animated prehistoric beasts around the Central Plains Village entrance!
-	var specs := [
-		["res://assets/mobs/mob_grizzly_bear.glb",   Vector2( 96.0,  89.0),   40.0],
-		["res://assets/mobs/mob_sabertooth.glb",     Vector2(124.0,  89.0),  -45.0],
-		["res://assets/mobs/mob_mountain_goat.glb",  Vector2(106.0,  82.0),   65.0],
-		["res://assets/mobs/mob_mountain_lion.glb",  Vector2(125.0,  98.0), -110.0],
-		["res://assets/mobs/mob_rhino.glb",          Vector2( 95.0,  99.0),   55.0],
-		["res://assets/mobs/mob_mammoth.glb",        Vector2(101.0, 109.0),   20.0],
-	]
-	for spec in specs:
-		var path: String = spec[0]
-		if not ResourceLoader.exists(path):
-			continue
-		var ps := load(path) as PackedScene
-		if ps == null:
-			continue
-		var inst := ps.instantiate() as Node3D
-		var pos2: Vector2 = spec[1]
-		var gy := _ground_height_at(pos2.x, pos2.y, 27.5)
-		inst.position = Vector3(pos2.x, gy, pos2.y)
-		inst.rotation_degrees = Vector3(0.0, spec[2], 0.0)
-		inst.add_to_group("demo_mobs")
-		inst.set_meta("base_y", gy)
-		add_child(inst)
-		_apply_ps1_materials_recursive(inst)
-		_attach_mob_collider(inst)
-		var ap := _find_anim_player(inst)
+func _mob_ground_height_at(x: float, z: float, ref_y: float) -> float:
+	var space := get_world_3d().direct_space_state
+	# Cast locally around the animal's feet so it never snaps onto tree canopies, hut roofs, or itself!
+	var q := PhysicsRayQueryParameters3D.create(Vector3(x, ref_y + 2.4, z), Vector3(x, ref_y - 10.0, z))
+	if not ground_ray_exclude.is_empty():
+		q.exclude = ground_ray_exclude
+	var hit := space.intersect_ray(q)
+	if not hit.is_empty():
+		var hy: float = (hit["position"] as Vector3).y
+		if hy - ref_y <= 2.2:
+			return hy
+	# Fallback to full-column excluded ray only if local ray missed completely
+	var q_fb := PhysicsRayQueryParameters3D.create(Vector3(x, 900.0, z), Vector3(x, -100.0, z))
+	if not ground_ray_exclude.is_empty():
+		q_fb.exclude = ground_ray_exclude
+	var h_fb := space.intersect_ray(q_fb)
+	if not h_fb.is_empty():
+		var fhy: float = (h_fb["position"] as Vector3).y
+		if absf(fhy - ref_y) <= 4.5:
+			return fhy
+	return ref_y
+
+
+func _spawn_single_mob(path: String, pos2: Vector2, yaw_deg: float, display_name: String,
+		max_hp: float, meat_yield: int, species: String, role: String, seed_rng: RandomNumberGenerator) -> Node3D:
+	if not ResourceLoader.exists(path):
+		return null
+	var ps := load(path) as PackedScene
+	if ps == null:
+		return null
+	var inst := ps.instantiate() as Node3D
+	var gy := _ground_height_at(pos2.x, pos2.y, 27.5)
+	inst.position = Vector3(pos2.x, gy, pos2.y)
+	inst.rotation_degrees = Vector3(0.0, yaw_deg, 0.0)
+	inst.add_to_group("demo_mobs")
+	inst.set_meta("base_y", gy)
+	inst.set_meta("display_name", display_name)
+	inst.set_meta("max_hp", max_hp)
+	inst.set_meta("hp", max_hp)
+	inst.set_meta("meat_yield", meat_yield)
+	inst.set_meta("species", species)
+	inst.set_meta("role", role)
+	inst.set_meta("is_dead", false)
+	inst.set_meta("skinned", false)
+	add_child(inst)
+	_apply_ps1_materials_recursive(inst)
+	_attach_mob_collider(inst)
+
+	var ap := _find_anim_player(inst)
+	var default_anim: String = "Idle"
+	if ap != null:
+		for ln in ["Idle", "Walk", "Run", "Graze"]:
+			if ap.has_animation(ln):
+				ap.get_animation(ln).loop_mode = Animation.LOOP_LINEAR
+		for on in ["Attack", "Charge", "Death"]:
+			if ap.has_animation(on):
+				ap.get_animation(on).loop_mode = Animation.LOOP_NONE
+		# Mammoth, Rhino & Goat graze peacefully by default!
+		if role != "predator" and ap.has_animation("Graze"):
+			default_anim = "Graze"
+		if ap.has_animation(default_anim):
+			ap.play(default_anim)
+		mob_anim_players.append(ap)
+
+	var init_state: String = "graze" if role != "predator" else "idle"
+	# Immediately distance-sleep distant mobs (>138m from spawn) so frame 0 starts at 60+ FPS!
+	var far_from_spawn: bool = Vector2(pos2.x - SPAWN_X, pos2.y - SPAWN_Z).length_squared() > (138.0 * 138.0)
+	if far_from_spawn:
+		inst.visible = false
 		if ap != null:
-			for ln in ["Idle", "Walk", "Run", "Graze"]:
-				if ap.has_animation(ln):
-					ap.get_animation(ln).loop_mode = Animation.LOOP_LINEAR
-			for on in ["Attack", "Charge", "Death"]:
-				if ap.has_animation(on):
-					ap.get_animation(on).loop_mode = Animation.LOOP_NONE
-			if ap.has_animation("Idle"):
-				ap.play("Idle")
-			mob_anim_players.append(ap)
+			ap.active = false
+	wildlife_entries.append({
+		"node": inst,
+		"ap": ap,
+		"species": species,
+		"role": role,
+		"display_name": display_name,
+		"state": init_state,
+		"cur_anim": default_anim,
+		"timer": seed_rng.randf_range(1.6, 4.5),
+		"atk_cd": seed_rng.randf_range(0.8, 2.2),
+		"pounce_timer": 0.0,
+		"pounce_did_hit": false,
+		"pounce_dir": Vector3.FORWARD,
+		"home": Vector3(pos2.x, gy, pos2.y),
+		"wander_dir": Vector3(cos(deg_to_rad(yaw_deg)), 0.0, sin(deg_to_rad(yaw_deg))),
+		"target": null,
+		"hostile_to_player": false,
+		"step_acc": 0.0,
+		"sense_cd": seed_rng.randf_range(0.0, 0.18),
+		"player_alert": 0.0,
+		"noise_pos": Vector3.ZERO,
+		"noise_timer": 0.0,
+	})
+	return inst
+
+
+func _is_spot_clear_of_camps(rx: float, rz: float, min_dist: float = 34.0) -> bool:
+	if Vector2(rx - SPAWN_X, rz - SPAWN_Z).length() < min_dist:
+		return false
+	for cf in campfire_entries:
+		var cp: Vector3 = cf["pos"]
+		if Vector2(rx - cp.x, rz - cp.z).length() < min_dist:
+			return false
+	return true
+
+
+func _is_walkable_dry_spot(rx: float, rz: float, min_y: float = 10.6, max_y: float = 68.0, max_slope: float = 1.65) -> float:
+	var wi: Dictionary = get_water_info(Vector3(rx, 0.0, rz))
+	if float(wi["y"]) > -900.0:
+		return -9999.0
+	var gy: float = _ground_height_at(rx, rz, -100.0)
+	if gy < min_y or gy > max_y:
+		return -9999.0
+	var gy_dx: float = _ground_height_at(rx + 1.8, rz, gy)
+	var gy_dz: float = _ground_height_at(rx, rz + 1.8, gy)
+	if absf(gy_dx - gy) > max_slope or absf(gy_dz - gy) > max_slope:
+		return -9999.0
+	return gy
+
+
+func _spawn_grassy_herd(glb_path: String, display_name: String, max_hp: float, meat_yield: int,
+		species: String, herd_count: int, members_min: int, members_max: int,
+		existing_centers: Array[Vector2], rng: RandomNumberGenerator,
+		min_spawn_dist: float = 40.0, max_spawn_dist: float = 360.0) -> int:
+	var spawned_total: int = 0
+	for _h in range(herd_count):
+		var found_center: bool = false
+		var center2 := Vector2.ZERO
+		var center_y: float = 20.0
+		# Prefer rich dense-grass meadows (_grass_density_at >= 5, fallback >= 2)!
+		for min_grass in [5, 2, 1]:
+			var tries: int = 0
+			while tries < 240 and not found_center:
+				tries += 1
+				var rx: float
+				var rz: float
+				if max_spawn_dist < 200.0:
+					var ang_s: float = rng.randf_range(0.0, TAU)
+					var dist_s: float = rng.randf_range(min_spawn_dist, max_spawn_dist)
+					rx = clampf(SPAWN_X + cos(ang_s) * dist_s, -340.0, 340.0)
+					rz = clampf(SPAWN_Z + sin(ang_s) * dist_s, -310.0, 325.0)
+				else:
+					rx = rng.randf_range(-355.0, 355.0)
+					rz = rng.randf_range(-325.0, 335.0)
+				if not _is_spot_clear_of_camps(rx, rz, 36.0):
+					continue
+				var too_close: bool = false
+				for ec in existing_centers:
+					if ec.distance_to(Vector2(rx, rz)) < 56.0:
+						too_close = true
+						break
+				if too_close:
+					continue
+				if _grass_density_at(rx, rz) < min_grass:
+					continue
+				var gy: float = _is_walkable_dry_spot(rx, rz, 10.8, 54.0, 1.45)
+				if gy < -900.0:
+					continue
+				center2 = Vector2(rx, rz)
+				center_y = gy
+				found_center = true
+			if found_center:
+				break
+		if not found_center:
+			continue
+		existing_centers.append(center2)
+		var herd_home := Vector3(center2.x, center_y, center2.y)
+		var target_sz: int = rng.randi_range(members_min, members_max)
+		var herd_entries: Array = []
+		for m_i in range(target_sz):
+			var ang: float = (float(m_i) / float(target_sz)) * TAU + rng.randf_range(-0.35, 0.35)
+			var rad: float = rng.randf_range(4.5, 14.5) if m_i > 0 else rng.randf_range(0.0, 2.5)
+			var mx: float = clampf(center2.x + cos(ang) * rad, -390.0, 390.0)
+			var mz: float = clampf(center2.y + sin(ang) * rad, -360.0, 360.0)
+			var mgy: float = _is_walkable_dry_spot(mx, mz, 10.6, 56.0, 1.70)
+			if mgy < -900.0:
+				continue
+			var inst := _spawn_single_mob(glb_path, Vector2(mx, mz), rng.randf_range(0.0, 360.0), display_name, max_hp, meat_yield, species, "neutral", rng)
+			if inst != null and not wildlife_entries.is_empty():
+				wildlife_entries.back()["home"] = herd_home
+				herd_entries.append(wildlife_entries.back())
+				spawned_total += 1
+		if not herd_entries.is_empty():
+			spawned_giant_herds.append({"species": species, "entries": herd_entries})
+	return spawned_total
+
+
+func _spawn_demo_mobs() -> void:
+	# 1. Village entrance showcase beasts + Zone 1 flank Sabertooth
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261223
+	wildlife_entries.clear()
+	spawned_giant_herds.clear()
+
+	# Format: [glb_path, pos_xz, yaw_deg, display_name, max_hp, meat_yield, species, role]
+	var showcase := [
+		["res://assets/mobs/mob_grizzly_bear.glb",  Vector2( 88.0,  86.0),   55.0, "Gấu xám",          140.0, 4, "bear",       "predator"],
+		["res://assets/mobs/mob_sabertooth.glb",    Vector2(129.0,  86.0),  -72.0, "Hổ răng kiếm",      90.0, 3, "sabertooth", "predator"],
+		["res://assets/mobs/mob_mountain_goat.glb", Vector2(107.0,  82.0),   65.0, "Dê núi",            40.0, 2, "goat",       "prey"],
+		["res://assets/mobs/mob_mountain_lion.glb", Vector2(128.0,  99.0), -110.0, "Sư tử núi",         90.0, 3, "lion",       "predator"],
+		["res://assets/mobs/mob_rhino.glb",         Vector2( 93.0, 102.0),   55.0, "Tê giác lông mượt",140.0, 4, "rhino",      "neutral"],
+		["res://assets/mobs/mob_mammoth.glb",       Vector2(100.0, 111.0),   20.0, "Voi ma mút",       220.0, 6, "mammoth",    "neutral"],
+		# Tactical prowling Sabertooth outside Zone 1 Glacier Gate flank (throw PEBBLE to lure into Udam camp!)
+		["res://assets/mobs/mob_sabertooth.glb",    Vector2( 42.0, -248.0), -115.0, "Hổ răng kiếm",     90.0, 3, "sabertooth", "predator"],
+	]
+	for s in showcase:
+		_spawn_single_mob(s[0], s[1], float(s[2]), String(s[3]), float(s[4]), int(s[5]), String(s[6]), String(s[7]), rng)
+
+	# 2. DENSE Mammoth & Woolly Rhino HERDS exclusively in lush grassy meadows!
+	#    Guaranteed 1 nearby Mammoth herd + 1 nearby Rhino herd within 55-145m of Spawn, plus 6+6 across valley!
+	var herd_centers: Array[Vector2] = []
+	var mammoths_n: int = 0
+	var rhinos_n: int = 0
+	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Voi ma mút", 220.0, 6, "mammoth", 1, 4, 5, herd_centers, rng, 52.0, 145.0)
+	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Tê giác lông mượt", 140.0, 4, "rhino", 1, 3, 4, herd_centers, rng, 52.0, 145.0)
+	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Voi ma mút", 220.0, 6, "mammoth", 6, 4, 5, herd_centers, rng, 40.0, 360.0)
+	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Tê giác lông mượt", 140.0, 4, "rhino", 6, 3, 4, herd_centers, rng, 40.0, 360.0)
+
+	# 3. Mountain Goats DENSELY EVERYWHERE across all 9 map sectors (lively flocks of 3)!
+	var goats_n: int = 0
+	var goat_sectors := [
+		Vector4(  40.0, 195.0,   10.0, 175.0),  # Near Spawn / Village Surroundings
+		Vector4(-160.0,  60.0, -160.0,  60.0),  # Central Oros River & Lake Plains
+		Vector4(  20.0, 220.0, -240.0, -20.0),  # North Trail toward Glacier Canyon
+		Vector4(-380.0, -40.0, -350.0, -40.0),  # NW Taiga & Snow Foothills
+		Vector4(  40.0, 380.0, -350.0, -40.0),  # NE Hot Springs & Glacier Flank
+		Vector4(-380.0, -40.0,   40.0, 350.0),  # SW Marsh & Hillslopes
+		Vector4(  40.0, 380.0,   40.0, 350.0),  # SE Redrock Canyon & Steppe
+		Vector4(-220.0, 220.0,  160.0, 360.0),  # South Plains
+		Vector4(-240.0, 200.0, -340.0, -160.0), # Northern Glacier Foothills
+	]
+	for sec in goat_sectors:
+		var flock_spawned: int = 0
+		var tries_g: int = 0
+		while flock_spawned < 3 and tries_g < 160:
+			tries_g += 1
+			var rx: float = rng.randf_range(sec.x, sec.y)
+			var rz: float = rng.randf_range(sec.z, sec.w)
+			if not _is_spot_clear_of_camps(rx, rz, 24.0):
+				continue
+			var gy: float = _is_walkable_dry_spot(rx, rz, 10.6, 74.0, 1.90)
+			if gy < -900.0:
+				continue
+			_spawn_single_mob("res://assets/mobs/mob_mountain_goat.glb", Vector2(rx, rz), rng.randf_range(0.0, 360.0), "Dê núi", 40.0, 2, "goat", "prey", rng)
+			goats_n += 1
+			# Spawn 2 companions (~4-8m away) to create vibrant visible goat flocks everywhere!
+			for _c in range(2):
+				var gx2: float = clampf(rx + rng.randf_range(-8.0, 8.0), -405.0, 405.0)
+				var gz2: float = clampf(rz + rng.randf_range(-8.0, 8.0), -385.0, 385.0)
+				if _is_walkable_dry_spot(gx2, gz2, 10.6, 74.0, 1.90) > -900.0:
+					_spawn_single_mob("res://assets/mobs/mob_mountain_goat.glb", Vector2(gx2, gz2), rng.randf_range(0.0, 360.0), "Dê núi", 40.0, 2, "goat", "prey", rng)
+					goats_n += 1
+			flock_spawned += 1
+
+	# 4. DENSE Predators (Daytime roamers -> Nighttime hunters!): Sabertooth, Mountain Lion, Grizzly Bear
+	var pred_quotas := [
+		["res://assets/mobs/mob_sabertooth.glb",    "Hổ răng kiếm",  90.0, 3, "sabertooth", "predator", 17],
+		["res://assets/mobs/mob_mountain_lion.glb", "Sư tử núi",     90.0, 3, "lion",       "predator", 17],
+		["res://assets/mobs/mob_grizzly_bear.glb",  "Gấu xám",      140.0, 4, "bear",       "predator", 15],
+	]
+	var preds_n: int = 0
+	for q in pred_quotas:
+		var need: int = int(q[6])
+		var spawned: int = 0
+		var tries: int = 0
+		var species: String = String(q[4])
+		while spawned < need and tries < 360:
+			tries += 1
+			var rx: float = rng.randf_range(-385.0, 385.0)
+			var rz: float = rng.randf_range(-355.0, 355.0)
+			if not _is_spot_clear_of_camps(rx, rz, 34.0):
+				continue
+			if species == "bear" and rng.randf() < 0.45 and rx > 50.0 and rz > -60.0:
+				continue
+			if species == "lion" and rng.randf() < 0.45 and rz < -150.0:
+				continue
+			var gy: float = _is_walkable_dry_spot(rx, rz, 10.6, 70.0, 1.75)
+			if gy < -900.0:
+				continue
+			_spawn_single_mob(q[0], Vector2(rx, rz), rng.randf_range(0.0, 360.0), String(q[1]), float(q[2]), int(q[3]), species, String(q[5]), rng)
+			spawned += 1
+			preds_n += 1
+
+	print("WILDLIFE SPAWNED: showcase=7 herds(mammoth=", mammoths_n, ",rhino=", rhinos_n, ") goats=", goats_n, " predators=", preds_n, " total=", wildlife_entries.size())
 
 
 func _attach_mob_collider(mob: Node3D) -> void:
@@ -1348,6 +1759,7 @@ func _attach_mob_collider(mob: Node3D) -> void:
 	var sb := StaticBody3D.new()
 	sb.name = "MobBody"
 	mob.add_child(sb)
+	ground_ray_exclude.append(sb.get_rid())
 
 	var body_half_w: float = aabb.size.x * 0.5
 	var torso_r: float = clampf(body_half_w * 1.05, 0.25, 0.90)
@@ -1415,6 +1827,311 @@ func _attach_mob_collider(mob: Node3D) -> void:
 	sb.add_child(cs_legs)
 
 
+func _make_camp_squad(center: Vector2, ref_y: float, n_spear: int, n_knife: int, n_tanker: int, ring_r: float = 10.5) -> Array:
+	var roles: Array[String] = []
+	for _a in range(n_spear):
+		roles.append("spear")
+	for _b in range(n_knife):
+		roles.append("knife")
+	for _c in range(n_tanker):
+		roles.append("tanker")
+	var total: int = roles.size()
+	var squad: Array = []
+	for i in range(total):
+		var role: String = roles[i]
+		var base_ang: float = (float(i) / float(maxi(total, 1))) * TAU + 0.35
+		# Keep spawns & patrol loops in the open courtyard between the central fire and outer hut ring (11..16m)!
+		var r: float = clampf(ring_r * 0.56, 4.8, 7.6) if role == "tanker" else clampf(ring_r * (0.68 if (i % 2 == 0) else 0.58), 5.0, 8.6)
+		var raw_p0 := center + Vector2(cos(base_ang) * r, sin(base_ang) * r)
+		var raw_p1 := center + Vector2(cos(base_ang + 0.90) * (r + 1.1), sin(base_ang + 0.90) * (r + 1.1))
+		var raw_p2 := center + Vector2(cos(base_ang - 0.85) * (r + 0.8), sin(base_ang - 0.85) * (r + 0.8))
+		var c0: Vector3 = _find_clear_ground_point(raw_p0, ref_y, 1.35)
+		var c1: Vector3 = _find_clear_ground_point(raw_p1, ref_y, 1.35)
+		var c2: Vector3 = _find_clear_ground_point(raw_p2, ref_y, 1.35)
+		var p0 := Vector2(c0.x, c0.z)
+		var p1 := Vector2(c1.x, c1.z)
+		var p2 := Vector2(c2.x, c2.z)
+		var yaw_out: float = rad_to_deg(atan2(p0.x - center.x, p0.y - center.y))
+		if role == "tanker":
+			squad.append({
+				"enemy_class": "tanker",
+				"weapon_kind": 2,
+				"display_name": "Udam Tanker",
+				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
+				"visual_scale": 1.16,
+				"max_hp": 185.0,
+				"pos": p0,
+				"ref_y": ref_y,
+				"yaw_deg": yaw_out,
+				"patrol": [p0, p1, p2],
+			})
+		elif role == "knife":
+			squad.append({
+				"enemy_class": "warrior",
+				"weapon_kind": 1,
+				"display_name": "Udam Raider (Dao)",
+				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_stone_knife.glb",
+				"pos": p0,
+				"ref_y": ref_y,
+				"yaw_deg": yaw_out,
+				"patrol": [p0, p1, p2],
+			})
+		else:
+			squad.append({
+				"enemy_class": "warrior",
+				"weapon_kind": 0,
+				"display_name": "Udam Raider (Lao)",
+				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_stone_spear.glb",
+				"pos": p0,
+				"ref_y": ref_y,
+				"yaw_deg": yaw_out,
+				"patrol": [p0, p1, p2],
+			})
+	return squad
+
+
+func _init_gameplay_systems() -> void:
+	# Tier 1A: Game Flow, NoiseBus, ThreatState & Checkpoints
+	game_flow = Node.new()
+	game_flow.name = "GameFlow"
+	game_flow.set_script(GameFlowScript)
+	add_child(game_flow)
+	game_flow.call("setup", self, player, hud_canvas)
+	for cf in campfire_entries:
+		game_flow.call("register_campfire", cf)
+
+	# Tier 3: Modular Wildlife Director (Daytime roam -> Nighttime hunt!)
+	wildlife_director = Node.new()
+	wildlife_director.name = "WildlifeDirector"
+	wildlife_director.set_script(WildlifeDirectorScript)
+	add_child(wildlife_director)
+	wildlife_director.call("setup", self, player, game_flow)
+
+	# Living Bubble Population Director (keeps 60..135m around player richly alive at 60 FPS!)
+	population_director = Node.new()
+	population_director.name = "PopulationDirector"
+	population_director.set_script(PopulationDirectorScript)
+	add_child(population_director)
+	population_director.call("setup", self, player, game_flow)
+	for hg in spawned_giant_herds:
+		population_director.call("register_giant_herd", String(hg["species"]), hg["entries"])
+
+	# Tier 1B + Tier 2: 12 Map-Wide Outposts (Heavily fortified along the Northern Ice Range!)
+	# Village_Central_Heart (110, 70) stays safe as the player's starting checkpoint.
+	enemy_anim_players.clear()
+
+	# 1. HEAVY ICE STRONGHOLD — Zone 1 Glacier Canyon (8 Udam: 4 Spear, 2 Knife, 2 Heavy Tankers!)
+	var z1_outpost := Node.new()
+	z1_outpost.set_script(OutpostControllerScript)
+	add_child(z1_outpost)
+	z1_outpost.call("setup", {
+		"main": self,
+		"player": player,
+		"game_flow": game_flow,
+		"outpost_id": "glacier_canyon",
+		"zone_id": "zone_glacier_canyon",
+		"display_name": "Trại Hẻm Băng Bắc",
+		"campfire_name": "Lửa trại Hang Băng",
+		"center_pos": Vector3(-56.0, 38.0, -346.0),
+		"detect_radius": 115.0,
+		"campfire_pos": Vector3(-113.258, 48.453, -396.989),
+		"checkpoint_pos": Vector3(-114.6, 48.62, -395.2),
+		"rewards": {"stone": 3, "branch": 3, "meat": 2},
+		"squad": [
+			{
+				"enemy_class": "warrior", "weapon_kind": 0, "display_name": "Udam Raider (Lao)",
+				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_stone_spear.glb",
+				"pos": Vector2(16.5, -264.0), "ref_y": 27.5, "yaw_deg": 152.0,
+				"patrol": [Vector2(16.5, -264.0), Vector2(6.5, -282.0), Vector2(18.5, -269.0)],
+			},
+			{
+				"enemy_class": "warrior", "weapon_kind": 0, "display_name": "Udam Raider (Lao)",
+				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_stone_spear.glb",
+				"pos": Vector2(2.0, -292.0), "ref_y": 29.0, "yaw_deg": 145.0,
+				"patrol": [Vector2(2.0, -292.0), Vector2(-10.0, -304.0), Vector2(5.0, -285.0)],
+			},
+			{
+				"enemy_class": "warrior", "weapon_kind": 1, "display_name": "Udam Raider (Dao)",
+				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_stone_knife.glb",
+				"pos": Vector2(-24.0, -318.0), "ref_y": 30.0, "yaw_deg": 135.0,
+				"patrol": [Vector2(-16.0, -310.0), Vector2(-36.0, -330.0), Vector2(-50.0, -344.0)],
+			},
+			{
+				"enemy_class": "warrior", "weapon_kind": 0, "display_name": "Udam Raider (Lao)",
+				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_stone_spear.glb",
+				"pos": Vector2(-46.0, -340.0), "ref_y": 33.0, "yaw_deg": 130.0,
+				"patrol": [Vector2(-46.0, -340.0), Vector2(-64.0, -356.0), Vector2(-38.0, -332.0)],
+			},
+			{
+				"enemy_class": "warrior", "weapon_kind": 1, "display_name": "Udam Raider (Dao)",
+				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_stone_knife.glb",
+				"pos": Vector2(-74.0, -366.0), "ref_y": 42.0, "yaw_deg": 132.0,
+				"patrol": [Vector2(-74.0, -366.0), Vector2(-84.0, -376.0), Vector2(-68.0, -360.0)],
+			},
+			{
+				"enemy_class": "warrior", "weapon_kind": 0, "display_name": "Udam Raider (Lao)",
+				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_stone_spear.glb",
+				"pos": Vector2(-86.0, -380.0), "ref_y": 44.5, "yaw_deg": 128.0,
+				"patrol": [Vector2(-80.0, -377.0), Vector2(-93.0, -382.0), Vector2(-86.0, -368.0)],
+			},
+			{
+				"enemy_class": "tanker", "weapon_kind": 2, "display_name": "Udam Tanker",
+				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
+				"visual_scale": 1.16, "max_hp": 185.0,
+				"pos": Vector2(-96.0, -385.0), "ref_y": 46.0, "yaw_deg": 124.0,
+				"patrol": [Vector2(-96.0, -385.0), Vector2(-88.0, -380.0), Vector2(-99.0, -390.0)],
+			},
+			{
+				"enemy_class": "tanker", "weapon_kind": 2, "display_name": "Udam Tanker (Thủ Lĩnh Băng)",
+				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
+				"visual_scale": 1.22, "max_hp": 210.0,
+				"pos": Vector2(-104.0, -391.0), "ref_y": 47.0, "yaw_deg": 120.0,
+				"patrol": [Vector2(-104.0, -391.0), Vector2(-100.0, -387.0), Vector2(-106.0, -393.0)],
+			},
+		],
+	})
+
+	# 2..12. Scattered Outposts across the entire 1 km² Oros Valley & Northern Ice Range!
+	# Format: [id, display_name, campfire_name, campfire_pos, detect_r, n_spear, n_knife, n_tanker, ring_r, rewards]
+	var camp_outposts := [
+		# Northern Ice Range Fortresses (heavily garrisoned!)
+		["foothill_north_chief", "Pháo đài Đỉnh Băng Bắc",     "Lửa trại Đỉnh Băng Bắc",  Vector3(  18.00, 53.56, -384.99), 58.0, 3, 2, 2, 13.0, {"stone": 3, "branch": 3, "meat": 2}],
+		["foothill_nw",          "Trại Băng Tuyết Tây Bắc",    "Lửa trại Tuyết Tây Bắc",  Vector3(-305.02, 71.64, -284.93), 52.0, 2, 2, 2, 11.5, {"stone": 3, "branch": 2, "meat": 2}],
+		["foothill_ne",          "Trại Băng Tuyết Đông Bắc",   "Lửa trại Tuyết Đông Bắc", Vector3( 297.99, 60.20, -279.99), 52.0, 2, 2, 2, 11.5, {"stone": 3, "branch": 2, "meat": 2}],
+		# Central Plains, River, Island & Southern Outposts
+		["overlook_east",        "Đồi Vọng Cảnh Đông",         "Lửa trại Đồi Vọng Cảnh",  Vector3( 167.97, 40.10,   72.07), 34.0, 1, 1, 0,  7.5, {"stone": 2, "branch": 1, "meat": 1}],
+		["north_meadow",         "Tiền đồn Đồng Cỏ Bắc",       "Lửa trại Đồng Cỏ Bắc",    Vector3(  35.98, 17.36, -141.93), 42.0, 2, 1, 0,  9.5, {"stone": 2, "branch": 2, "meat": 1}],
+		["central_island",       "Trại Đảo Giữa Hồ Oros",      "Lửa trại Đảo Giữa Hồ",    Vector3( -12.02, 17.43,  -17.94), 36.0, 2, 1, 0,  8.0, {"stone": 2, "branch": 2, "meat": 1}],
+		["river_westbank",       "Trại Bờ Tây Sông Oros",      "Lửa trại Bờ Tây Sông",    Vector3( -88.02, 38.04,   85.07), 44.0, 2, 1, 1, 10.0, {"stone": 2, "branch": 2, "meat": 1}],
+		["plains_westgrove",     "Trại Rừng Cổ Thụ Tây",       "Lửa trại Rừng Tây",       Vector3(-165.02, 24.18,  -74.93), 44.0, 2, 1, 1, 10.0, {"stone": 2, "branch": 2, "meat": 1}],
+		["plains_eaststeppe",    "Trại Thảo Nguyên Đông",      "Lửa trại Thảo Nguyên",    Vector3( 214.98, 35.32,   95.07), 42.0, 2, 1, 0,  9.5, {"stone": 2, "branch": 2, "meat": 1}],
+		["south_plains",         "Trại Đồng Bằng Nam",         "Lửa trại Đồng Bằng Nam",  Vector3(  25.98, 17.77,  225.07), 44.0, 2, 1, 1, 10.0, {"stone": 2, "branch": 2, "meat": 1}],
+		["foothill_sw",          "Trại Chân Núi Tây Nam",      "Lửa trại Núi Tây Nam",    Vector3(-305.02, 61.66,  285.07), 48.0, 2, 1, 1, 11.0, {"stone": 2, "branch": 2, "meat": 2}],
+	]
+	for co in camp_outposts:
+		var cpos: Vector3 = co[3]
+		var op := Node.new()
+		op.set_script(OutpostControllerScript)
+		add_child(op)
+		var cp_clear: Vector3 = _find_clear_ground_point(Vector2(cpos.x + 3.4, cpos.z + 3.4), cpos.y, 0.8)
+		op.call("setup", {
+			"main": self,
+			"player": player,
+			"game_flow": game_flow,
+			"outpost_id": String(co[0]),
+			"zone_id": "",
+			"display_name": String(co[1]),
+			"campfire_name": String(co[2]),
+			"center_pos": cpos,
+			"detect_radius": float(co[4]),
+			"campfire_pos": cpos,
+			"checkpoint_pos": Vector3(cp_clear.x, cp_clear.y + 0.12, cp_clear.z),
+			"rewards": co[9],
+			"squad": _make_camp_squad(Vector2(cpos.x, cpos.z), cpos.y, int(co[5]), int(co[6]), int(co[7]), float(co[8])),
+		})
+	_spawn_roaming_udam_patrols()
+	if population_director != null and population_director.has_method("force_refresh_now"):
+		population_director.call("force_refresh_now")
+	print("ALL OUTPOSTS READY: total_outposts=", (game_flow.get("outposts") as Array).size(), " roaming_udam=", roaming_enemies.size(), " total_udam=", (game_flow.get("enemies") as Array).size())
+
+
+func _spawn_roaming_udam_patrols() -> void:
+	# 10 Roaming Udam War Parties (32 wandering enemies) patrolling roads & trails across Oros!
+	# Dynamically recycled by PopulationDirector outside player sight so roads ALWAYS feel alive & dangerous!
+	roaming_enemies.clear()
+	var patrol_routes := [
+		# [route_name, [waypoints Vector2...], [weapon_kinds: 0=spear, 1=knife, 2=tanker]]
+		["VillageNorthRoad", [Vector2(92.0, 8.0),    Vector2(64.0, -48.0),   Vector2(44.0, -102.0)], [0, 1, 0]],
+		["NorthGlacierTrail",[Vector2(66.0, -172.0), Vector2(36.0, -214.0),  Vector2(88.0, -196.0)], [0, 1, 2, 0]],
+		["WestRiverCrossing",[Vector2(-46.0, 36.0),  Vector2(-78.0, -28.0),  Vector2(-118.0, 22.0)], [0, 1, 0]],
+		["EastSteppeHunter", [Vector2(174.0, -22.0), Vector2(238.0, 20.0),   Vector2(198.0, -104.0)],[0, 2, 1, 0]],
+		["SouthRoadRaiders", [Vector2(142.0, 158.0), Vector2(192.0, 204.0),  Vector2(92.0, 212.0)],  [0, 1, 0]],
+		["SouthWestMarsh",   [Vector2(-130.0, 168.0),Vector2(-204.0, 140.0), Vector2(-180.0, 230.0)],[0, 1, 2]],
+		["NorthWestTaiga",   [Vector2(-194.0, -142.0),Vector2(-248.0, -192.0),Vector2(-146.0, -208.0)],[0, 2, 1]],
+		["NorthEastFrost",   [Vector2(148.0, -216.0),Vector2(218.0, -248.0), Vector2(114.0, -276.0)],[0, 1, 2]],
+		["SouthMeadowPath",  [Vector2(48.0, 118.0),  Vector2(18.0, 156.0),   Vector2(72.0, 168.0)],  [0, 1, 0]],
+		["SouthEastCanyon",  [Vector2(246.0, 156.0), Vector2(292.0, 118.0),  Vector2(268.0, 214.0)], [0, 1, 2]],
+	]
+	for route in patrol_routes:
+		var rname: String = String(route[0])
+		var wpts2: Array = route[1]
+		var roles: Array = route[2]
+		var wpts3: Array[Vector3] = []
+		for wp in wpts2:
+			var w2: Vector2 = wp
+			var gy: float = _ground_height_at(w2.x, w2.y, 26.0)
+			var clear_w: Vector3 = _find_clear_ground_point(w2, gy, 1.5)
+			wpts3.append(clear_w + Vector3(0.0, 0.08, 0.0))
+		if wpts3.is_empty():
+			continue
+
+		var squad_members: Array = []
+		for m_i in range(roles.size()):
+			var wk: int = int(roles[m_i])
+			var is_t: bool = (wk == 2)
+			var off_ang: float = float(m_i) * 2.1
+			var raw_sp := Vector2(wpts3[0].x + cos(off_ang) * (2.6 * float(m_i)), wpts3[0].z + sin(off_ang) * (2.6 * float(m_i)))
+			var spawn_p: Vector3 = _find_clear_ground_point(raw_sp, wpts3[0].y, 1.4) + Vector3(0.0, 0.08, 0.0)
+			var p_shifted: Array[Vector3] = []
+			for w3 in wpts3:
+				p_shifted.append(w3 + Vector3(cos(off_ang) * (1.8 * float(m_i)), 0.0, sin(off_ang) * (1.8 * float(m_i))))
+
+			var enemy := CharacterBody3D.new()
+			enemy.set_script(UdamEnemyAIScript)
+			enemy.name = "Udam_Roam_%s_%d" % [rname, m_i]
+			add_child(enemy)
+			enemy.call("configure", {
+				"main": self,
+				"player": player,
+				"game_flow": game_flow,
+				"outpost": null,
+				"enemy_class": "tanker" if is_t else "warrior",
+				"weapon_kind": wk,
+				"display_name": "Udam Tanker" if is_t else ("Udam Raider (Dao)" if wk == 1 else "Udam Raider (Lao)"),
+				"model_path": "res://assets/characters/enemy_tanker_animated.glb" if is_t else "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb" if is_t else ("res://assets/weapons/weapon_stone_knife.glb" if wk == 1 else "res://assets/weapons/weapon_stone_spear.glb"),
+				"visual_scale": 1.16 if is_t else 1.0,
+				"max_hp": 185.0 if is_t else 85.0,
+				"home_pos": spawn_p,
+				"home_yaw": randf_range(0.0, TAU),
+				"patrol_points": p_shifted,
+			})
+			ground_ray_exclude.append(enemy.get_rid())
+			if enemy.has_method("get_anim_player"):
+				var ap: AnimationPlayer = enemy.call("get_anim_player")
+				if ap != null:
+					enemy_anim_players.append({"ap": ap, "kind": "tanker" if is_t else "warrior"})
+			roaming_enemies.append(enemy)
+			squad_members.append(enemy)
+		if population_director != null and population_director.has_method("register_roaming_squad"):
+			population_director.call("register_roaming_squad", squad_members)
+
+
+func emit_game_noise(pos: Vector3, radius: float, source: Node3D = null, kind: String = "generic") -> void:
+	if game_flow != null and game_flow.has_method("emit_noise"):
+		game_flow.call("emit_noise", pos, radius, source, kind)
+
+
+func spawn_dropped_loot(pos: Vector3, item_id: String) -> void:
+	if pickup_root_node == null:
+		return
+	var gy: float = _mob_ground_height_at(pos.x, pos.z, pos.y)
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	_place_pickup(pickup_root_node, pickup_rock_ps, pickup_branch_ps, item_id, Vector3(pos.x, gy, pos.z), rng)
+
+
 func _find_anim_player(node: Node) -> AnimationPlayer:
 	if node is AnimationPlayer:
 		return node as AnimationPlayer
@@ -1433,77 +2150,31 @@ func _spawn_player() -> void:
 	player.position = Vector3(SPAWN_X, sy + 0.08, SPAWN_Z)
 	player.set("spawn_point", Vector3(SPAWN_X, sy + 0.08, SPAWN_Z))
 	add_child(player)
+	ground_ray_exclude.append(player.get_rid())
 
 
 func _build_hud() -> void:
 	var canvas := CanvasLayer.new()
 	canvas.name = "HUD"
+	hud_canvas = canvas
 	add_child(canvas)
 
-	# Top-left status card
-	var top_panel := PanelContainer.new()
-	top_panel.position = Vector2(14, 14)
-	var sb_top := StyleBoxFlat.new()
-	sb_top.bg_color = Color(0.08, 0.06, 0.05, 0.72)
-	sb_top.border_color = Color(0.76, 0.52, 0.28, 0.85)
-	sb_top.set_border_width_all(2)
-	sb_top.set_content_margin_all(10)
-	top_panel.add_theme_stylebox_override("panel", sb_top)
-	canvas.add_child(top_panel)
+	# Ultra-clean minimal Far Cry Primal HUD (no wall of debug text on screen!)
+	anim_label = null
+	weapon_label = null
+	time_label = null
+	hp_label = null
+	status_label = null
+	help_panel = null
+	stealth_label = null
 
-	var tv := VBoxContainer.new()
-	tv.add_theme_constant_override("separation", 4)
-	top_panel.add_child(tv)
-
-	var title := Label.new()
-	title.text = "PRIMAL PS1 — THUNG LŨNG OROS CHI TIẾT CAO (1 KM + NÚI TUYẾT 360°)"
-	title.add_theme_font_size_override("font_size", 16)
-	title.add_theme_color_override("font_color", Color(1.0, 0.82, 0.52))
-	tv.add_child(title)
-
-	anim_label = Label.new()
-	anim_label.text = "Animation: Idle"
-	anim_label.add_theme_font_size_override("font_size", 14)
-	tv.add_child(anim_label)
-
-	weapon_label = Label.new()
-	weapon_label.text = "Vũ khí: Lao đá"
-	weapon_label.add_theme_font_size_override("font_size", 14)
-	tv.add_child(weapon_label)
-
-	time_label = Label.new()
-	time_label.text = "Thời gian: 08:30 — Sáng"
-	time_label.add_theme_font_size_override("font_size", 13)
-	time_label.add_theme_color_override("font_color", Color(0.86, 0.90, 0.96))
-	tv.add_child(time_label)
-
-	status_label = Label.new()
-	status_label.text = "Camera: Kéo chuột / phím [M] khóa chuột | [F1] ẩn hướng dẫn"
-	status_label.add_theme_font_size_override("font_size", 12)
-	status_label.add_theme_color_override("font_color", Color(0.84, 0.80, 0.74))
-	tv.add_child(status_label)
-
-	# Bottom-left controls guide (compact height so it never clips off 720p!)
-	help_panel = PanelContainer.new()
-	help_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	help_panel.position = Vector2(14, -228)
-	help_panel.add_theme_stylebox_override("panel", sb_top)
-	canvas.add_child(help_panel)
-
-	var guide := Label.new()
-	guide.text = (
-		"ĐIỀU KHIỂN (GÓC NHÌN THỨ NHẤT):\n" +
-		"  WASD / Mũi tên   : Di chuyển | Shift : Chạy\n" +
-		"  C : Ngồi | Ctrl  : Nằm | Space : Nhảy / Đứng dậy\n" +
-		"  1/2/3 / Con lăn  : Dao đá / Lao đá / Đá cuội (0: Tay không)\n" +
-		"  Chuột phải (giữ) : Ngắm phi dao / ném lao / ném đá\n" +
-		"  Chuột trái       : Ném (khi ngắm) | Đánh / Ném nhanh\n" +
-		"  T : Đổi anim 6 thú | F : Chạy x4 | V : Đổi góc 1P/3P | G : Tới Hẻm Băng (Zone 1)\n" +
-		"  N : Đổi buổi (Sáng/Trưa/Chiều/Tối) | B : Dừng giờ | R : Về Làng | F1 : Ẩn HUD"
-	)
-	guide.add_theme_font_size_override("font_size", 12)
-	guide.add_theme_color_override("font_color", Color(0.95, 0.91, 0.84))
-	help_panel.add_child(guide)
+	# Bottom-left Far Cry Primal 4-Segment Organic Health Bar!
+	fc_health_bar = Control.new()
+	fc_health_bar.name = "FarCryHealthBar"
+	fc_health_bar.set_script(FarCryHealthBarScript)
+	fc_health_bar.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	fc_health_bar.position = Vector2(22, -44)
+	canvas.add_child(fc_health_bar)
 
 	# Dynamic First-Person aiming crosshair (tightens & turns amber-gold while Right-Click aiming!)
 	crosshair_root = Control.new()
@@ -1527,7 +2198,7 @@ func _build_hud() -> void:
 		crosshair_ticks.append(tick)
 	_update_crosshair(false, 0)
 
-	# Subtle dark-olive stealth vignette when crouching/prone inside tall grass or shrubs
+	# Subtle dark-olive stealth vignette when crouching/prone inside tall grass (no bulky text banner!)
 	stealth_vignette = Panel.new()
 	stealth_vignette.name = "StealthVignette"
 	stealth_vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1540,19 +2211,6 @@ func _build_hud() -> void:
 	stealth_vignette.add_theme_stylebox_override("panel", sb_vig)
 	stealth_vignette.visible = false
 	canvas.add_child(stealth_vignette)
-
-	stealth_label = Label.new()
-	stealth_label.text = "ĐANG ẨN NẤP TRONG CỎ CAO"
-	stealth_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	stealth_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	stealth_label.position = Vector2(-130, 18)
-	stealth_label.size = Vector2(260, 28)
-	stealth_label.add_theme_font_size_override("font_size", 15)
-	stealth_label.add_theme_color_override("font_color", Color(0.76, 0.94, 0.52))
-	stealth_label.add_theme_color_override("font_outline_color", Color(0.04, 0.06, 0.02, 0.9))
-	stealth_label.add_theme_constant_override("outline_size", 4)
-	stealth_label.visible = false
-	canvas.add_child(stealth_label)
 
 	# Translucent murky teal-olive underwater tint overlay (Far Cry Primal submerged feel)
 	underwater_overlay = Panel.new()
@@ -1567,6 +2225,781 @@ func _build_hud() -> void:
 	underwater_overlay.add_theme_stylebox_override("panel", sb_uw)
 	underwater_overlay.visible = false
 	canvas.add_child(underwater_overlay)
+
+	# Crimson hurt vignette flash when predator/enemy strikes the player!
+	hurt_flash_panel = Panel.new()
+	hurt_flash_panel.name = "HurtFlash"
+	hurt_flash_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hurt_flash_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb_hurt := StyleBoxFlat.new()
+	sb_hurt.bg_color = Color(0.55, 0.03, 0.02, 0.24)
+	sb_hurt.border_color = Color(0.85, 0.05, 0.04, 0.85)
+	sb_hurt.set_border_width_all(42)
+	sb_hurt.border_blend = true
+	hurt_flash_panel.add_theme_stylebox_override("panel", sb_hurt)
+	hurt_flash_panel.visible = false
+	canvas.add_child(hurt_flash_panel)
+
+	# Smooth dark fade overlay for Sleeping Mat night -> dawn transition
+	sleep_fade_rect = ColorRect.new()
+	sleep_fade_rect.name = "SleepFade"
+	sleep_fade_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	sleep_fade_rect.color = Color(0.02, 0.02, 0.03, 0.0)
+	sleep_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sleep_fade_rect.visible = false
+	canvas.add_child(sleep_fade_rect)
+
+	# Minimal [F] ÁM SÁT prompt (appears ONLY when looking at a valid stealth takedown target!)
+	takedown_label = Label.new()
+	takedown_label.name = "TakedownPrompt"
+	takedown_label.text = "[F] ÁM SÁT"
+	takedown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	takedown_label.set_anchors_preset(Control.PRESET_CENTER)
+	takedown_label.position = Vector2(-120, 48)
+	takedown_label.size = Vector2(240, 32)
+	takedown_label.add_theme_font_size_override("font_size", 20)
+	takedown_label.add_theme_color_override("font_color", Color(1.0, 0.36, 0.24))
+	takedown_label.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.01, 0.96))
+	takedown_label.add_theme_constant_override("outline_size", 5)
+	takedown_label.visible = false
+	canvas.add_child(takedown_label)
+
+	# Minimal bottom-center interaction prompt ([E] Nhặt / Xẻ thịt / Lửa trại)
+	interact_label = Label.new()
+	interact_label.name = "InteractPrompt"
+	interact_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	interact_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	interact_label.position = Vector2(-240, -110)
+	interact_label.size = Vector2(480, 32)
+	interact_label.add_theme_font_size_override("font_size", 18)
+	interact_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.78))
+	interact_label.add_theme_color_override("font_outline_color", Color(0.05, 0.04, 0.03, 0.95))
+	interact_label.add_theme_constant_override("outline_size", 5)
+	interact_label.visible = false
+	canvas.add_child(interact_label)
+
+	# Minimalist skinning progress bar (visible ONLY while carving a dead animal!)
+	skin_bar_root = Control.new()
+	skin_bar_root.name = "SkinProgressBar"
+	skin_bar_root.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	skin_bar_root.position = Vector2(-130, -78)
+	skin_bar_root.size = Vector2(260, 22)
+	skin_bar_root.visible = false
+	canvas.add_child(skin_bar_root)
+
+	var sb_bg := ColorRect.new()
+	sb_bg.color = Color(0.06, 0.04, 0.03, 0.78)
+	sb_bg.position = Vector2(0, 6)
+	sb_bg.size = Vector2(260, 10)
+	skin_bar_root.add_child(sb_bg)
+
+	skin_bar_fill = ColorRect.new()
+	skin_bar_fill.color = Color(0.92, 0.56, 0.18, 0.95)
+	skin_bar_fill.position = Vector2(2, 8)
+	skin_bar_fill.size = Vector2(0, 6)
+	skin_bar_root.add_child(skin_bar_fill)
+
+	# Fleeting short notification toast (top-center)
+	toast_label = Label.new()
+	toast_label.name = "ToastLabel"
+	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	toast_label.position = Vector2(-280, 26)
+	toast_label.size = Vector2(560, 34)
+	toast_label.add_theme_font_size_override("font_size", 19)
+	toast_label.add_theme_color_override("font_outline_color", Color(0.04, 0.03, 0.02, 0.95))
+	toast_label.add_theme_constant_override("outline_size", 5)
+	toast_label.visible = false
+	canvas.add_child(toast_label)
+
+	_build_radial_wheel_ui(canvas)
+
+
+func show_toast(msg: String, col: Color = Color(1.0, 0.92, 0.72)) -> void:
+	if toast_label == null:
+		return
+	toast_label.text = msg
+	toast_label.add_theme_color_override("font_color", col)
+	toast_label.visible = true
+	toast_label.modulate.a = 1.0
+	toast_timer = 2.6
+
+
+func _load_ui_tex(path: String) -> Texture2D:
+	if ResourceLoader.exists(path):
+		return load(path) as Texture2D
+	return null
+
+
+func _generate_torch_icon_tex() -> ImageTexture:
+	var sz: int = 96
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(sz):
+		for x in range(sz):
+			var nx: float = (float(x) / float(sz) - 0.5) * 2.0
+			var ny: float = (float(y) / float(sz) - 0.5) * 2.0
+			# Angled diagonal wooden torch shaft (bottom-left -> upper-right)
+			var u: float = (nx * 0.707 - ny * 0.707)
+			var v: float = (nx * 0.707 + ny * 0.707)
+			if v > -0.78 and v < 0.22 and absf(u) < 0.11:
+				var shade: float = 0.68 + 0.32 * (1.0 - absf(u) / 0.11)
+				var col := Color(0.42 * shade, 0.24 * shade, 0.12 * shade, 1.0)
+				if v > 0.02 and v < 0.22:
+					col = Color(0.28 * shade, 0.14 * shade, 0.08 * shade, 1.0)
+				img.set_pixel(x, y, col)
+			# Burning flame teardrop at upper-right tip (center ~(0.22, -0.34))
+			var fx: float = nx - 0.20
+			var fy: float = ny + 0.30
+			var flame_w: float = clampf(0.32 - (0.35 - fy) * 0.34, 0.04, 0.34)
+			var d_out: float = sqrt((fx / flame_w) * (fx / flame_w) + ((fy + 0.05) / 0.44) * ((fy + 0.05) / 0.44))
+			if d_out < 1.0 and fy < 0.24:
+				var fcol := Color(0.98, 0.38, 0.06, 0.95)
+				if d_out < 0.68:
+					fcol = Color(1.0, 0.74, 0.14, 1.0)
+				if d_out < 0.38:
+					fcol = Color(1.0, 0.96, 0.68, 1.0)
+				img.set_pixel(x, y, fcol)
+	return ImageTexture.create_from_image(img)
+
+
+func _generate_mat_icon_tex() -> ImageTexture:
+	var sz: int = 96
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(sz):
+		for x in range(sz):
+			var nx: float = (float(x) / float(sz) - 0.5) * 2.0
+			var ny: float = (float(y) / float(sz) - 0.5) * 2.0
+			# Rolled woven reed + hide sleeping mat angled neatly
+			var u: float = nx * 0.84 + ny * 0.54
+			var v: float = -nx * 0.54 + ny * 0.84
+			if absf(u) < 0.66 and absf(v) < 0.28:
+				var weave: float = 0.86 + 0.14 * sin(u * 28.0) * cos(v * 24.0)
+				var shade: float = 0.72 + 0.28 * (1.0 - absf(v) / 0.28)
+				var col := Color(0.76 * shade * weave, 0.60 * shade * weave, 0.36 * shade * weave, 1.0)
+				# Leather tie straps at u = -0.34 and +0.34
+				if absf(absf(u) - 0.34) < 0.065:
+					col = Color(0.30 * shade, 0.16 * shade, 0.08 * shade, 1.0)
+				# Rolled spiral end on right
+				if u > 0.54:
+					col = Color(0.46, 0.34, 0.20, 1.0)
+				# Crisp dark border
+				if absf(u) > 0.62 or absf(v) > 0.24:
+					col = Color(0.14, 0.09, 0.05, 1.0)
+				img.set_pixel(x, y, col)
+	return ImageTexture.create_from_image(img)
+
+
+func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
+	wheel_icon_textures = {
+		"spear": _load_ui_tex("res://assets/ui/icon_spear.png"),
+		"knife": _load_ui_tex("res://assets/ui/icon_knife.png"),
+		"torch": _generate_torch_icon_tex(),
+		"stone": _load_ui_tex("res://assets/ui/icon_stone.png"),
+		"branch": _load_ui_tex("res://assets/ui/icon_branch.png"),
+		"meat": _load_ui_tex("res://assets/ui/icon_meat.png"),
+		"mat": _generate_mat_icon_tex(),
+	}
+	wheel_slot_bg_tex = _load_ui_tex("res://assets/ui/wheel_slot_bg.png")
+	wheel_select_bg_tex = _load_ui_tex("res://assets/ui/wheel_select_bg.png")
+	wheel_banner_bg_tex = _load_ui_tex("res://assets/ui/wheel_banner_bg.png")
+
+	wheel_root = Control.new()
+	wheel_root.name = "RadialInventoryWheel"
+	wheel_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	wheel_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	wheel_root.visible = false
+	wheel_root.gui_input.connect(_on_wheel_gui_input)
+	canvas.add_child(wheel_root)
+
+	# Warm smoky backdrop dim matching Far Cry Primal weapon wheel
+	var dim := ColorRect.new()
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.06, 0.04, 0.03, 0.44)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wheel_root.add_child(dim)
+
+	# Center anchor container so the wheel always sits dead-center at any aspect ratio
+	var hub := Control.new()
+	hub.name = "WheelHub"
+	hub.set_anchors_preset(Control.PRESET_CENTER)
+	hub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wheel_root.add_child(hub)
+
+	# Center distressed brush banner with uppercase selected item name
+	var banner := TextureRect.new()
+	banner.texture = wheel_banner_bg_tex
+	banner.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	banner.stretch_mode = TextureRect.STRETCH_SCALE
+	banner.position = Vector2(-175, -24)
+	banner.size = Vector2(350, 48)
+	banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hub.add_child(banner)
+
+	wheel_banner_label = Label.new()
+	wheel_banner_label.text = "LAO ĐÁ"
+	wheel_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wheel_banner_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	wheel_banner_label.position = Vector2(-165, -20)
+	wheel_banner_label.size = Vector2(330, 40)
+	wheel_banner_label.add_theme_font_size_override("font_size", 22)
+	wheel_banner_label.add_theme_color_override("font_color", Color(0.98, 0.96, 0.92))
+	wheel_banner_label.add_theme_color_override("font_outline_color", Color(0.04, 0.03, 0.02, 0.9))
+	wheel_banner_label.add_theme_constant_override("outline_size", 4)
+	wheel_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hub.add_child(wheel_banner_label)
+
+	# Build 7 radial slots orbiting center (generous spacing for 7 items!)
+	const RADIUS := 178.0
+	const SLOT_SZ := 112.0
+	wheel_slot_nodes.clear()
+	for idx in range(WHEEL_ITEMS.size()):
+		var spec: Dictionary = WHEEL_ITEMS[idx]
+		var ang: float = deg_to_rad(float(spec["angle_deg"]))
+		var slot_center := Vector2(cos(ang) * RADIUS, sin(ang) * RADIUS)
+
+		var slot := Control.new()
+		slot.position = slot_center - Vector2(SLOT_SZ * 0.5, SLOT_SZ * 0.5)
+		slot.size = Vector2(SLOT_SZ, SLOT_SZ)
+		slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hub.add_child(slot)
+
+		# Smoky dark brush circle (unselected) or warm ochre handprint splatter (selected!)
+		var bg := TextureRect.new()
+		bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		bg.texture = wheel_slot_bg_tex
+		bg.position = Vector2(-14, -14)
+		bg.size = Vector2(SLOT_SZ + 28, SLOT_SZ + 28)
+		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_child(bg)
+
+		var icon := TextureRect.new()
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon.texture = wheel_icon_textures.get(String(spec["id"]), null)
+		icon.position = Vector2(14, 10)
+		icon.size = Vector2(SLOT_SZ - 28, SLOT_SZ - 32)
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_child(icon)
+
+		# Small dark circular quantity badge at bottom of slot (exact match to screenshot!)
+		var badge := Panel.new()
+		var sb_b := StyleBoxFlat.new()
+		sb_b.bg_color = Color(0.05, 0.04, 0.04, 0.90)
+		sb_b.border_color = Color(0.95, 0.92, 0.86, 0.92)
+		sb_b.set_border_width_all(2)
+		sb_b.set_corner_radius_all(16)
+		badge.add_theme_stylebox_override("panel", sb_b)
+		badge.position = Vector2(SLOT_SZ * 0.5 - 16, SLOT_SZ - 30)
+		badge.size = Vector2(32, 30)
+		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_child(badge)
+
+		var cnt_lbl := Label.new()
+		cnt_lbl.text = "0"
+		cnt_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cnt_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		cnt_lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+		cnt_lbl.add_theme_font_size_override("font_size", 14)
+		cnt_lbl.add_theme_color_override("font_color", Color(1.0, 0.98, 0.92))
+		cnt_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		badge.add_child(cnt_lbl)
+
+		wheel_slot_nodes.append({
+			"id": String(spec["id"]),
+			"slot": slot,
+			"bg": bg,
+			"icon": icon,
+			"badge": badge,
+			"count_lbl": cnt_lbl,
+			"center_rel": slot_center,
+		})
+
+	# Floating top-right Craft / Action cluster (exact position beside wheel like screenshot!)
+	wheel_craft_panel = VBoxContainer.new()
+	wheel_craft_panel.position = Vector2(124, -226)
+	wheel_craft_panel.add_theme_constant_override("separation", 6)
+	wheel_craft_panel.mouse_filter = Control.MOUSE_FILTER_PASS
+	hub.add_child(wheel_craft_panel)
+
+	wheel_craft_btn = Button.new()
+	wheel_craft_btn.text = "[E / Chuột phải] CHẾ TẠO"
+	wheel_craft_btn.add_theme_font_size_override("font_size", 15)
+	var sb_btn := StyleBoxFlat.new()
+	sb_btn.bg_color = Color(0.10, 0.08, 0.06, 0.86)
+	sb_btn.border_color = Color(0.95, 0.72, 0.28, 0.92)
+	sb_btn.set_border_width_all(2)
+	sb_btn.set_content_margin_all(7)
+	sb_btn.set_corner_radius_all(5)
+	wheel_craft_btn.add_theme_stylebox_override("normal", sb_btn)
+	wheel_craft_btn.add_theme_stylebox_override("hover", sb_btn)
+	wheel_craft_btn.add_theme_stylebox_override("pressed", sb_btn)
+	wheel_craft_btn.pressed.connect(_on_wheel_craft_button_pressed)
+	wheel_craft_panel.add_child(wheel_craft_btn)
+
+	wheel_req_box = VBoxContainer.new()
+	wheel_req_box.add_theme_constant_override("separation", 4)
+	wheel_req_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wheel_craft_panel.add_child(wheel_req_box)
+
+	wheel_hint_label = Label.new()
+	wheel_hint_label.text = "[Chuột trái] Dùng / Cầm  |  [E] Chế tạo"
+	wheel_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wheel_hint_label.position = Vector2(-260, 244)
+	wheel_hint_label.size = Vector2(520, 26)
+	wheel_hint_label.add_theme_font_size_override("font_size", 14)
+	wheel_hint_label.add_theme_color_override("font_color", Color(0.96, 0.92, 0.84, 0.92))
+	wheel_hint_label.add_theme_color_override("font_outline_color", Color(0.04, 0.03, 0.02, 0.9))
+	wheel_hint_label.add_theme_constant_override("outline_size", 4)
+	wheel_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hub.add_child(wheel_hint_label)
+
+
+func toggle_inventory_wheel(force_state: int = -1) -> void:
+	if wheel_root == null or player == null:
+		return
+	var target_open: bool = (not wheel_open) if force_state == -1 else (force_state == 1)
+	if target_open and (bool(player.get("is_skinning")) or bool(player.get("is_dead"))):
+		return
+	wheel_open = target_open
+	wheel_root.visible = wheel_open
+	player.set("is_wheel_open", wheel_open)
+	if wheel_open:
+		player.set("is_aiming", false)
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		Engine.time_scale = 0.22
+		if crosshair_root != null:
+			crosshair_root.visible = false
+		_refresh_radial_wheel()
+	else:
+		Engine.time_scale = 1.0
+		if crosshair_root != null:
+			crosshair_root.visible = true
+		if bool(player.get("mouse_locked")):
+			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+
+
+func _refresh_radial_wheel() -> void:
+	if player == null or wheel_root == null:
+		return
+	for i in range(wheel_slot_nodes.size()):
+		var sn: Dictionary = wheel_slot_nodes[i]
+		var id: String = String(sn["id"])
+		var cnt: int = int(player.call("get_item_count", id))
+		(sn["count_lbl"] as Label).text = str(cnt)
+		var is_sel: bool = (i == wheel_selected_idx)
+		var bg := sn["bg"] as TextureRect
+		bg.texture = wheel_select_bg_tex if is_sel else wheel_slot_bg_tex
+		var slot := sn["slot"] as Control
+		slot.scale = Vector2(1.12, 1.12) if is_sel else Vector2(1.0, 1.0)
+		var icon := sn["icon"] as TextureRect
+		icon.modulate = Color(1.0, 1.0, 1.0, 1.0) if (cnt > 0 or is_sel) else Color(0.62, 0.60, 0.56, 0.78)
+
+	var sel_spec: Dictionary = WHEEL_ITEMS[wheel_selected_idx]
+	var sel_id: String = String(sel_spec["id"])
+	wheel_banner_label.text = String(sel_spec["name"])
+
+	# Rebuild crisp ingredient list on top-right beside the wheel!
+	for ch in wheel_req_box.get_children():
+		ch.queue_free()
+
+	var rec: Dictionary = sel_spec["recipe"]
+	if not rec.is_empty():
+		var can_make: bool = bool(player.call("can_craft", sel_id))
+		wheel_craft_panel.visible = true
+		wheel_craft_btn.text = "[E / Chuột phải] CHẾ TẠO"
+		wheel_craft_btn.disabled = not can_make
+		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if can_make else Color(0.75, 0.62, 0.58, 0.85)
+		for req_id in rec.keys():
+			var need: int = int(rec[req_id])
+			var have: int = int(player.call("get_item_count", String(req_id)))
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 8)
+			var r_ic := TextureRect.new()
+			r_ic.texture = wheel_icon_textures.get(String(req_id), null)
+			r_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			r_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			r_ic.custom_minimum_size = Vector2(36, 36)
+			row.add_child(r_ic)
+			var r_lbl := Label.new()
+			r_lbl.text = "%s\n%d / %d" % [String(ITEM_NAMES.get(String(req_id), req_id)).to_upper(), have, need]
+			r_lbl.add_theme_font_size_override("font_size", 14)
+			r_lbl.add_theme_color_override("font_color", Color(0.46, 0.96, 0.44) if have >= need else Color(1.0, 0.42, 0.36))
+			r_lbl.add_theme_color_override("font_outline_color", Color(0.04, 0.03, 0.02, 0.92))
+			r_lbl.add_theme_constant_override("outline_size", 4)
+			row.add_child(r_lbl)
+			wheel_req_box.add_child(row)
+	elif sel_id == "meat":
+		var meat_c: int = int(player.call("get_item_count", "meat"))
+		wheel_craft_panel.visible = true
+		wheel_craft_btn.text = "ĂN THỊT (+40 HP)"
+		wheel_craft_btn.disabled = meat_c <= 0
+		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if meat_c > 0 else Color(0.75, 0.62, 0.58, 0.85)
+	elif sel_id == "mat":
+		var is_night_now: bool = (time_of_day >= 18.5 or time_of_day < 6.0)
+		wheel_craft_panel.visible = true
+		wheel_craft_btn.text = "NGỦ TỚI SÁNG (07:00)" if is_night_now else "CHỈ NGỦ BAN ĐÊM"
+		wheel_craft_btn.disabled = not is_night_now
+		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if is_night_now else Color(0.72, 0.66, 0.58, 0.82)
+	else:
+		wheel_craft_panel.visible = false
+
+
+func _on_wheel_craft_button_pressed() -> void:
+	_trigger_wheel_secondary_action()
+
+
+func use_sleeping_mat() -> bool:
+	if player == null or bool(player.get("is_dead")):
+		return false
+	if bool(player.get("is_swimming")):
+		show_toast("LÊN BỜ ĐỂ TRẢI CHIẾU!", Color(1.0, 0.62, 0.34))
+		return false
+	if game_flow != null and int(game_flow.get("threat_state")) == 2:
+		show_toast("KHÔNG THỂ NGỦ KHI ĐANG GIAO CHIẾN!", Color(1.0, 0.38, 0.28))
+		return false
+	var is_night_now: bool = (time_of_day >= 18.5 or time_of_day < 6.0)
+	if not is_night_now:
+		show_toast("CHỈ DÙNG CHIẾU NGỦ VÀO BAN ĐÊM!", Color(1.0, 0.82, 0.44))
+		return false
+
+	# Sleep through the night -> bright dawn 07:00 + full HP + Regional Dawn Respawn!
+	toggle_inventory_wheel(0)
+	time_of_day = 7.0
+	cur_night_factor = 0.0
+	player.set("player_hp", float(player.get("player_max_hp")))
+	if sleep_fade_rect != null:
+		sleep_fade_rect.visible = true
+		sleep_fade_rect.color = Color(0.02, 0.02, 0.03, 0.96)
+		sleep_fade_timer = 1.05
+	if wildlife_director != null and wildlife_director.has_method("reset_player_hostility"):
+		wildlife_director.call("reset_player_hostility")
+	var revived: int = 0
+	if game_flow != null:
+		game_flow.set("prev_time_of_day", 7.0)
+		if game_flow.has_method("on_dawn_respawn"):
+			revived = int(game_flow.call("on_dawn_respawn", player.global_position, 215.0, false))
+	if revived > 0:
+		show_toast("BÌNH MINH — HỒI ĐẦY MÁU & KHU VỰC ĐÃ HỒI SINH!", Color(1.0, 0.90, 0.52))
+	else:
+		show_toast("TRỜI ĐÃ SÁNG — HỒI ĐẦY MÁU!", Color(1.0, 0.90, 0.52))
+	return true
+
+
+func _trigger_wheel_primary_action() -> void:
+	if player == null:
+		return
+	var spec: Dictionary = WHEEL_ITEMS[wheel_selected_idx]
+	var id: String = String(spec["id"])
+	if id == "meat":
+		player.call("eat_meat")
+		_refresh_radial_wheel()
+		return
+	if id == "mat":
+		use_sleeping_mat()
+		return
+	var wmode: int = int(spec["weapon_mode"])
+	if wmode >= 0:
+		player.call("_equip_weapon", wmode)
+		toggle_inventory_wheel(0)
+
+
+func _trigger_wheel_secondary_action() -> void:
+	if player == null:
+		return
+	var spec: Dictionary = WHEEL_ITEMS[wheel_selected_idx]
+	var id: String = String(spec["id"])
+	if id == "meat":
+		player.call("eat_meat")
+	elif id == "mat":
+		use_sleeping_mat()
+		return
+	elif not (spec["recipe"] as Dictionary).is_empty():
+		player.call("craft_item", id)
+	_refresh_radial_wheel()
+
+
+func _on_wheel_gui_input(event: InputEvent) -> void:
+	if not wheel_open:
+		return
+	if event is InputEventMouseMotion:
+		var vp_center: Vector2 = get_viewport().get_visible_rect().size * 0.5
+		var rel: Vector2 = (event as InputEventMouseMotion).position - vp_center
+		if rel.length() > 38.0:
+			var best_i: int = wheel_selected_idx
+			var best_d2: float = INF
+			for i in range(wheel_slot_nodes.size()):
+				var c: Vector2 = wheel_slot_nodes[i]["center_rel"]
+				var d2: float = rel.distance_squared_to(c)
+				if d2 < best_d2:
+					best_d2 = d2
+					best_i = i
+			if best_i != wheel_selected_idx:
+				wheel_selected_idx = best_i
+				_refresh_radial_wheel()
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			_trigger_wheel_primary_action()
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			_trigger_wheel_secondary_action()
+
+
+# ==============================================================================
+# COLLECTIBLE STONE & BRANCH PICKUPS ACROSS THE 1 KM MAP
+# ==============================================================================
+
+func _register_existing_loot_node(mi: MeshInstance3D) -> void:
+	var mname: String = String(mi.name)
+	var is_branch: bool = ("Branch" in mname)
+	var item_id: String = "branch" if is_branch else "stone"
+	world_pickups.append({
+		"node": mi,
+		"item_id": item_id,
+		"label": "Cành cây" if is_branch else "Đá cuội",
+		"pos": mi.global_position,
+	})
+
+
+func _spawn_world_pickups() -> void:
+	var rock_ps := load("res://assets/props/loot_rock.glb") as PackedScene if ResourceLoader.exists("res://assets/props/loot_rock.glb") else null
+	var branch_ps := load("res://assets/props/loot_branch.glb") as PackedScene if ResourceLoader.exists("res://assets/props/loot_branch.glb") else null
+	if rock_ps == null and branch_ps == null:
+		return
+
+	var pickup_root := Node3D.new()
+	pickup_root.name = "WorldPickups"
+	add_child(pickup_root)
+	pickup_root_node = pickup_root
+	pickup_rock_ps = rock_ps
+	pickup_branch_ps = branch_ps
+
+	# 1. Guaranteed visible starter cluster right along Spawn & Oros Village trail!
+	var starter := [
+		["stone",  Vector2(108.5, 92.5)],
+		["branch", Vector2(111.8, 91.2)],
+		["stone",  Vector2(106.2, 94.0)],
+		["branch", Vector2(114.0, 93.8)],
+		["stone",  Vector2(112.5, 86.0)],
+		["branch", Vector2(107.0, 88.5)],
+		["stone",  Vector2(102.0, 94.5)],
+		["branch", Vector2(118.0, 94.0)],
+		["stone",  Vector2(116.5, 82.0)],
+		["branch", Vector2(103.5, 81.0)],
+		["stone",  Vector2(110.0, 102.0)],
+		["branch", Vector2(105.0, 101.0)],
+		["stone",  Vector2(92.0, 93.0)],
+		["branch", Vector2(128.0, 93.0)],
+		["stone",  Vector2(114.0, 74.0)],
+		["branch", Vector2(106.0, 75.5)],
+	]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 424242
+	for st in starter:
+		var item_id: String = st[0]
+		var p2: Vector2 = st[1]
+		var gy: float = _ground_height_at(p2.x, p2.y, 27.5)
+		_place_pickup(pickup_root, rock_ps, branch_ps, item_id, Vector3(p2.x, gy, p2.y), rng)
+
+	# 2. Scatter ~210 stones & branches organically across the entire playable 1km valley!
+	var placed: int = 0
+	var attempts: int = 0
+	while placed < 210 and attempts < 900:
+		attempts += 1
+		var rx: float = rng.randf_range(-430.0, 430.0)
+		var rz: float = rng.randf_range(-430.0, 430.0)
+		var winfo: Dictionary = get_water_info(Vector3(rx, 0.0, rz))
+		if float(winfo["y"]) > -900.0:
+			continue
+		var gy: float = _ground_height_at(rx, rz, -100.0)
+		if gy < 10.4 or gy > 72.0:
+			continue
+		var iid: String = "branch" if (placed % 2 == 0) else "stone"
+		_place_pickup(pickup_root, rock_ps, branch_ps, iid, Vector3(rx, gy, rz), rng)
+		placed += 1
+	print("WORLD PICKUPS READY: total=", world_pickups.size())
+
+
+func _place_pickup(parent: Node3D, rock_ps: PackedScene, branch_ps: PackedScene, item_id: String, pos: Vector3, rng: RandomNumberGenerator) -> void:
+	var ps: PackedScene = branch_ps if item_id == "branch" else rock_ps
+	if ps == null:
+		return
+	var inst := ps.instantiate() as Node3D
+	inst.name = "Pickup_%s_%d" % [item_id, world_pickups.size()]
+	inst.position = pos + Vector3(0.0, 0.04 if item_id == "stone" else 0.05, 0.0)
+	inst.rotation_degrees = Vector3(
+		rng.randf_range(-4.0, 4.0),
+		rng.randf_range(0.0, 360.0),
+		rng.randf_range(-4.0, 4.0)
+	)
+	var scl: float = rng.randf_range(1.45, 1.85) if item_id == "stone" else rng.randf_range(1.25, 1.55)
+	inst.scale = Vector3.ONE * scl
+	_apply_ps1_materials_recursive(inst)
+	# Subtle warm rim brighten so collectible stones & branches read effortlessly against grass/dirt!
+	var stack: Array[Node] = [inst]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.visibility_range_end = 72.0
+			for si in range(mi.mesh.get_surface_count() if mi.mesh != null else 0):
+				var mat := mi.get_active_material(si)
+				if mat is StandardMaterial3D:
+					var sm := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+					sm.emission_enabled = true
+					sm.emission = Color(0.95, 0.85, 0.62) if item_id == "branch" else Color(0.84, 0.84, 0.78)
+					sm.emission_energy_multiplier = 0.22
+					mi.set_surface_override_material(si, sm)
+	parent.add_child(inst)
+	world_pickups.append({
+		"node": inst,
+		"item_id": item_id,
+		"label": "Cành cây" if item_id == "branch" else "Đá cuội",
+		"pos": inst.global_position,
+	})
+
+
+func _update_interact_prompt() -> void:
+	active_interact = {}
+	if player == null or wheel_open or bool(player.get("is_skinning")) or bool(player.get("is_dead")) or bool(player.get("is_swimming")) or bool(player.get("is_resting")):
+		if interact_label != null:
+			interact_label.visible = false
+		return
+
+	var ppos: Vector3 = player.global_position
+	var cam := player.get("camera") as Camera3D
+	var eye: Vector3 = cam.global_position if cam != null else (ppos + Vector3(0.0, 1.6, 0.0))
+	var fwd: Vector3 = (-cam.global_transform.basis.z).normalized() if cam != null else Vector3.FORWARD
+
+	# Priority 1: Outpost Campfire lighting / Campfire Rest (never blocked by dead beasts lying nearby!)
+	if game_flow != null and game_flow.has_method("get_campfire_interact_candidate"):
+		var cf_info: Dictionary = game_flow.call("get_campfire_interact_candidate", ppos)
+		if not cf_info.is_empty():
+			active_interact = cf_info
+
+	# Priority 1.5: Dead unskinned animal carcass (Skin for Meat!)
+	if active_interact.is_empty():
+		var best_skin_score: float = 999.0
+		for node in get_tree().get_nodes_in_group("demo_mobs"):
+			if not (node is Node3D):
+				continue
+			var mob := node as Node3D
+			if not bool(mob.get_meta("is_dead", false)) or bool(mob.get_meta("skinned", false)):
+				continue
+			var meat_y: int = int(mob.get_meta("meat_yield", 0))
+			if meat_y <= 0:
+				continue
+			var d: float = ppos.distance_to(mob.global_position)
+			if d <= 3.8 and d < best_skin_score:
+				best_skin_score = d
+				var m_name: String = String(mob.get_meta("display_name", "thú rừng"))
+				active_interact = {
+					"kind": "skin",
+					"target": mob,
+					"label": "[E] Xẻ thịt %s (+%d Thịt)" % [m_name, meat_y],
+				}
+
+	# Priority 2: Stuck thrown Spear / Knife
+	if active_interact.is_empty():
+		var projs: Array = player.get("projectiles")
+		var best_pd: float = 3.2
+		for pr in projs:
+			if not is_instance_valid(pr):
+				continue
+			var pn := pr as Node3D
+			if not bool(pn.get_meta("stuck", false)):
+				continue
+			var pid: String = String(pn.get_meta("pickup_id", ""))
+			if pid != "spear" and pid != "knife":
+				continue
+			var dp: float = ppos.distance_to(pn.global_position)
+			if dp < best_pd:
+				best_pd = dp
+				active_interact = {
+					"kind": "projectile",
+					"target": pn,
+					"pickup_id": pid,
+					"label": "[E] Nhặt lại %s" % String(ITEM_NAMES.get(pid, pid)),
+				}
+
+	# Priority 3: Nearby ground Stone / Branch pickup
+	if active_interact.is_empty():
+		var best_score: float = 999.0
+		var best_idx: int = -1
+		for i in range(world_pickups.size()):
+			var pk: Dictionary = world_pickups[i]
+			var n: Variant = pk["node"]
+			if not is_instance_valid(n):
+				continue
+			var wp: Vector3 = (n as Node3D).global_position
+			var d: float = ppos.distance_to(wp)
+			if d <= 3.2:
+				var dir_to: Vector3 = (wp - eye).normalized()
+				var aim_bias: float = (1.0 - maxf(0.0, fwd.dot(dir_to))) * 1.4
+				var score: float = d + aim_bias
+				if score < best_score:
+					best_score = score
+					best_idx = i
+		if best_idx >= 0:
+			var best_pk: Dictionary = world_pickups[best_idx]
+			active_interact = {
+				"kind": "pickup",
+				"idx": best_idx,
+				"target": best_pk["node"],
+				"pickup_id": String(best_pk["item_id"]),
+				"label": "[E] Nhặt %s" % String(best_pk["label"]),
+			}
+
+	if interact_label != null:
+		interact_label.visible = not active_interact.is_empty()
+		if interact_label.visible:
+			interact_label.text = String(active_interact["label"])
+
+
+func try_interact() -> bool:
+	if player == null or wheel_open or bool(player.get("is_skinning")):
+		return false
+	_update_interact_prompt()
+	if active_interact.is_empty():
+		return false
+	var kind: String = String(active_interact["kind"])
+	if kind == "skin":
+		var mob: Node3D = active_interact["target"]
+		player.call("start_skinning", mob)
+		return true
+	elif kind == "campfire_capture" or kind == "campfire_rest" or kind == "campfire_combat_blocked":
+		if game_flow != null and game_flow.has_method("handle_campfire_interact"):
+			return bool(game_flow.call("handle_campfire_interact", active_interact))
+		return false
+	elif kind == "campfire_locked":
+		show_toast(String(active_interact["label"]), Color(1.0, 0.54, 0.30))
+		return true
+	elif kind == "projectile":
+		var pn: Node3D = active_interact["target"]
+		var pid: String = String(active_interact["pickup_id"])
+		if is_instance_valid(pn):
+			var projs: Array = player.get("projectiles")
+			projs.erase(pn)
+			player.call("_free_projectile", pn)
+			player.call("add_item", pid, 1)
+			show_toast("+1 %s" % String(ITEM_NAMES.get(pid, pid)), Color(0.84, 0.96, 0.72))
+			return true
+	elif kind == "pickup":
+		var idx: int = int(active_interact["idx"])
+		var target_n: Node3D = active_interact["target"]
+		var pid2: String = String(active_interact["pickup_id"])
+		if is_instance_valid(target_n):
+			target_n.queue_free()
+		if idx >= 0 and idx < world_pickups.size():
+			world_pickups.remove_at(idx)
+		player.call("add_item", pid2, 1)
+		show_toast("+1 %s" % String(ITEM_NAMES.get(pid2, pid2)), Color(0.95, 0.92, 0.74))
+		return true
+	return false
 
 
 func _biome_name_at(pos: Vector3) -> String:
@@ -1595,10 +3028,18 @@ func _biome_name_at(pos: Vector3) -> String:
 func _update_crosshair(aiming: bool, stance_id: int) -> void:
 	if crosshair_dot == null or crosshair_ticks.size() < 4:
 		return
+	var hm_t: float = float(player.get("hit_marker_timer")) if player != null else 0.0
+	var hm_kill: bool = bool(player.get("hit_marker_kill")) if player != null else false
+	var hm_hs: bool = bool(player.get("hit_marker_headshot")) if player != null else false
 	var gap: float = 6.0 if aiming else (9.0 if stance_id == 2 else (11.0 if stance_id == 1 else 14.0))
 	var tick_len: float = 9.0 if aiming else 6.0
 	var thick: float = 2.0
 	var col: Color = Color(1.0, 0.80, 0.30, 1.0) if aiming else Color(1.0, 0.96, 0.84, 0.85)
+	if hm_t > 0.0:
+		col = Color(1.0, 0.20, 0.16, 1.0) if hm_kill else (Color(1.0, 0.44, 0.16, 1.0) if hm_hs else Color(1.0, 0.76, 0.22, 1.0))
+		gap = 3.5 if (hm_kill or hm_hs) else 4.5
+		tick_len = 13.0 if (hm_kill or hm_hs) else 11.0
+		thick = 2.8 if (hm_kill or hm_hs) else 2.5
 	crosshair_dot.color = col
 	# Top, Bottom, Left, Right ticks
 	crosshair_ticks[0].position = Vector2(-thick * 0.5, -gap - tick_len)
@@ -1952,6 +3393,44 @@ func _update_biome_atmosphere(pos: Vector3, delta: float) -> void:
 			star_mat.albedo_color = Color(1.0, 1.0, 1.0, star_vis * 0.88)
 
 
+func _update_world_vfx_lod(ppos: Vector3) -> void:
+	# 1. Distance-cull OmniLight3Ds (only keep 1-2 campfires near player active on GPU!)
+	for fl in flicker_lights:
+		var ol: OmniLight3D = fl["light"]
+		if is_instance_valid(ol):
+			var d2: float = ppos.distance_squared_to(ol.global_position)
+			ol.visible = (d2 <= 78.0 * 78.0)
+
+	# 2. Distance-cull campfire embers, smoke & non-pyre flame meshes
+	for cf in campfire_entries:
+		if not bool(cf.get("is_lit", false)):
+			continue
+		var cpos: Vector3 = cf["pos"]
+		var d2: float = ppos.distance_squared_to(cpos)
+		var is_pyre_cf: bool = bool(cf.get("is_pyre", false))
+		var flame_vis: bool = (d2 <= (195.0 * 195.0 if is_pyre_cf else 112.0 * 112.0))
+		var part_vis: bool = (d2 <= (145.0 * 145.0 if is_pyre_cf else 96.0 * 96.0))
+		for f in (cf.get("flames", []) as Array):
+			if is_instance_valid(f):
+				(f as Node3D).visible = flame_vis
+		var emb: Variant = cf.get("embers", null)
+		if emb is CPUParticles3D and is_instance_valid(emb):
+			(emb as CPUParticles3D).visible = part_vis
+			(emb as CPUParticles3D).emitting = part_vis
+		var smk: Variant = cf.get("smoke", null)
+		if smk is CPUParticles3D and is_instance_valid(smk):
+			(smk as CPUParticles3D).visible = part_vis
+			(smk as CPUParticles3D).emitting = part_vis
+
+	# 3. Distance-cull Zone Snowfall particles when away from Glacier Canyon
+	for zp in zone_particles:
+		if is_instance_valid(zp):
+			var zd2: float = ppos.distance_squared_to(zp.global_position)
+			var active_z: bool = (zd2 <= 125.0 * 125.0)
+			zp.visible = active_z
+			zp.emitting = active_z
+
+
 func _process(delta: float) -> void:
 	fire_time += delta
 	if not time_paused:
@@ -1960,33 +3439,21 @@ func _process(delta: float) -> void:
 	var night_range_boost: float = lerpf(1.0, 1.42, cur_night_factor)
 	for fl in flicker_lights:
 		var ol: OmniLight3D = fl["light"]
-		if is_instance_valid(ol):
+		if is_instance_valid(ol) and ol.visible:
 			var ph: float = float(fl["phase"])
 			var wave: float = 0.88 + 0.09 * sin(fire_time * 7.4 + ph) + 0.05 * sin(fire_time * 16.8 + ph * 2.1) + 0.03 * cos(fire_time * 27.3 + ph)
 			ol.light_energy = float(fl["base_energy"]) * wave * night_fire_boost
 			ol.omni_range = float(fl.get("base_range", 24.0)) * night_range_boost
 	if player == null:
 		return
-	var stance_lbl: String = String(player.get("current_stance_label"))
+	var p: Vector3 = player.global_position
+	vfx_lod_timer -= delta
+	if vfx_lod_timer <= 0.0:
+		vfx_lod_timer = 0.25
+		_update_world_vfx_lod(p)
 	var aiming: bool = bool(player.get("is_aiming"))
 	var stance_id: int = int(player.get("stance"))
-	var is_fp: bool = bool(player.get("is_first_person"))
-	var view_lbl: String = "1P" if is_fp else "3P"
 	var is_swim: bool = bool(player.get("is_swimming"))
-	var is_uw_hud: bool = bool(player.get("is_underwater"))
-	var aim_tag: String = " | ĐANG NGẮM (Chuột trái ném!)" if aiming else ""
-	var swim_tag: String = " (Đang lặn)" if is_uw_hud else (" (Đang bơi)" if is_swim else "")
-	anim_label.text = "Góc nhìn: %s | Tư thế: %s%s | Anim: %s" % [view_lbl, stance_lbl, swim_tag, String(player.get("current_anim_name"))]
-	if is_swim:
-		weapon_label.text = "Vũ khí: Tay không (Đang cất khi bơi — Space nổi / Ctrl lặn)"
-	else:
-		weapon_label.text = "Vũ khí: %s%s" % [String(player.get("current_weapon_label")), aim_tag]
-	if time_label != null:
-		var hh: int = int(floor(time_of_day)) % 24
-		var mm: int = int(floor((time_of_day - floor(time_of_day)) * 60.0)) % 60
-		var pause_tag: String = " [ĐÃ DỪNG]" if time_paused else ""
-		time_label.text = "Thời gian: %02d:%02d — %s%s ([N] đổi buổi | [B] dừng)" % [hh, mm, _time_phase_name(time_of_day), pause_tag]
-	var p: Vector3 = player.global_position
 	cur_water_type = String(player.get("water_type"))
 	_update_biome_atmosphere(p, delta)
 	var in_cover: bool = (not is_swim) and (stance_id >= 1) and _is_pos_in_stealth_grass(p.x, p.z)
@@ -1995,16 +3462,70 @@ func _process(delta: float) -> void:
 		player.set_meta("in_stealth_cover", in_cover)
 		if stealth_vignette != null:
 			stealth_vignette.visible = in_cover
-		if stealth_label != null:
-			stealth_label.visible = in_cover
-	var fast_on: bool = bool(player.get("fast_explore_mode"))
-	var fast_tag: String = " | [F] Tốc độ x4: BẬT" if fast_on else ""
-	status_label.text = "Khu vực: %s (X:%.0f, Z:%.0f)%s | [M] khóa chuột" % [_biome_name_at(p), p.x, p.z, fast_tag]
+	if fc_health_bar != null:
+		fc_health_bar.call("set_health", float(player.get("player_hp")), float(player.get("player_max_hp")))
+	if takedown_label != null:
+		var td_cand: Variant = player.get("takedown_candidate")
+		var show_td: bool = (td_cand != null and is_instance_valid(td_cand) and not wheel_open and not bool(player.get("is_takedown")))
+		takedown_label.visible = show_td
+		if show_td:
+			takedown_label.modulate.a = 0.78 + 0.22 * sin(fire_time * 9.0)
+	if sleep_fade_timer > 0.0 and sleep_fade_rect != null:
+		var raw_dt_s: float = delta / maxf(Engine.time_scale, 0.01)
+		sleep_fade_timer = maxf(0.0, sleep_fade_timer - raw_dt_s)
+		sleep_fade_rect.color.a = clampf(sleep_fade_timer / 0.85, 0.0, 0.96)
+		if sleep_fade_timer <= 0.0:
+			sleep_fade_rect.visible = false
+	if toast_timer > 0.0 and toast_label != null:
+		var raw_dt: float = delta / maxf(Engine.time_scale, 0.01)
+		toast_timer -= raw_dt
+		toast_label.modulate.a = clampf(toast_timer / 0.55, 0.0, 1.0)
+		if toast_timer <= 0.0:
+			toast_label.visible = false
+	if hurt_flash_timer > 0.0 and hurt_flash_panel != null:
+		var raw_dt_h: float = delta / maxf(Engine.time_scale, 0.01)
+		hurt_flash_timer = maxf(0.0, hurt_flash_timer - raw_dt_h)
+		hurt_flash_panel.modulate.a = clampf(hurt_flash_timer / 0.40, 0.0, 1.0)
+		if hurt_flash_timer <= 0.0:
+			hurt_flash_panel.visible = false
+	if wildlife_manual_timer > 0.0:
+		wildlife_manual_timer = maxf(0.0, wildlife_manual_timer - delta)
+	elif wildlife_director != null:
+		wildlife_director.call("update_wildlife", delta)
+	if skin_bar_root != null and skin_bar_fill != null:
+		var carving: bool = bool(player.get("is_skinning"))
+		skin_bar_root.visible = carving
+		if carving:
+			var prog: float = clampf(float(player.get("skin_timer")) / 1.65, 0.0, 1.0)
+			skin_bar_fill.size.x = 256.0 * prog
+	interact_prompt_timer -= delta
+	if interact_prompt_timer <= 0.0:
+		interact_prompt_timer = 0.08
+		_update_interact_prompt()
 	_update_crosshair(aiming, stance_id)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
+		if game_flow != null and game_flow.has_method("is_resting") and bool(game_flow.call("is_resting")):
+			game_flow.call("handle_rest_key", event.keycode)
+			get_viewport().set_input_as_handled()
+			return
+		if event.keycode == KEY_TAB or event.keycode == KEY_Q:
+			toggle_inventory_wheel()
+			get_viewport().set_input_as_handled()
+			return
+		elif wheel_open:
+			if event.keycode == KEY_ESCAPE:
+				toggle_inventory_wheel(0)
+				get_viewport().set_input_as_handled()
+			elif event.keycode == KEY_E:
+				_trigger_wheel_secondary_action()
+				get_viewport().set_input_as_handled()
+			elif event.keycode == KEY_ENTER or event.keycode == KEY_SPACE:
+				_trigger_wheel_primary_action()
+				get_viewport().set_input_as_handled()
+			return
 		if event.keycode == KEY_F1 and help_panel != null:
 			help_panel.visible = not help_panel.visible
 		elif event.keycode == KEY_G and player != null:
@@ -2029,6 +3550,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_T:
 			mob_mode_idx = (mob_mode_idx + 1) % mob_anim_modes.size()
 			var mname: String = mob_anim_modes[mob_mode_idx]
+			wildlife_manual_timer = 5.0
 			for ap in mob_anim_players:
 				if is_instance_valid(ap):
 					if ap.has_animation(mname):
@@ -2037,8 +3559,79 @@ func _unhandled_input(event: InputEvent) -> void:
 						ap.play("Idle", 0.14)
 					elif mname == "Charge" and ap.has_animation("Attack"):
 						ap.play("Attack", 0.14)
+			for we in wildlife_entries:
+				we["cur_anim"] = mname
 			if status_label != null:
-				status_label.text = "Animation thú [T]: %s | [M] khóa chuột | [F1] hướng dẫn" % mname
+				status_label.text = "Animation thú [T]: %s | [Y] anim địch | [F1] hướng dẫn" % mname
+		elif event.keycode == KEY_Y:
+			enemy_mode_idx = (enemy_mode_idx + 1) % enemy_anim_modes.size()
+			var ename: String = enemy_anim_modes[enemy_mode_idx]
+			if game_flow != null and game_flow.has_method("pause_enemy_ai"):
+				game_flow.call("pause_enemy_ai", 5.0)
+			for item in enemy_anim_players:
+				var ap: AnimationPlayer = item["ap"]
+				var kind: String = String(item["kind"])
+				if not is_instance_valid(ap):
+					continue
+				var target_anim: String = ename
+				if kind == "warrior":
+					if ename == "Idle":
+						target_anim = "Spear_Idle"
+					elif ename == "Walk":
+						target_anim = "Spear_Walk"
+					elif ename == "Run":
+						target_anim = "Spear_Run"
+					elif ename == "Club_Smash":
+						target_anim = "Spear_Thrust"
+					elif ename == "Club_Swing":
+						target_anim = "Knife_Slash"
+				elif kind == "tanker":
+					if ename == "Idle":
+						target_anim = "Club_Idle"
+					elif ename == "Walk":
+						target_anim = "Club_Walk"
+					elif ename == "Run":
+						target_anim = "Club_Run"
+				if ap.has_animation(target_anim):
+					ap.play(target_anim, 0.12)
+				elif ap.has_animation("Idle"):
+					ap.play("Idle", 0.12)
+			if status_label != null:
+				status_label.text = "Animation địch [Y]: %s (Tanker đập chùy / Raider đánh lao)" % ename
+
+
+# ==============================================================================
+# LIVING WILDLIFE ECOSYSTEM AI:
+#   - Predators (Sabertooth, Mountain Lion, Bear): stalk, chase & POUNCE (roaring
+#     open jaw!) any nearby Mountain Goat — killing it into a skinnable carcass!
+#   - Prey (Mountain Goat): calmly grazes & flees when a predator approaches!
+#   - Neutral Giants (Mammoth, Rhino): calmly GRAZE; ONLY retaliate & charge back
+#     if attacked by the player (or another beast)!
+# ==============================================================================
+
+func on_player_hurt(amount: float, attacker_name: String) -> void:
+	if hurt_flash_panel != null:
+		hurt_flash_panel.visible = true
+		hurt_flash_panel.modulate.a = 1.0
+		hurt_flash_timer = 0.40
+	show_toast("Bị %s tấn công! (-%.0f HP)" % [attacker_name, amount], Color(1.0, 0.34, 0.28))
+
+
+func on_player_died(attacker_name: String = "Kẻ địch") -> void:
+	if game_flow != null and game_flow.has_method("on_player_died"):
+		game_flow.call("on_player_died", attacker_name)
+
+
+func request_player_respawn(from_death: bool = false) -> void:
+	if game_flow != null and game_flow.has_method("respawn_player"):
+		game_flow.call("respawn_player", from_death)
+	elif player != null:
+		player.call("_respawn")
+
+
+func on_mob_attacked(mob: Node3D, attacker: Node3D, died: bool) -> void:
+	if wildlife_director != null and wildlife_director.has_method("on_mob_attacked"):
+		wildlife_director.call("on_mob_attacked", mob, attacker, died)
 
 
 # ==============================================================================
@@ -2343,12 +3936,12 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 	# Build 6 distinct PS1 grass, leafy bush & wildflower species!
 	var species_names := ["tuft_low", "tall_stealth", "bush_twig", "reeds", "bush_leafy", "yellow_flowers"]
 	var meshes: Array[ArrayMesh] = [
-		_build_grass_clump_mesh(1.55, 0.82),
-		_build_grass_clump_mesh(1.85, 1.56),
-		_build_grass_clump_mesh(2.05, 1.72),
-		_build_grass_clump_mesh(1.55, 1.95),
-		_build_grass_clump_mesh(1.90, 1.38),
-		_build_grass_clump_mesh(1.05, 0.78),
+		_build_grass_clump_mesh(1.66, 0.86),
+		_build_grass_clump_mesh(1.98, 1.62),
+		_build_grass_clump_mesh(2.16, 1.78),
+		_build_grass_clump_mesh(1.64, 2.00),
+		_build_grass_clump_mesh(2.02, 1.44),
+		_build_grass_clump_mesh(1.12, 0.82),
 	]
 	var mats: Array[ShaderMaterial] = [
 		_make_ps1_grass_shader_mat(_generate_ps1_grass_texture("tuft_low", 501), 0.06),
@@ -2358,7 +3951,8 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 		_make_ps1_grass_shader_mat(_generate_ps1_leafy_bush_texture(505), 0.05),
 		_make_ps1_grass_shader_mat(_generate_ps1_yellow_flower_texture(506), 0.08),
 	]
-	var vis_ranges := [145.0, 190.0, 195.0, 185.0, 185.0, 140.0]
+	# Tighter distance cull (with 128m chunk half-extent +64m -> still visible ~130-165m into fog!)
+	var vis_ranges := [72.0, 98.0, 102.0, 94.0, 96.0, 68.0]
 
 	# 8x8 spatial chunk buckets across the 1024m x 1024m playable valley (128m per chunk!)
 	const GRID_N := 8
@@ -2375,7 +3969,7 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 	rng.seed = 20261222
 
 	var total_placed: int = 0
-	var sample_attempts: int = 120000
+	var sample_attempts: int = 86000
 	for _i in range(sample_attempts):
 		var ti: int = rng.randi() % tri_count
 		var i0: int = indices[ti * 3] if has_idx else (ti * 3)
@@ -2521,3 +4115,15 @@ func _is_pos_in_stealth_grass(px: float, pz: float) -> bool:
 					if (pt as Vector2).distance_squared_to(Vector2(px, pz)) <= 3.4:
 						return true
 	return false
+
+
+func _grass_density_at(px: float, pz: float) -> int:
+	var cx: int = int(floor(px * 0.25))
+	var cz: int = int(floor(pz * 0.25))
+	var cnt: int = 0
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var key := Vector2i(cx + dx, cz + dz)
+			if stealth_grass_grid.has(key):
+				cnt += (stealth_grass_grid[key] as Array).size()
+	return cnt

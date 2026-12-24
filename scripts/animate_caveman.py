@@ -904,6 +904,42 @@ def make_all_animations(arm):
         (1, sw_f_glide), (10, sw_f_catch), (19, sw_f_pull), (28, sw_f_recover), (37, sw_f_glide),
     ], end_frame=36))
 
+    # ------------------------------------------------------------------
+    # 13. Skinning (48f loop): Kneeling Far Cry Primal carcass carving!
+    #     Left hand braces hide low in front; Right hand draws knife in
+    #     3 crisp carving slices across the carcass!
+    # ------------------------------------------------------------------
+    sk_base = compose_pose(IDLE_BASE, {
+        "hips_loc": (0.0, 0.06, -0.34),
+        H: (26, 0, 0), S0: (24, 0, 0), S1: (22, 0, 0), S2: (18, 0, 0),
+        NK: (-10, 0, 0), HD: (-6, 0, 0),
+        "ik_l": (Vector(( 0.16, -0.44, 0.44)), Vector(( 0.80, 0.25, 0.55))),
+        "ik_r": (Vector((-0.26, -0.38, 0.62)), Vector((-0.82, 0.25, 0.48)), Vector((0.36, -0.82, -0.44)).normalized()),
+        LU: (-74, 8, 0), LL: (116, 0, 0), LFT: (32, 0, 0),
+        RU: (-48, -8, 0), RL: (106, 0, 0), RFT: (40, 0, 0),
+    })
+    sk_slice_a = compose_pose(sk_base, {
+        "hips_loc": (0.0, 0.02, -0.36),
+        S1: (26, 0, 8), S2: (24, 0, 10), HD: (-4, 0, -6),
+        "ik_l": (Vector(( 0.15, -0.46, 0.42)), Vector(( 0.80, 0.25, 0.55))),
+        "ik_r": (Vector(( 0.02, -0.52, 0.44)), Vector((-0.78, 0.30, 0.55)), Vector((0.64, -0.66, -0.39)).normalized()),
+    })
+    sk_lift = compose_pose(sk_base, {
+        "hips_loc": (0.0, 0.08, -0.32),
+        S1: (18, 0, -6), S2: (16, 0, -8), HD: (-8, 0, 4),
+        "ik_l": (Vector(( 0.17, -0.44, 0.45)), Vector(( 0.80, 0.25, 0.55))),
+        "ik_r": (Vector((-0.30, -0.34, 0.70)), Vector((-0.85, 0.20, 0.48)), Vector((0.28, -0.78, -0.56)).normalized()),
+    })
+    sk_slice_b = compose_pose(sk_base, {
+        "hips_loc": (0.0, 0.01, -0.37),
+        S1: (28, 0, 10), S2: (26, 0, 12), HD: (-4, 0, -8),
+        "ik_l": (Vector(( 0.14, -0.46, 0.42)), Vector(( 0.80, 0.25, 0.55))),
+        "ik_r": (Vector(( 0.05, -0.50, 0.43)), Vector((-0.75, 0.35, 0.55)), Vector((0.52, -0.74, -0.42)).normalized()),
+    })
+    actions.append(build_action(arm, "Skinning", [
+        (1, sk_base), (9, sk_slice_a), (18, sk_lift), (28, sk_slice_b), (38, sk_lift), (49, sk_base),
+    ], end_frame=48))
+
     return actions
 
 

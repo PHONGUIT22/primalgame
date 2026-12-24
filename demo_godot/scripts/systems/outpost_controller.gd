@@ -1,0 +1,324 @@
+extends Node
+
+# ==============================================================================
+# PRIMAL PS1 — TIER 1B: OUTPOST CONTROLLER STATE MACHINE
+# Per-outpost FSM:
+#   HOSTILE -> ALERTED -> CLEARED_UNLIT -> CAPTURED
+#   (and stealth clear: HOSTILE -> CLEARED_UNLIT -> CAPTURED!)
+# Manages Udam squad, patrol routes, unlit/lit campfire state, capture rewards
+# & checkpoint unlock. Scalable to additional valley camps in future phases.
+# ==============================================================================
+
+const UdamEnemyAIScript := preload("res://scripts/ai/udam_enemy_ai.gd")
+
+signal outpost_state_changed(outpost: Node, old_state: int, new_state: int)
+signal outpost_captured(outpost: Node)
+
+enum State { HOSTILE, ALERTED, CLEARED_UNLIT, CAPTURED }
+
+var outpost_id: String = ""
+var zone_id: String = ""
+var display_name: String = "Trại Địch"
+var center_pos: Vector3 = Vector3.ZERO
+var detect_radius: float = 115.0
+var campfire_pos: Vector3 = Vector3.ZERO
+var checkpoint_pos: Vector3 = Vector3.ZERO
+var rewards: Dictionary = {"stone": 2, "branch": 2, "meat": 1}
+
+var state: int = State.HOSTILE
+var enemies: Array[Node] = []
+var total_enemies: int = 0
+var alive_enemies: int = 0
+var alert_calm_timer: float = 0.0
+
+var main: Node3D = null
+var player: CharacterBody3D = null
+var game_flow: Node = null
+var campfire_entry: Dictionary = {}
+
+
+func setup(cfg: Dictionary) -> void:
+	main = cfg.get("main", null)
+	player = cfg.get("player", null)
+	game_flow = cfg.get("game_flow", null)
+
+	outpost_id = String(cfg.get("outpost_id", "outpost_0"))
+	zone_id = String(cfg.get("zone_id", ""))
+	display_name = String(cfg.get("display_name", "Trại Hẻm Băng"))
+	center_pos = cfg.get("center_pos", Vector3.ZERO)
+	detect_radius = float(cfg.get("detect_radius", 115.0))
+	campfire_pos = cfg.get("campfire_pos", center_pos)
+	checkpoint_pos = cfg.get("checkpoint_pos", campfire_pos + Vector3(2.4, 0.2, 2.0))
+	if cfg.has("rewards"):
+		rewards = cfg["rewards"]
+
+	name = "Outpost_%s" % outpost_id
+
+	# Bind the physical campfire inside this outpost and dim it until captured!
+	if game_flow != null and game_flow.has_method("find_campfire_near"):
+		campfire_entry = game_flow.call("find_campfire_near", campfire_pos, 7.0)
+		if not campfire_entry.is_empty():
+			campfire_pos = campfire_entry["pos"]
+			campfire_entry["outpost"] = self
+			campfire_entry["is_friendly"] = false
+			campfire_entry["display_name"] = String(cfg.get("campfire_name", "Lửa trại %s" % display_name))
+			game_flow.call("set_campfire_lit", campfire_entry, false)
+
+	# Spawn squad of Udam enemies from spec list
+	var squad_specs: Array = cfg.get("squad", [])
+	_spawn_squad(squad_specs)
+
+	if game_flow != null and game_flow.has_method("register_outpost"):
+		game_flow.call("register_outpost", self)
+
+	print("OUTPOST READY [", display_name, "]: enemies=", total_enemies, " campfire_bound=", (not campfire_entry.is_empty()))
+
+
+func _spawn_squad(squad_specs: Array) -> void:
+	enemies.clear()
+	total_enemies = 0
+	alive_enemies = 0
+
+	var enemy_anim_list: Variant = main.get("enemy_anim_players") if main != null else null
+	var ray_excl: Variant = main.get("ground_ray_exclude") if main != null else null
+
+	for idx in range(squad_specs.size()):
+		var spec: Dictionary = squad_specs[idx]
+		var pos2: Vector2 = spec["pos"]
+		var ref_y: float = float(spec.get("ref_y", 32.0))
+		var home_v: Vector3
+		if main != null and main.has_method("_find_clear_ground_point"):
+			home_v = main.call("_find_clear_ground_point", pos2, ref_y, 1.25) + Vector3(0.0, 0.06, 0.0)
+		else:
+			var gy_fb: float = float(main.call("_mob_ground_height_at", pos2.x, pos2.y, ref_y)) if main != null else ref_y
+			home_v = Vector3(pos2.x, gy_fb + 0.06, pos2.y)
+		var gy: float = home_v.y - 0.06
+
+		var p_pts: Array[Vector3] = []
+		var raw_patrol: Array = spec.get("patrol", [])
+		for pp in raw_patrol:
+			if pp is Vector2:
+				if main != null and main.has_method("_find_clear_ground_point"):
+					p_pts.append(main.call("_find_clear_ground_point", pp as Vector2, gy, 1.25) + Vector3(0.0, 0.06, 0.0))
+				else:
+					var pgy: float = float(main.call("_mob_ground_height_at", (pp as Vector2).x, (pp as Vector2).y, gy)) if main != null else gy
+					p_pts.append(Vector3((pp as Vector2).x, pgy + 0.06, (pp as Vector2).y))
+
+		var enemy := CharacterBody3D.new()
+		enemy.set_script(UdamEnemyAIScript)
+		var eclass: String = String(spec.get("enemy_class", "warrior"))
+		enemy.name = "Udam_%s_%s_%d" % [outpost_id, eclass.capitalize(), idx]
+		main.add_child(enemy)
+
+		enemy.call("configure", {
+			"main": main,
+			"player": player,
+			"game_flow": game_flow,
+			"outpost": self,
+			"enemy_class": eclass,
+			"weapon_kind": int(spec.get("weapon_kind", 0)),
+			"display_name": String(spec.get("display_name", "Udam Tanker" if eclass == "tanker" else "Udam Raider")),
+			"model_path": String(spec.get("model_path", "res://assets/characters/enemy_tanker_animated.glb" if eclass == "tanker" else "res://assets/characters/enemy_warrior_animated.glb")),
+			"weapon_path": String(spec.get("weapon_path", "res://assets/weapons/weapon_heavy_club.glb" if eclass == "tanker" else "res://assets/weapons/weapon_stone_spear.glb")),
+			"visual_scale": float(spec.get("visual_scale", 1.16 if eclass == "tanker" else 1.0)),
+			"max_hp": float(spec.get("max_hp", 185.0 if eclass == "tanker" else 85.0)),
+			"home_pos": home_v,
+			"home_yaw": deg_to_rad(float(spec.get("yaw_deg", 0.0))),
+			"patrol_points": p_pts,
+		})
+
+		if ray_excl is Array:
+			(ray_excl as Array).append(enemy.get_rid())
+		if enemy_anim_list is Array and enemy.has_method("get_anim_player"):
+			var ap: AnimationPlayer = enemy.call("get_anim_player")
+			if ap != null:
+				(enemy_anim_list as Array).append({"ap": ap, "kind": eclass})
+
+		enemy.connect("enemy_died", _on_enemy_died)
+		enemy.connect("enemy_alerted", _on_enemy_alerted)
+		enemies.append(enemy)
+		total_enemies += 1
+		alive_enemies += 1
+
+
+func _set_state(new_state: int) -> void:
+	if state == new_state:
+		return
+	var prev: int = state
+	state = new_state
+	outpost_state_changed.emit(self, prev, new_state)
+
+
+func _on_enemy_alerted(_enemy: Node, _target: Node3D) -> void:
+	if state == State.HOSTILE:
+		alert_calm_timer = 12.0
+		_set_state(State.ALERTED)
+	elif state == State.ALERTED:
+		alert_calm_timer = 12.0
+
+
+func _on_enemy_died(_enemy: Node) -> void:
+	var alive: int = 0
+	for e in enemies:
+		if is_instance_valid(e) and not bool(e.get_meta("is_dead", false)):
+			alive += 1
+	alive_enemies = alive
+	if alive_enemies <= 0 and state in [State.HOSTILE, State.ALERTED]:
+		_set_state(State.CLEARED_UNLIT)
+		if game_flow != null and game_flow.has_method("clear_ghost_combat_if_safe"):
+			game_flow.call("clear_ghost_combat_if_safe")
+		if main != null and main.has_method("show_toast"):
+			main.call("show_toast", "DỌN SẠCH %s! THẮP LỬA TRẠI [E]" % display_name.to_upper(), Color(1.0, 0.88, 0.42))
+
+
+func _process(delta: float) -> void:
+	if state != State.ALERTED:
+		return
+	var any_fighting: bool = false
+	for e in enemies:
+		if is_instance_valid(e) and not bool(e.get_meta("is_dead", false)):
+			if e.has_method("get_threat_level") and int(e.call("get_threat_level")) >= 2:
+				any_fighting = true
+				break
+	if any_fighting:
+		alert_calm_timer = 12.0
+	else:
+		alert_calm_timer -= delta
+		if alert_calm_timer <= 0.0:
+			_set_state(State.HOSTILE)
+
+
+func is_captured() -> bool:
+	return state == State.CAPTURED
+
+
+func is_player_inside(ppos: Vector3) -> bool:
+	return Vector2(ppos.x - center_pos.x, ppos.z - center_pos.z).length() <= detect_radius
+
+
+func get_checkpoint_position() -> Vector3:
+	return checkpoint_pos
+
+
+func get_campfire_interact_info(ppos: Vector3) -> Dictionary:
+	if absf(ppos.y - campfire_pos.y) > 3.4:
+		return {}
+	var max_r: float = 5.8 if bool(campfire_entry.get("is_pyre", false)) else 4.8
+	var dx: float = ppos.x - campfire_pos.x
+	var dz: float = ppos.z - campfire_pos.z
+	if (dx * dx + dz * dz) > (max_r * max_r):
+		return {}
+	if state == State.CLEARED_UNLIT:
+		return {
+			"kind": "campfire_capture",
+			"outpost": self,
+			"label": "[E] Thắp lửa chiếm %s" % display_name,
+		}
+	elif state in [State.HOSTILE, State.ALERTED]:
+		return {
+			"kind": "campfire_locked",
+			"outpost": self,
+			"label": "Còn %d Udam — Hạ hết để chiếm!" % alive_enemies,
+		}
+	return {}
+
+
+func try_light_and_capture(p_player: CharacterBody3D) -> bool:
+	if state != State.CLEARED_UNLIT:
+		return false
+	_set_state(State.CAPTURED)
+
+	if not campfire_entry.is_empty() and game_flow != null:
+		campfire_entry["is_friendly"] = true
+		game_flow.call("set_campfire_lit", campfire_entry, true)
+
+	if p_player != null:
+		for item_id in rewards.keys():
+			p_player.call("add_item", String(item_id), int(rewards[item_id]))
+
+	if game_flow != null and game_flow.has_method("notify_outpost_captured"):
+		game_flow.call("notify_outpost_captured", self)
+	if game_flow != null and game_flow.has_method("clear_ghost_combat_if_safe"):
+		game_flow.call("clear_ghost_combat_if_safe")
+
+	if main != null and main.has_method("show_toast"):
+		main.call("show_toast", "ĐÃ CHIẾM %s! NHẤN [E] LẦN NỮA ĐỂ NGHỈ" % display_name.to_upper(), Color(0.58, 0.98, 0.56))
+
+	outpost_captured.emit(self)
+	return true
+
+
+func respawn_at_dawn_if_uncaptured(player_pos: Vector3) -> int:
+	# CAPTURED outposts stay permanently friendly! Uncaptured camps receive dawn reinforcements
+	# (unless player is sleeping literally inside the uncaptured camp center <26m).
+	if state == State.CAPTURED:
+		return 0
+	if Vector2(player_pos.x - center_pos.x, player_pos.z - center_pos.z).length() < 26.0:
+		return 0
+	var revived_n: int = 0
+	var count_alive: int = 0
+	for e in enemies:
+		if not is_instance_valid(e):
+			continue
+		var was_dead: bool = bool(e.get_meta("is_dead", false))
+		if was_dead:
+			if e.has_method("revive_at_safe_spot"):
+				e.call("revive_at_safe_spot", player_pos, 34.0)
+			elif e.has_method("revive_at_home"):
+				e.call("revive_at_home")
+			revived_n += 1
+		if not bool(e.get_meta("is_dead", false)):
+			count_alive += 1
+	alive_enemies = count_alive
+	if alive_enemies > 0:
+		alert_calm_timer = 0.0
+		_set_state(State.HOSTILE)
+	return revived_n
+
+
+func reset_if_uncaptured() -> void:
+	if state == State.CAPTURED or state == State.CLEARED_UNLIT:
+		return
+	var count_alive: int = 0
+	for e in enemies:
+		if not is_instance_valid(e):
+			continue
+		if e.has_method("revive_at_home"):
+			e.call("revive_at_home")
+		elif e.has_method("reset_to_home"):
+			e.call("reset_to_home")
+		if not bool(e.get_meta("is_dead", false)):
+			count_alive += 1
+	alive_enemies = count_alive
+	alert_calm_timer = 0.0
+	_set_state(State.HOSTILE)
+
+
+func get_hud_status() -> Dictionary:
+	var killed: int = total_enemies - alive_enemies
+	match state:
+		State.HOSTILE:
+			return {
+				"title": "%s: %d/%d Udam" % [display_name.to_upper(), killed, total_enemies],
+				"sub": "Cúi [C] trong cỏ cao hoặc ném đá [3] để đánh lén",
+				"color": Color(1.0, 0.84, 0.48),
+			}
+		State.ALERTED:
+			return {
+				"title": "%s: BÁO ĐỘNG (%d/%d Udam)" % [display_name.to_upper(), killed, total_enemies],
+				"sub": "Hạ hết Udam đang tấn công (nhắm đầu hoặc né chùy Tanker!)",
+				"color": Color(1.0, 0.42, 0.30),
+			}
+		State.CLEARED_UNLIT:
+			return {
+				"title": "%s: ĐÃ DỌN SẠCH (%d/%d)" % [display_name.to_upper(), total_enemies, total_enemies],
+				"sub": "Vào Hang Băng nhấn [E] thắp lửa trại để chiếm!",
+				"color": Color(1.0, 0.94, 0.46),
+			}
+		State.CAPTURED:
+			return {
+				"title": "%s: ĐÃ CHIẾM!" % display_name.to_upper(),
+				"sub": "Lửa trại đã bùng sáng — Checkpoint Hang Băng đã mở",
+				"color": Color(0.60, 0.96, 0.56),
+			}
+	return {}
