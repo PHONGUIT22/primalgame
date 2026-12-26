@@ -276,16 +276,21 @@ func _setup_environment() -> void:
 	we.environment = env
 	add_child(we)
 
-	# Crisp natural sunlight (2-split 128m shadows = 2x faster & sharper!)
+	# Crisp natural sunlight (PC: 2-split 78m shadows; Web: 1-split 48m for smooth WebGL2 FPS!)
 	sun_light = DirectionalLight3D.new()
 	sun_light.name = "Sun_Demo"
 	sun_light.light_color = Color(1.0, 0.96, 0.88)
 	sun_light.light_energy = 1.32
 	sun_light.shadow_enabled = true
 	sun_light.shadow_opacity = 0.62
-	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun_light.directional_shadow_max_distance = 78.0
-	sun_light.directional_shadow_fade_start = 0.80
+	if OS.has_feature("web"):
+		sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun_light.directional_shadow_max_distance = 48.0
+		sun_light.directional_shadow_fade_start = 0.78
+	else:
+		sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		sun_light.directional_shadow_max_distance = 78.0
+		sun_light.directional_shadow_fade_start = 0.80
 	sun_light.rotation_degrees = Vector3(-24.0, -38.0, 0.0)
 	add_child(sun_light)
 
@@ -543,13 +548,14 @@ func _generate_ps1_terrain_texture(kind: String, size: int = 128, seed_val: int 
 
 func _make_ps1_terrain_shader_mat(_albedo_tex: Texture2D) -> ShaderMaterial:
 	var sh := Shader.new()
+	var tex_filter: String = "filter_linear_mipmap" if OS.has_feature("web") else "filter_linear_mipmap_anisotropic"
 	sh.code = """shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 
-uniform sampler2D tex_grass : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2D tex_dirt  : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2D tex_rock  : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2D tex_snow  : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D tex_grass : source_color, %s, repeat_enable;
+uniform sampler2D tex_dirt  : source_color, %s, repeat_enable;
+uniform sampler2D tex_rock  : source_color, %s, repeat_enable;
+uniform sampler2D tex_snow  : source_color, %s, repeat_enable;
 
 uniform float tile_scale = 0.45;
 uniform float rock_tile_scale = 0.2;
@@ -642,7 +648,7 @@ void fragment() {
 	ROUGHNESS = 0.96;
 	SPECULAR = 0.0;
 }
-"""
+""" % [tex_filter, tex_filter, tex_filter, tex_filter]
 	var sm := ShaderMaterial.new()
 	sm.shader = sh
 	if shared_rock_tex == null:
@@ -661,10 +667,13 @@ func _get_triplanar_rock_mat(variant: String) -> ShaderMaterial:
 		shared_rock_tex = _generate_ps1_terrain_texture("rock", 256, 303)
 
 	var sh := Shader.new()
+	var is_web_sh: bool = OS.has_feature("web")
+	var rock_filter: String = "filter_linear_mipmap" if is_web_sh else "filter_linear_mipmap_anisotropic"
+	var rock_sample_expr: String = "vec3 c_mix = sample_triplanar(v_wpos, wn, tex_scale);" if is_web_sh else "vec3 c_near = sample_triplanar(v_wpos, wn, tex_scale);\n\tvec3 c_far  = sample_triplanar(v_wpos + vec3(13.7, 5.3, 9.1), wn, tex_scale * 0.28);\n\tvec3 c_mix  = mix(c_near, c_far, 0.36);"
 	sh.code = """shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 
-uniform sampler2D rock_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rock_tex : source_color, %s, repeat_enable;
 uniform vec3 dark_tint  = vec3(0.26, 0.22, 0.19);
 uniform vec3 mid_tint   = vec3(0.56, 0.48, 0.41);
 uniform vec3 top_dust   = vec3(0.46, 0.44, 0.33);
@@ -705,10 +714,9 @@ void vertex() {
 
 void fragment() {
 	vec3 wn = normalize(v_wnorm);
-	// Dual-scale world-space triplanar -> ZERO UV stretching, ZERO radial stripes, ZERO plastic shine!
-	vec3 c_near = sample_triplanar(v_wpos, wn, tex_scale);
-	vec3 c_far  = sample_triplanar(v_wpos + vec3(13.7, 5.3, 9.1), wn, tex_scale * 0.28);
-	float lum = dot(mix(c_near, c_far, 0.36), vec3(0.30, 0.59, 0.11));
+	// World-space triplanar (Web: single-scale 3 taps for smooth FPS; PC: dual-scale 6 taps!)
+	%s
+	float lum = dot(c_mix, vec3(0.30, 0.59, 0.11));
 	float macro_var = 0.86 + 0.28 * vnoise(v_wpos.xz * 0.18 + v_wpos.y * 0.12);
 
 	vec3 col = mix(dark_tint, mid_tint, smoothstep(0.18, 0.82, lum)) * (0.68 + lum * 0.82) * macro_var;
@@ -719,7 +727,7 @@ void fragment() {
 	ROUGHNESS = rough_val;
 	SPECULAR = 0.0;
 }
-"""
+""" % [rock_filter, rock_sample_expr]
 	var sm := ShaderMaterial.new()
 	sm.shader = sh
 	sm.set_shader_parameter("rock_tex", shared_rock_tex)
@@ -3829,7 +3837,7 @@ func _refresh_radial_wheel() -> void:
 	elif sel_id == "mat":
 		var is_night_now: bool = (time_of_day >= 18.5 or time_of_day < 6.0)
 		wheel_craft_panel.visible = true
-		wheel_craft_btn.text = "SLEEP UNTIL DAWN  07:00" if is_night_now else "NIGHT ONLY"
+		wheel_craft_btn.text = "SLEEP UNTIL DAWN" if is_night_now else "NIGHT ONLY"
 		wheel_craft_btn.disabled = not is_night_now
 		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if is_night_now else Color(0.72, 0.66, 0.58, 0.82)
 	else:
@@ -4819,12 +4827,28 @@ var has_near_lit_fire: bool = false
 
 
 func _update_world_vfx_lod(ppos: Vector3) -> void:
-	# 1. Distance-cull OmniLight3Ds (only keep campfires within 54m active on GPU!)
-	for fl in flicker_lights:
-		var ol: OmniLight3D = fl["light"]
-		if is_instance_valid(ol):
+	# 1. Distance-cull OmniLight3Ds (PC: 54m; Web: cap to closest 6 lights within 38m for smooth WebGL2 shading!)
+	if OS.has_feature("web"):
+		var web_cands: Array[Dictionary] = []
+		var max_r2: float = 38.0 * 38.0
+		for fl in flicker_lights:
+			var ol: OmniLight3D = fl["light"]
+			if not is_instance_valid(ol):
+				continue
+			ol.visible = false
 			var d2: float = ppos.distance_squared_to(ol.global_position)
-			ol.visible = (d2 <= 54.0 * 54.0)
+			if d2 <= max_r2:
+				web_cands.append({"ol": ol, "d2": d2})
+		web_cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["d2"]) < float(b["d2"]))
+		var keep_n: int = mini(6, web_cands.size())
+		for i in range(keep_n):
+			(web_cands[i]["ol"] as OmniLight3D).visible = true
+	else:
+		for fl in flicker_lights:
+			var ol: OmniLight3D = fl["light"]
+			if is_instance_valid(ol):
+				var d2: float = ppos.distance_squared_to(ol.global_position)
+				ol.visible = (d2 <= 54.0 * 54.0)
 
 	# 2. Distance-cull campfire embers, smoke & non-pyre flame meshes + track nearest lit fire for 3D audio!
 	var best_fire_d2: float = 28.0 * 28.0
@@ -5548,8 +5572,9 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 		_make_ps1_grass_shader_mat(_generate_ps1_leafy_bush_texture(505), 0.05),
 		_make_ps1_grass_shader_mat(_generate_ps1_yellow_flower_texture(506), 0.08),
 	]
-	# Tighter distance cull for smooth 60 FPS on gl_compatibility (lush near player, crisp fog fadeout!)
-	var vis_ranges := [56.0, 82.0, 88.0, 80.0, 84.0, 54.0]
+	# Tighter distance cull for smooth 60 FPS on gl_compatibility (even leaner on WebGL2!)
+	var is_web_grass: bool = OS.has_feature("web")
+	var vis_ranges := [42.0, 58.0, 62.0, 56.0, 58.0, 40.0] if is_web_grass else [56.0, 82.0, 88.0, 80.0, 84.0, 54.0]
 
 	# 8x8 spatial chunk buckets across the 1024m x 1024m playable valley (128m per chunk!)
 	const GRID_N := 8
@@ -5566,7 +5591,7 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 	rng.seed = 20261222
 
 	var total_placed: int = 0
-	var sample_attempts: int = 58000
+	var sample_attempts: int = 26000 if is_web_grass else 58000
 	for _i in range(sample_attempts):
 		var ti: int = rng.randi() % tri_count
 		var i0: int = indices[ti * 3] if has_idx else (ti * 3)

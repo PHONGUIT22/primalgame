@@ -2080,7 +2080,7 @@ func _execute_attack_hit() -> void:
 				if lead_v.length() > 5.2:
 					lead_v = lead_v.normalized() * 5.2
 				aim_tgt += lead_v
-		var proj_dmg: float = (44.0 if boss_phase >= 3 else (40.0 if boss_phase >= 2 else 34.0)) if is_boss else 18.0
+		var proj_dmg: float = (26.0 if boss_phase >= 3 else (22.0 if boss_phase >= 2 else 18.0)) if is_boss else 18.0
 		var volley_angles: Array = [0.0, -7.5, 7.5] if (is_boss and boss_phase >= 2) else [0.0]
 		for yaw_off in volley_angles:
 			var proj := Node3D.new()
@@ -2096,25 +2096,26 @@ func _execute_attack_hit() -> void:
 	var reach: float = 2.55
 	var dmg: float = 14.0
 	var min_dot: float = 0.35
+	var is_club_smash: bool = false
+	var slam_pos := Vector3.ZERO
 	if attack_kind == "Spear_Thrust":
 		reach = 3.80 if is_boss else 3.05
-		dmg = (44.0 if boss_phase >= 3 else (40.0 if boss_phase >= 2 else 36.0)) if is_boss else 16.0
+		dmg = (28.0 if boss_phase >= 3 else (24.0 if boss_phase >= 2 else 20.0)) if is_boss else 16.0
 		min_dot = 0.45
 	elif attack_kind == "Club_Swing":
 		reach = 4.25 if is_boss else (3.60 if is_elite_tanker else 3.35)
-		dmg = (56.0 if boss_phase >= 3 else (50.0 if boss_phase >= 2 else 44.0)) if is_boss else (28.0 if is_elite_tanker else 24.0)
+		dmg = (32.0 if boss_phase >= 3 else (28.0 if boss_phase >= 2 else 24.0)) if is_boss else (28.0 if is_elite_tanker else 24.0)
 		min_dot = 0.10
 	elif attack_kind == "Club_Smash":
+		is_club_smash = true
 		reach = 4.55 if is_boss else (3.90 if is_elite_tanker else 3.60)
-		dmg = (82.0 if boss_phase >= 3 else (74.0 if boss_phase >= 2 else 68.0)) if is_boss else (42.0 if is_elite_tanker else 36.0)
+		dmg = (44.0 if boss_phase >= 3 else (38.0 if boss_phase >= 2 else 34.0)) if is_boss else (42.0 if is_elite_tanker else 36.0)
 		min_dot = 0.14
-		# Ground slam dust burst + Frost-Quake Shockwave for Boss Kravn!
-		var slam_pos: Vector3 = global_position + global_transform.basis.z * 1.45
+		# Ground slam dust burst + impact tremor!
+		slam_pos = global_position + global_transform.basis.z * 1.45
 		AudioManager.play_sfx_3d("enemies/udam_club_smash", slam_pos, 2.5 if is_boss else 0.5, 0.08, 64.0, 0.20)
 		if player != null and is_instance_valid(player) and player.has_method("_spawn_env_impact_fx"):
 			player.call("_spawn_env_impact_fx", slam_pos, Vector3.UP, null)
-		if is_boss:
-			_spawn_boss_shockwave(slam_pos)
 		if game_flow != null and game_flow.has_method("emit_noise"):
 			game_flow.call("emit_noise", slam_pos, 18.0, self, "combat_impact")
 
@@ -2123,12 +2124,14 @@ func _execute_attack_hit() -> void:
 	var height_diff: float = absf(to_t.y)
 	var fwd: Vector3 = global_transform.basis.z.normalized()
 	var dir_n: Vector3 = Vector3(to_t.x, 0.0, to_t.z).normalized() if flat_dist > 0.01 else fwd
+	var melee_hit_player: bool = false
 
 	if flat_dist <= reach and height_diff <= 2.4 and (flat_dist <= 1.35 or fwd.dot(dir_n) >= min_dot):
 		if target_node == player:
 			if not bool(player.get("is_dead")):
+				melee_hit_player = true
 				player.call("take_damage", dmg, global_position, display_name)
-				if attack_kind == "Club_Smash":
+				if is_club_smash:
 					# Extra camera jolt for heavy Tanker slam!
 					player.set("cam_punch_pitch", 0.075)
 		else:
@@ -2136,6 +2139,10 @@ func _execute_attack_hit() -> void:
 				# Balanced tribal damage vs wild beasts (Sabertooth/Bear duels feel intense & fair!)
 				var beast_dmg: float = dmg * 1.45
 				player.call("_react_mob_hit", target_node, dir_n, beast_dmg, target_node.global_position + Vector3(0.0, 0.8, 0.0), -dir_n, self)
+
+	# Spawn Boss Frost-Quake Shockwave AFTER melee check so the same slam NEVER double-hits the player!
+	if is_boss and is_club_smash:
+		_spawn_boss_shockwave(slam_pos, melee_hit_player)
 
 
 # ==============================================================================
@@ -2852,7 +2859,7 @@ func _process_boss_charge_slam(delta: float) -> bool:
 	return false
 
 
-func _spawn_boss_shockwave(origin: Vector3) -> void:
+func _spawn_boss_shockwave(origin: Vector3, skip_player_hit: bool = false) -> void:
 	var ring := MeshInstance3D.new()
 	ring.name = "BossFrostShockwave"
 	var torus := TorusMesh.new()
@@ -2873,7 +2880,7 @@ func _spawn_boss_shockwave(origin: Vector3) -> void:
 	ring.global_position = Vector3(origin.x, global_position.y + 0.16, origin.z)
 	ring.scale = Vector3(1.2, 0.45, 1.2)
 
-	var sw_dmg: float = 38.0 if boss_phase >= 3 else (34.0 if boss_phase >= 2 else 28.0)
+	var sw_dmg: float = 24.0 if boss_phase >= 3 else (20.0 if boss_phase >= 2 else 16.0)
 	boss_shockwaves.append({
 		"mesh": ring,
 		"mat": mat,
@@ -2883,7 +2890,7 @@ func _spawn_boss_shockwave(origin: Vector3) -> void:
 		"elapsed": 0.0,
 		"duration": 0.58,
 		"damage": sw_dmg,
-		"hit_player": false,
+		"hit_player": skip_player_hit,
 	})
 
 

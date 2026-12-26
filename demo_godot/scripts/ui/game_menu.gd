@@ -238,6 +238,7 @@ void fragment() {
 	main_box.add_child(btn_options)
 
 	btn_quit = _make_menu_button("QUIT", _on_quit_pressed, 24)
+	btn_quit.visible = not OS.has_feature("web")
 	main_box.add_child(btn_quit)
 
 	# --- OPTIONS SUBMENU (MUSIC + AUDIO MIXER) ---

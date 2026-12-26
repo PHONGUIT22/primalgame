@@ -1788,7 +1788,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_cancel_skinning()
 		return
 	if event is InputEventMouseMotion:
-		if mouse_locked or dragging_cam:
+		var has_look_lock: bool = (Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED) if OS.has_feature("web") else mouse_locked
+		if has_look_lock or dragging_cam:
 			var sens: float = 0.0026 if is_aiming else 0.0038
 			cam_yaw -= event.relative.x * sens
 			var min_pitch: float = -0.82 if stance == Stance.PRONE else -1.35
@@ -1814,8 +1815,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_MIDDLE:
 			dragging_cam = event.pressed
 		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-			# Clicking window when mouse is unlocked captures mouse first instead of firing accidentally
-			if not mouse_locked and is_first_person:
+			# Clicking window when mouse is unlocked (or browser ESC released Pointer Lock on Web) recaptures first
+			var web_unlocked: bool = OS.has_feature("web") and Input.get_mouse_mode() != Input.MOUSE_MODE_CAPTURED
+			if (not mouse_locked or web_unlocked) and is_first_person:
 				mouse_locked = true
 				Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 				return

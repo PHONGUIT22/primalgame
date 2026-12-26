@@ -19,6 +19,7 @@ _probe_*.gd
 *.log
 *.tmp
 *.avi
+build/
 
 # OS files
 Thumbs.db

@@ -7,7 +7,7 @@ extends Node
 #   - ThreatState  : CALM / SUSPICIOUS / COMBAT
 # Handles:
 #   - Objective HUD (auto-updating on ZoneAtmosphereArea entry & Udam kills)
-#   - Campfire Rest UI (Full Heal, Dawn 07:30 / Night 22:00, blocked in COMBAT)
+#   - Campfire Rest UI (Full Heal, Dawn / Nightfall, blocked in COMBAT)
 #   - Death Overlay & Respawn at nearest captured checkpoint + Outpost reset
 #     + Anti-Softlock starter weapon guarantee
 # ==============================================================================
@@ -227,11 +227,11 @@ func _build_rest_panel(canvas: CanvasLayer) -> void:
 	btn_heal.pressed.connect(perform_rest_action.bind("heal"))
 	vb.add_child(btn_heal)
 
-	var btn_dawn := _make_rest_button("2  SLEEP UNTIL DAWN · 07:30")
+	var btn_dawn := _make_rest_button("2  SLEEP UNTIL DAWN")
 	btn_dawn.pressed.connect(perform_rest_action.bind("dawn"))
 	vb.add_child(btn_dawn)
 
-	var btn_night := _make_rest_button("3  WAIT UNTIL NIGHTFALL · 22:00")
+	var btn_night := _make_rest_button("3  WAIT UNTIL NIGHTFALL")
 	btn_night.pressed.connect(perform_rest_action.bind("night"))
 	vb.add_child(btn_night)
 
@@ -574,10 +574,7 @@ func open_campfire_rest(cf: Dictionary) -> bool:
 		var cf_name: String = String(cf.get("display_name", "Campfire"))
 		var cur_hp: float = float(player.get("player_hp"))
 		var max_hp_v: float = float(player.get("player_max_hp"))
-		var tod: float = float(main.get("time_of_day")) if main != null else 8.5
-		var hh: int = int(floor(tod)) % 24
-		var mm: int = int(floor((tod - floor(tod)) * 60.0)) % 60
-		rest_subtitle.text = "%s  |  HP: %.0f/%.0f  |  %02d:%02d" % [cf_name, cur_hp, max_hp_v, hh, mm]
+		rest_subtitle.text = "%s  |  HP: %.0f/%.0f" % [cf_name, cur_hp, max_hp_v]
 
 	if rest_panel != null:
 		rest_panel.visible = true
@@ -609,12 +606,12 @@ func perform_rest_action(action: String) -> void:
 		main.set("cur_night_factor", 0.0)
 		prev_time_of_day = 7.5
 		var revived: int = on_dawn_respawn(player.global_position, 215.0, false)
-		var msg: String = "DAWN 07:30 — HEALTH RESTORED & VALLEY REPOPULATED" if revived > 0 else "DAWN 07:30 — FULL HEALTH RESTORED"
+		var msg: String = "DAWN — HEALTH RESTORED & VALLEY REPOPULATED" if revived > 0 else "DAWN — FULL HEALTH RESTORED"
 		main.call("show_toast", msg, Color(1.0, 0.88, 0.48))
 	elif action == "night" and main != null:
 		main.set("time_of_day", 22.0)
 		prev_time_of_day = 22.0
-		main.call("show_toast", "NIGHTFALL 22:00 — STEALTH & PREDATORS AWAKE", Color(0.68, 0.82, 1.0))
+		main.call("show_toast", "NIGHTFALL — STEALTH & PREDATORS AWAKE", Color(0.68, 0.82, 1.0))
 	else:
 		if main != null and main.has_method("show_toast"):
 			main.call("show_toast", "FULL HEALTH RESTORED", Color(0.64, 0.96, 0.58))
