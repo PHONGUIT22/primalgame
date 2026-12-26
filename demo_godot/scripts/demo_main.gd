@@ -15,6 +15,12 @@ const PopulationDirectorScript := preload("res://scripts/systems/population_dire
 const FarCryHealthBarScript := preload("res://scripts/ui/far_cry_health_bar.gd")
 const FarCryMinimapScript := preload("res://scripts/ui/far_cry_minimap.gd")
 const FarCryBossBarScript := preload("res://scripts/ui/far_cry_boss_bar.gd")
+const WorldMapOverlayScript := preload("res://scripts/ui/world_map_overlay.gd")
+const ControlsGuideScript := preload("res://scripts/ui/controls_guide.gd")
+const GameMenuScript := preload("res://scripts/ui/game_menu.gd")
+const TrailerDirectorScript := preload("res://scripts/systems/trailer_director.gd")
+const MarketingTrailerScript := preload("res://scripts/systems/marketing_trailer_director.gd")
+const BotGameplayRecorderScript := preload("res://scripts/systems/bot_gameplay_recorder.gd")
 const AnimSmoother := preload("res://scripts/systems/anim_smoother.gd")
 
 const MAP_PATH := "res://assets/map_valley.glb"
@@ -62,7 +68,13 @@ var game_flow: Node = null
 var wildlife_director: Node = null
 var population_director: Node = null
 var camp_obstacles: Array[Vector3] = []        # (world_x, world_z, clearance_radius) for huts, tents, pyres & fires
+var world_obstacle_grid: Dictionary = {}       # Vector2i(16m cell) -> Array[Vector3(cx, cz, radius)] for rocks/boulders/trees/huts
+const TERRAIN_GROUND_LAYER_BIT := 128          # Collision Layer 8 reserved for pure walkable Terrain mesh!
 var base_terrain_mi: MeshInstance3D = null
+var terrain_height_grid: PackedFloat32Array = PackedFloat32Array()
+var terrain_height_baked: bool = false
+const TERRAIN_HGRID_N := 256
+var shared_ps1_mats: Dictionary = {}
 var legacy_prop_meshes: Dictionary = {}
 var extra_foothill_sites: Dictionary = {}
 var spawned_giant_herds: Array[Dictionary] = [] # [{species: "mammoth"|"rhino", entries: Array[Dictionary]}]
@@ -101,6 +113,11 @@ var hp_label: Label
 var fc_health_bar: Control = null
 var fc_minimap: Control = null
 var fc_boss_bar: Control = null
+var world_map: CanvasLayer = null
+var controls_guide: CanvasLayer = null
+var game_menu: CanvasLayer = null
+var trailer_director: Node = null
+var marketing_director: Node = null
 var final_boss_node: Node3D = null
 
 var wheel_root: Control
@@ -177,6 +194,17 @@ var shared_rock_mats: Dictionary = {}
 
 
 func _ready() -> void:
+	var boot_black: CanvasLayer = null
+	var all_args: PackedStringArray = OS.get_cmdline_args()
+	var usr_args: PackedStringArray = OS.get_cmdline_user_args()
+	if all_args.has("--export-trailer") or usr_args.has("--export-trailer") or all_args.has("--export-marketing-trailer") or usr_args.has("--export-marketing-trailer"):
+		boot_black = CanvasLayer.new()
+		boot_black.layer = 50
+		var br := ColorRect.new()
+		br.set_anchors_preset(Control.PRESET_FULL_RECT)
+		br.color = Color(0.0, 0.0, 0.0, 1.0)
+		boot_black.add_child(br)
+		add_child(boot_black)
 	_setup_environment()
 	_load_oros_map()
 	_build_hud()
@@ -191,6 +219,9 @@ func _ready() -> void:
 	_spawn_demo_mobs()
 	_spawn_world_pickups()
 	_init_gameplay_systems()
+	_init_game_menu()
+	if boot_black != null:
+		boot_black.queue_free()
 
 
 func _setup_environment() -> void:
@@ -225,14 +256,8 @@ func _setup_environment() -> void:
 	env.adjustment_contrast = 1.03
 	env.adjustment_saturation = 0.95
 
-	# Restrained glow so campfires, torches & pickup glints pop crisply without washing out sky
-	env.glow_enabled = true
-	env.glow_normalized = false
-	env.glow_intensity = 0.30
-	env.glow_strength = 0.65
-	env.glow_bloom = 0.08
-	env.glow_hdr_threshold = 1.15
-	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+	# Fullscreen bloom disabled on gl_compatibility for +25% GPU fill-rate (campfires/torches use dedicated flames + OmniLights!)
+	env.glow_enabled = false
 
 	# Light atmospheric valley mist (dynamically shifts per biome & time-of-day in _process)
 	env.fog_enabled = true
@@ -255,8 +280,8 @@ func _setup_environment() -> void:
 	sun_light.shadow_enabled = true
 	sun_light.shadow_opacity = 0.62
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun_light.directional_shadow_max_distance = 128.0
-	sun_light.directional_shadow_fade_start = 0.82
+	sun_light.directional_shadow_max_distance = 78.0
+	sun_light.directional_shadow_fade_start = 0.80
 	sun_light.rotation_degrees = Vector3(-24.0, -38.0, 0.0)
 	add_child(sun_light)
 
@@ -406,25 +431,25 @@ func _generate_ps1_terrain_texture(kind: String, size: int = 128, seed_val: int 
 			var b: float = 0.5
 
 			if kind == "grass":
-				# Layered prehistoric grass blades, moss tufts & occasional dry straw wisps
+				# Layered prehistoric olive-moss grass blades & dark forest loam (Far Cry Primal earthy tones!)
 				var blade_u: float = _sample_periodic_grid(g32, 32, u * 2.0, v * 0.5)
 				var blade_v: float = _sample_periodic_grid(g32, 32, u * 0.5 + 0.37, v * 2.0)
 				var blades: float = maxf(blade_u, blade_v)
 				var base_t: float = clampf(n1 * 0.45 + blades * 0.55 + grain, 0.0, 1.0)
-				# Rich green variation: deep mossy shadow -> vibrant meadow -> warm sunlit tip
-				r = lerpf(0.32, 0.74, base_t)
-				g = lerpf(0.46, 0.90, base_t)
-				b = lerpf(0.24, 0.44, base_t)
-				if n2 > 0.76 and blade_u > 0.62:
-					# Golden-dry steppe grass wisps
-					r = lerpf(r, 0.88, 0.55)
-					g = lerpf(g, 0.78, 0.45)
-					b = lerpf(b, 0.36, 0.55)
-				elif n1 < 0.24 and n2 < 0.38:
-					# Dark soil peeking beneath grass clumps
-					r *= 0.68
-					g *= 0.62
-					b *= 0.55
+				# Natural grounded forest-olive & muted moss (never neon cartoon green!)
+				r = lerpf(0.24, 0.50, base_t)
+				g = lerpf(0.32, 0.58, base_t)
+				b = lerpf(0.16, 0.28, base_t)
+				if n2 > 0.74 and blade_u > 0.60:
+					# Weathered dry steppe straw wisps
+					r = lerpf(r, 0.62, 0.45)
+					g = lerpf(g, 0.55, 0.38)
+					b = lerpf(b, 0.28, 0.45)
+				elif n1 < 0.26 and n2 < 0.42:
+					# Dark earthy forest soil peeking beneath moss
+					r *= 0.66
+					g *= 0.60
+					b *= 0.52
 
 			elif kind == "dirt":
 				# Packed tribal soil with loam variations & crisp scattered stone pebbles
@@ -592,11 +617,11 @@ void fragment() {
 	float greenness = clamp((vcol.g - vcol.r * 0.78) * 3.4 + 0.52, 0.0, 1.0);
 	float w_grass = smoothstep(0.30, 0.66, greenness + (patch_n - 0.40) * 0.78);
 
-	// Sunlit golden-olive meadow & warm dirt trail tints (high contrast for dappled tree shadows!)
-	vec3 grass_tint = mix(vec3(0.32, 0.38, 0.18), vcol * 1.04, 0.48);
-	vec3 dirt_tint  = mix(vec3(0.46, 0.35, 0.24), vcol * 1.02, 0.56);
-	vec3 rock_tint  = mix(vec3(0.48, 0.47, 0.46), vcol * 1.02, 0.40);
-	vec3 snow_tint  = mix(vec3(0.80, 0.85, 0.90), vcol * 0.94, 0.50);
+	// Earthy muted Far Cry Primal meadow, warm packed loam, weathered rock & matte snow
+	vec3 grass_tint = mix(vec3(0.28, 0.34, 0.17), vcol * 0.88, 0.44);
+	vec3 dirt_tint  = mix(vec3(0.42, 0.33, 0.23), vcol * 0.96, 0.52);
+	vec3 rock_tint  = mix(vec3(0.44, 0.43, 0.41), vcol * 0.96, 0.38);
+	vec3 snow_tint  = mix(vec3(0.76, 0.81, 0.86), vcol * 0.90, 0.48);
 
 	vec3 ground_col = mix(c_dirt * dirt_tint, c_grass * grass_tint, w_grass);
 	vec3 final_col  = mix(ground_col, c_rock * rock_tint, w_rock);
@@ -633,7 +658,7 @@ func _get_triplanar_rock_mat(variant: String) -> ShaderMaterial:
 
 	var sh := Shader.new()
 	sh.code = """shader_type spatial;
-render_mode diffuse_lambert;
+render_mode diffuse_lambert, specular_disabled;
 
 uniform sampler2D rock_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec3 dark_tint  = vec3(0.26, 0.22, 0.19);
@@ -641,8 +666,8 @@ uniform vec3 mid_tint   = vec3(0.56, 0.48, 0.41);
 uniform vec3 top_dust   = vec3(0.46, 0.44, 0.33);
 uniform float dust_amt  = 0.22;
 uniform float tex_scale = 0.34;
-uniform float rough_val = 0.90;
-uniform float spec_val  = 0.14;
+uniform float rough_val = 0.96;
+uniform float spec_val  = 0.0;
 
 varying vec3 v_wpos;
 varying vec3 v_wnorm;
@@ -676,49 +701,66 @@ void vertex() {
 
 void fragment() {
 	vec3 wn = normalize(v_wnorm);
-	// Dual-scale world-space triplanar granite -> ZERO UV stretching, ZERO caro grid, ZERO seams!
+	// Dual-scale world-space triplanar -> ZERO UV stretching, ZERO radial stripes, ZERO plastic shine!
 	vec3 c_near = sample_triplanar(v_wpos, wn, tex_scale);
 	vec3 c_far  = sample_triplanar(v_wpos + vec3(13.7, 5.3, 9.1), wn, tex_scale * 0.28);
 	float lum = dot(mix(c_near, c_far, 0.36), vec3(0.30, 0.59, 0.11));
-	float macro_var = 0.84 + 0.32 * vnoise(v_wpos.xz * 0.18 + v_wpos.y * 0.12);
+	float macro_var = 0.86 + 0.28 * vnoise(v_wpos.xz * 0.18 + v_wpos.y * 0.12);
 
-	vec3 col = mix(dark_tint, mid_tint, smoothstep(0.18, 0.82, lum)) * (0.65 + lum * 0.90) * macro_var;
-	// Subtle weathered dust/lichen resting ONLY on upward-facing planes (no smeared purple/green blobs!)
-	float up_mask = smoothstep(0.58, 0.90, wn.y + (vnoise(v_wpos.xz * 0.48) - 0.5) * 0.28);
-	col = mix(col, top_dust * (0.72 + lum * 0.65), up_mask * dust_amt);
+	vec3 col = mix(dark_tint, mid_tint, smoothstep(0.18, 0.82, lum)) * (0.68 + lum * 0.82) * macro_var;
+	float up_mask = smoothstep(0.56, 0.90, wn.y + (vnoise(v_wpos.xz * 0.48) - 0.5) * 0.28);
+	col = mix(col, top_dust * (0.76 + lum * 0.52), up_mask * dust_amt);
 
 	ALBEDO = clamp(col, vec3(0.0), vec3(1.0));
 	ROUGHNESS = rough_val;
-	SPECULAR = spec_val;
+	SPECULAR = 0.0;
 }
 """
 	var sm := ShaderMaterial.new()
 	sm.shader = sh
 	sm.set_shader_parameter("rock_tex", shared_rock_tex)
 	if variant == "obsidian":
-		sm.set_shader_parameter("dark_tint", Vector3(0.07, 0.07, 0.09))
-		sm.set_shader_parameter("mid_tint",  Vector3(0.24, 0.22, 0.27))
-		sm.set_shader_parameter("top_dust",  Vector3(0.34, 0.32, 0.36))
-		sm.set_shader_parameter("dust_amt",  0.14)
+		sm.set_shader_parameter("dark_tint", Vector3(0.09, 0.09, 0.11))
+		sm.set_shader_parameter("mid_tint",  Vector3(0.24, 0.23, 0.26))
+		sm.set_shader_parameter("top_dust",  Vector3(0.34, 0.33, 0.35))
+		sm.set_shader_parameter("dust_amt",  0.16)
 		sm.set_shader_parameter("tex_scale", 0.36)
-		sm.set_shader_parameter("rough_val", 0.52)
-		sm.set_shader_parameter("spec_val",  0.38)
-	elif variant == "glacier_rock":
-		sm.set_shader_parameter("dark_tint", Vector3(0.20, 0.25, 0.31))
-		sm.set_shader_parameter("mid_tint",  Vector3(0.45, 0.51, 0.59))
-		sm.set_shader_parameter("top_dust",  Vector3(0.86, 0.91, 0.96))
+		sm.set_shader_parameter("rough_val", 0.94)
+		sm.set_shader_parameter("spec_val",  0.0)
+	elif variant == "glacier_ice":
+		# Matte weathered glacial frost-slate (ZERO glossy shine, ZERO radial pie-slice UV stripes!)
+		sm.set_shader_parameter("dark_tint", Vector3(0.26, 0.34, 0.42))
+		sm.set_shader_parameter("mid_tint",  Vector3(0.48, 0.58, 0.68))
+		sm.set_shader_parameter("top_dust",  Vector3(0.76, 0.82, 0.88))
+		sm.set_shader_parameter("dust_amt",  0.46)
+		sm.set_shader_parameter("tex_scale", 0.24)
+		sm.set_shader_parameter("rough_val", 0.97)
+		sm.set_shader_parameter("spec_val",  0.0)
+	elif variant == "glacier_snow":
+		# Matte packed arctic snowdrift across arches & cave ceilings (ZERO UV stretching!)
+		sm.set_shader_parameter("dark_tint", Vector3(0.56, 0.62, 0.68))
+		sm.set_shader_parameter("mid_tint",  Vector3(0.76, 0.81, 0.86))
+		sm.set_shader_parameter("top_dust",  Vector3(0.84, 0.88, 0.92))
 		sm.set_shader_parameter("dust_amt",  0.55)
-		sm.set_shader_parameter("tex_scale", 0.32)
-		sm.set_shader_parameter("rough_val", 0.88)
-		sm.set_shader_parameter("spec_val",  0.16)
-	else:  # Crisp earthy brown-charcoal granite boulder matching user reference!
+		sm.set_shader_parameter("tex_scale", 0.28)
+		sm.set_shader_parameter("rough_val", 0.98)
+		sm.set_shader_parameter("spec_val",  0.0)
+	elif variant == "glacier_rock":
+		sm.set_shader_parameter("dark_tint", Vector3(0.20, 0.24, 0.29))
+		sm.set_shader_parameter("mid_tint",  Vector3(0.42, 0.47, 0.53))
+		sm.set_shader_parameter("top_dust",  Vector3(0.78, 0.83, 0.88))
+		sm.set_shader_parameter("dust_amt",  0.50)
+		sm.set_shader_parameter("tex_scale", 0.30)
+		sm.set_shader_parameter("rough_val", 0.96)
+		sm.set_shader_parameter("spec_val",  0.0)
+	else:  # Matte earthy brown-charcoal granite boulder
 		sm.set_shader_parameter("dark_tint", Vector3(0.19, 0.16, 0.14))
-		sm.set_shader_parameter("mid_tint",  Vector3(0.49, 0.41, 0.34))
-		sm.set_shader_parameter("top_dust",  Vector3(0.42, 0.42, 0.32))
-		sm.set_shader_parameter("dust_amt",  0.18 if variant == "granite" else 0.36)
+		sm.set_shader_parameter("mid_tint",  Vector3(0.47, 0.40, 0.33))
+		sm.set_shader_parameter("top_dust",  Vector3(0.40, 0.40, 0.30))
+		sm.set_shader_parameter("dust_amt",  0.18 if variant == "granite" else 0.34)
 		sm.set_shader_parameter("tex_scale", 0.34)
-		sm.set_shader_parameter("rough_val", 0.90)
-		sm.set_shader_parameter("spec_val",  0.14)
+		sm.set_shader_parameter("rough_val", 0.96)
+		sm.set_shader_parameter("spec_val",  0.0)
 	shared_rock_mats[variant] = sm
 	return sm
 
@@ -748,41 +790,67 @@ func _apply_ps1_materials_recursive(node: Node) -> void:
 					elif orig.resource_name == "Mat_Glacier_Rock":
 						mi.set_surface_override_material(i, _get_triplanar_rock_mat("glacier_rock"))
 						continue
+					elif orig.resource_name == "Mat_Glacier_Ice":
+						mi.set_surface_override_material(i, _get_triplanar_rock_mat("glacier_ice"))
+						continue
+					elif orig.resource_name == "Mat_Glacier_Snow":
+						mi.set_surface_override_material(i, _get_triplanar_rock_mat("glacier_snow"))
+						continue
+					elif orig.resource_name == "PS1_Fern_Oros" or orig.resource_name == "PS1_Wildflower":
+						# Hide crude legacy giant 3m jagged triangle spike props (replaced by smooth 128px MultiMesh flora!)
+						mi.visible = false
+						mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						continue
+					var has_vcol: bool = (fmt & Mesh.ARRAY_FORMAT_COLOR) != 0
+					var is_leaf: bool = ("Leaf" in orig.resource_name) or ("Tree" in node.name and orig.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED) or ("Pine" in node.name and orig.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED)
+					var is_ice: bool = ("Glacier_Ice" in orig.resource_name)
+					var is_ember: bool = ("Ember_Coals" in orig.resource_name)
+					var is_water: bool = ("Water" in node.name)
+					var is_hotspring: bool = is_water and ("HotSpring" in node.name)
+					var is_hut_wall: bool = (("_Hut_" in node.name or "_Tent_" in node.name) and not ("Mat" in node.name))
+					var tex_id: int = orig.albedo_texture.get_rid().get_id() if orig.albedo_texture != null else 0
+					var mat_key: String = "%s|%d|%s|%d|%d|%d|%d|%d|%d" % [
+						orig.resource_name, tex_id, orig.albedo_color.to_html(false),
+						int(has_vcol), int(is_leaf), int(is_ice), int(is_ember), int(is_water) + int(is_hotspring), int(is_hut_wall)
+					]
+					if shared_ps1_mats.has(mat_key):
+						mi.set_surface_override_material(i, shared_ps1_mats[mat_key])
+						if is_leaf:
+							mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						continue
 					var sm := orig.duplicate() as StandardMaterial3D
-					if (fmt & Mesh.ARRAY_FORMAT_COLOR) != 0:
+					if has_vcol:
 						sm.vertex_color_use_as_albedo = true
 						sm.vertex_color_is_srgb = false
 					sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-					if "Leaf" in orig.resource_name or ("Tree" in node.name and orig.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED) or ("Pine" in node.name and orig.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED):
-						# Crisp double-sided PS1 alpha-scissor leaves casting dappled sunlight shadows!
+					sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+					sm.metallic = 0.0
+					if is_leaf:
+						# Crisp double-sided alpha-scissor foliage (shadow OFF -> huge gl_compatibility GPU speedup!)
 						sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 						sm.alpha_scissor_threshold = 0.42
 						sm.cull_mode = BaseMaterial3D.CULL_DISABLED
-						sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-						sm.roughness = 0.92
-						mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-					elif "Glacier_Ice" in orig.resource_name:
-						# Translucent-feel faceted glacier ice with crisp cold specular rim!
-						sm.roughness = 0.34
-						sm.metallic_specular = 0.52
-						sm.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
-					elif "Ember_Coals" in orig.resource_name:
+						sm.roughness = 0.96
+						mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					elif is_ice:
+						sm.roughness = 0.96
+					elif is_ember:
 						# Glowing hot cracked charcoal bed beneath living animated flames!
 						sm.emission_enabled = true
-						sm.emission = Color(1.0, 0.34, 0.04)
-						sm.emission_energy_multiplier = 2.2
-						sm.roughness = 0.88
-					elif "Water" in node.name:
-						sm.roughness = 0.22
+						sm.emission = Color(0.88, 0.28, 0.04)
+						sm.emission_energy_multiplier = 1.8
+						sm.roughness = 0.96
+					elif is_water:
+						sm.roughness = 0.72
 						sm.cull_mode = BaseMaterial3D.CULL_DISABLED
 						sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-						sm.albedo_color = Color(sm.albedo_color.r, sm.albedo_color.g, sm.albedo_color.b, 0.80 if "HotSpring" in node.name else 0.86)
+						sm.albedo_color = Color(sm.albedo_color.r, sm.albedo_color.g, sm.albedo_color.b, 0.80 if is_hotspring else 0.86)
 					else:
-						sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 						sm.roughness = 0.96
 					# Double-sided interiors so huts & tents render solid walls when player walks inside!
-					if ("_Hut_" in node.name or "_Tent_" in node.name) and not ("Mat" in node.name):
+					if is_hut_wall:
 						sm.cull_mode = BaseMaterial3D.CULL_DISABLED
+					shared_ps1_mats[mat_key] = sm
 					mi.set_surface_override_material(i, sm)
 	for child in node.get_children():
 		_apply_ps1_materials_recursive(child)
@@ -823,8 +891,10 @@ func _register_zone_node(zone_root: Node) -> void:
 				if item is Vector3:
 					zone_grass_exclusions.append(item)
 
-	# Wire all Zone Atmosphere Area3D volumes & verify native -colonly StaticBody3D colliders!
+	# Wire all Zone Atmosphere Area3D volumes & tune Ice Cave collisions so Boss & Juggernauts never snag!
+	var is_glacier_zone: bool = ("Glacier" in String(zone_root.name))
 	var zone_col_bodies: int = 0
+	var zone_clutter_layer2: int = 0
 	var stack: Array[Node] = [zone_root]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
@@ -832,6 +902,17 @@ func _register_zone_node(zone_root: Node) -> void:
 			stack.append(ch)
 		if n is StaticBody3D:
 			zone_col_bodies += 1
+			if is_glacier_zone:
+				var sb := n as StaticBody3D
+				var par_n: String = String(sb.get_parent().name) if sb.get_parent() != null else ""
+				var gp_n: String = String(sb.get_parent().get_parent().name) if (sb.get_parent() != null and sb.get_parent().get_parent() != null) else ""
+				var tag_s: String = par_n + "/" + gp_n
+				# Move jagged concave Ice Cave clutter AND overhanging canyon wall teeth onto Layer 2
+				# (Player still collides 100% solidly via mask 1|2, while Boss Kravn & Heavy Juggernauts
+				# on mask 1 glide smoothly down the snow corridor guided by corridor_waypoints — zero snags!).
+				if ("Stag" in tag_s) or ("Boulder" in tag_s) or ("Spire" in tag_s) or ("SnowPine" in tag_s) or ("Campfire" in tag_s) or ("CanyonWall" in tag_s) or ("Gate_Flank" in tag_s):
+					sb.collision_layer = 2
+					zone_clutter_layer2 += 1
 		elif n is OmniLight3D and ("Hearth" in String(n.name) or "Fire" in String(n.name)):
 			var ol := n as OmniLight3D
 			ol.shadow_enabled = false
@@ -845,7 +926,7 @@ func _register_zone_node(zone_root: Node) -> void:
 		elif n is MeshInstance3D:
 			var zmi := n as MeshInstance3D
 			var zmname: String = String(zmi.name)
-			if zmi.mesh != null and ("Hut" in zmname or "Tent" in zmname or "Pyre" in zmname or "Campfire" in zmname):
+			if zmi.mesh != null and ("Hut" in zmname or "Tent" in zmname or "Pyre" in zmname or ("Campfire" in zmname and not is_glacier_zone)):
 				var za: AABB = zmi.mesh.get_aabb()
 				var zx: Transform3D = zmi.global_transform
 				var zs: Vector3 = zx.basis.get_scale()
@@ -853,7 +934,7 @@ func _register_zone_node(zone_root: Node) -> void:
 				var zc: Vector3 = zx * za.get_center()
 				var zrad: float = maxf(zws.x, zws.z) * 0.52 + (1.25 if ("Hut" in zmname or "Tent" in zmname) else 0.90)
 				camp_obstacles.append(Vector3(zc.x, zc.z, zrad))
-	print("ZONE READY [", zone_root.name, "]: static_colliders=", zone_col_bodies, " grass_exclusions=", zone_grass_exclusions.size())
+	print("ZONE READY [", zone_root.name, "]: static_colliders=", zone_col_bodies, " clutter_layer2=", zone_clutter_layer2, " grass_exclusions=", zone_grass_exclusions.size())
 
 
 func _on_zone_area_entered(body: Node3D, area: Area3D) -> void:
@@ -888,6 +969,8 @@ func _load_oros_map() -> void:
 			base_terrain_mi = terrain_mi
 			if terrain_mi != null:
 				terrain_mi.create_trimesh_collision()
+				_tag_terrain_ground_layer(terrain_mi)
+				_bake_terrain_height_grid(terrain_mi)
 
 		# Separate 360-degree Asymmetric Alpine Backdrop (zero physics collision!)
 		if ResourceLoader.exists(BACKDROP_PATH):
@@ -923,6 +1006,7 @@ func _load_oros_map() -> void:
 				world_root.add_child(lp_inst)
 				_collect_legacy_prop_templates(lp_inst)
 				_apply_ps1_materials_recursive(lp_inst)
+				_optimize_static_props_lod(lp_inst)
 				_strip_imported_lights(lp_inst)
 				_build_map_prop_collisions(lp_inst)
 
@@ -957,9 +1041,12 @@ func _load_oros_map() -> void:
 	base_terrain_mi = terrain_mi
 	if terrain_mi != null:
 		terrain_mi.create_trimesh_collision()
+		_tag_terrain_ground_layer(terrain_mi)
+		_bake_terrain_height_grid(terrain_mi)
 		_scatter_ps1_grass_multimeshes(terrain_mi)
 	else:
 		_create_fallback_ground()
+	_optimize_static_props_lod(map_inst)
 	_collect_legacy_prop_templates(map_inst)
 	_build_map_prop_collisions(map_inst)
 	_spawn_camp_fire_and_smoke(map_inst)
@@ -1223,6 +1310,7 @@ func _spawn_extra_foothill_outposts() -> void:
 	_apply_ps1_materials_recursive(extra_root)
 	_build_map_prop_collisions(extra_root)
 	_spawn_camp_fire_and_smoke(extra_root)
+	_optimize_static_props_lod(extra_root)
 	print("EXTRA FOOTHILL OUTPOSTS BUILT: count=", extra_foothill_sites.size(), " total_campfires=", campfire_entries.size(), " camp_obstacles=", camp_obstacles.size())
 
 
@@ -1255,14 +1343,21 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 
 		# Exact trimesh collision for hollow walkable structures AND all boulders/rocks
 		# (eliminates BoxShape3D sinking knee-deep into rocks & floating box corners on tilted stones!).
-		if "Cave_" in mname or "Mammoth_Skeleton_" in mname or "_Hut_" in mname or "_Tent_" in mname or "Rock" in mname:
+		if "Cave_" in mname or "Mammoth_Skeleton_" in mname or "_Hut_" in mname or "_Tent_" in mname or "Rock" in mname or "Boulder" in mname:
+			var h_aabb: AABB = mi.mesh.get_aabb()
+			var h_xform: Transform3D = mi.global_transform
+			var h_scale: Vector3 = h_xform.basis.get_scale()
+			var h_wsz := Vector3(h_aabb.size.x * absf(h_scale.x), h_aabb.size.y * absf(h_scale.y), h_aabb.size.z * absf(h_scale.z))
+			var h_center: Vector3 = h_xform * h_aabb.get_center()
 			if "_Hut_" in mname or "_Tent_" in mname:
-				var h_aabb: AABB = mi.mesh.get_aabb()
-				var h_xform: Transform3D = mi.global_transform
-				var h_scale: Vector3 = h_xform.basis.get_scale()
-				var h_wsz := Vector3(h_aabb.size.x * absf(h_scale.x), h_aabb.size.y * absf(h_scale.y), h_aabb.size.z * absf(h_scale.z))
-				var h_center: Vector3 = h_xform * h_aabb.get_center()
-				camp_obstacles.append(Vector3(h_center.x, h_center.z, maxf(h_wsz.x, h_wsz.z) * 0.54 + 1.35))
+				var hr_camp: float = maxf(h_wsz.x, h_wsz.z) * 0.54 + 1.35
+				camp_obstacles.append(Vector3(h_center.x, h_center.z, hr_camp))
+				_register_world_obstacle(h_center.x, h_center.z, maxf(h_wsz.x, h_wsz.z) * 0.52 + 0.55)
+			elif ("Rock" in mname or "Boulder" in mname or "Mammoth_Skeleton_" in mname) and not ("Cave_" in mname):
+				# Register every boulder/rock in O(1) spatial obstacle grid so wildlife NEVER clips into slope boulders!
+				var rr_obs: float = clampf(maxf(h_wsz.x, h_wsz.z) * 0.46, 0.55, 14.0)
+				if h_wsz.y >= 0.45:
+					_register_world_obstacle(h_center.x, h_center.z, rr_obs)
 			mi.create_trimesh_collision()
 			trimesh_count += 1
 			continue
@@ -1305,6 +1400,7 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 			var trunk_basis: Basis = gxform.basis.orthonormalized()
 			var trunk_pos: Vector3 = gxform.origin + trunk_basis.y * (cyl.height * 0.5)
 			cs.transform = Transform3D(trunk_basis, trunk_pos)
+			_register_world_obstacle(gxform.origin.x, gxform.origin.z, trunk_r + 0.25)
 		elif "Pyre" in mname:
 			var cyl_p := CylinderShape3D.new()
 			cyl_p.radius = maxf(minf(w_sz.x, w_sz.z) * 0.45, 1.8)
@@ -1312,6 +1408,7 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 			cs.shape = cyl_p
 			cs.transform = Transform3D(Basis.IDENTITY, Vector3(g_center.x, g_bottom_y + cyl_p.height * 0.5, g_center.z))
 			camp_obstacles.append(Vector3(g_center.x, g_center.z, cyl_p.radius + 1.05))
+			_register_world_obstacle(g_center.x, g_center.z, cyl_p.radius + 0.50)
 		elif "Campfire" in mname or "SideFire" in mname or "_Fire" in mname:
 			var cyl_f := CylinderShape3D.new()
 			cyl_f.radius = maxf(minf(w_sz.x, w_sz.z) * 0.40, 0.75)
@@ -1319,6 +1416,7 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 			cs.shape = cyl_f
 			cs.transform = Transform3D(Basis.IDENTITY, Vector3(g_center.x, g_bottom_y + cyl_f.height * 0.5, g_center.z))
 			camp_obstacles.append(Vector3(g_center.x, g_center.z, cyl_f.radius + 0.90))
+			_register_world_obstacle(g_center.x, g_center.z, cyl_f.radius + 0.45)
 		elif "Totem" in mname:
 			var cyl_t := CylinderShape3D.new()
 			cyl_t.radius = 0.42
@@ -1463,16 +1561,16 @@ void fragment() {
 		discard;
 	}
 
-	// Incandescent blackbody fire ramp: white-gold core -> bright orange body -> deep crimson tips!
-	float core_mask = smoothstep(0.45, 0.92, flame * (1.0 - h * 0.55));
-	vec3 col_tip  = vec3(0.88, 0.12, 0.02);
-	vec3 col_mid  = vec3(1.00, 0.46, 0.06);
-	vec3 col_core = vec3(1.00, 0.94, 0.58);
-	vec3 col = mix(col_tip, col_mid, smoothstep(0.12, 0.58, flame));
+	// Natural woodfire blackbody ramp: warm gold core -> restrained fire body -> deep crimson ember tips
+	float core_mask = smoothstep(0.48, 0.94, flame * (1.0 - h * 0.58));
+	vec3 col_tip  = vec3(0.74, 0.14, 0.03);
+	vec3 col_mid  = vec3(0.92, 0.38, 0.08);
+	vec3 col_core = vec3(1.00, 0.88, 0.54);
+	vec3 col = mix(col_tip, col_mid, smoothstep(0.14, 0.60, flame));
 	col = mix(col, col_core, core_mask);
 
-	ALBEDO = col * intensity;
-	ALPHA = smoothstep(0.03, 0.42, flame) * 0.92;
+	ALBEDO = col * (intensity * 0.88);
+	ALPHA = smoothstep(0.05, 0.46, flame) * 0.88;
 }
 """
 	var sm := ShaderMaterial.new()
@@ -1745,7 +1843,235 @@ func _ground_height_at(x: float, z: float, fallback_y: float = 28.0) -> float:
 	return fallback_y
 
 
+func _bake_terrain_height_grid(terrain_mi: MeshInstance3D) -> void:
+	if terrain_mi == null or terrain_mi.mesh == null:
+		return
+	var arrays: Array = terrain_mi.mesh.surface_get_arrays(0)
+	if arrays.is_empty():
+		return
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	if verts.is_empty():
+		return
+	const G := TERRAIN_HGRID_N
+	const TOTAL := G * G
+	const WORLD_HALF := 512.0
+	const WORLD_SIZE := 1024.0
+	var h_sum := PackedFloat32Array()
+	var h_cnt := PackedInt32Array()
+	h_sum.resize(TOTAL)
+	h_cnt.resize(TOTAL)
+	h_sum.fill(0.0)
+	h_cnt.fill(0)
+
+	var gxform: Transform3D = terrain_mi.global_transform
+	var sc: float = float(G - 1) / WORLD_SIZE
+	for i in range(verts.size()):
+		var wp: Vector3 = gxform * verts[i]
+		var gx: int = clampi(int((wp.x + WORLD_HALF) * sc + 0.5), 0, G - 1)
+		var gz: int = clampi(int((wp.z + WORLD_HALF) * sc + 0.5), 0, G - 1)
+		var idx: int = gz * G + gx
+		h_sum[idx] += wp.y
+		h_cnt[idx] += 1
+
+	terrain_height_grid.resize(TOTAL)
+	for i in range(TOTAL):
+		terrain_height_grid[i] = (h_sum[i] / float(h_cnt[i])) if h_cnt[i] > 0 else -9999.0
+
+	# 3-pass hole fill so every cell has a valid smooth height
+	for _p in range(3):
+		var next_h := terrain_height_grid.duplicate()
+		for gz in range(G):
+			var row: int = gz * G
+			for gx in range(G):
+				var idx: int = row + gx
+				if terrain_height_grid[idx] > -9000.0:
+					continue
+				var s: float = 0.0
+				var c: int = 0
+				if gx > 0 and terrain_height_grid[idx - 1] > -9000.0:
+					s += terrain_height_grid[idx - 1]; c += 1
+				if gx < G - 1 and terrain_height_grid[idx + 1] > -9000.0:
+					s += terrain_height_grid[idx + 1]; c += 1
+				if gz > 0 and terrain_height_grid[idx - G] > -9000.0:
+					s += terrain_height_grid[idx - G]; c += 1
+				if gz < G - 1 and terrain_height_grid[idx + G] > -9000.0:
+					s += terrain_height_grid[idx + G]; c += 1
+				if c > 0:
+					next_h[idx] = s / float(c)
+		terrain_height_grid = next_h
+
+	terrain_height_baked = true
+	print("BAKED TERRAIN HEIGHTMAP: %dx%d (%d verts, zero-raycast O(1) lookup ready!)" % [G, G, verts.size()])
+
+
+func sample_terrain_height_fast(x: float, z: float, fallback_y: float = 25.0) -> float:
+	if not terrain_height_baked or terrain_height_grid.is_empty():
+		return fallback_y
+	const G := TERRAIN_HGRID_N
+	var fx: float = clampf((x + 512.0) * (float(G - 1) / 1024.0), 0.0, float(G - 1) - 0.001)
+	var fz: float = clampf((z + 512.0) * (float(G - 1) / 1024.0), 0.0, float(G - 1) - 0.001)
+	var x0: int = int(fx)
+	var z0: int = int(fz)
+	var tx: float = fx - float(x0)
+	var tz: float = fz - float(z0)
+	var r0: int = z0 * G + x0
+	var r1: int = (z0 + 1) * G + x0
+	var h00: float = terrain_height_grid[r0]
+	var h10: float = terrain_height_grid[r0 + 1]
+	var h01: float = terrain_height_grid[r1]
+	var h11: float = terrain_height_grid[r1 + 1]
+	if h00 < -9000.0 or h10 < -9000.0 or h01 < -9000.0 or h11 < -9000.0:
+		return fallback_y
+	var a: float = lerpf(h00, h10, tx)
+	var b: float = lerpf(h01, h11, tx)
+	return lerpf(a, b, tz)
+
+
+func _optimize_static_props_lod(root_node: Node) -> void:
+	# Far Cry Primal-style static prop distance & shadow culling:
+	# Slashes shadow casters & distant draw calls on OpenGL Compatibility without popping landmarks!
+	var culled_shadows: int = 0
+	var set_ranges: int = 0
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if not (n is MeshInstance3D):
+			continue
+		var mi := n as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		var mname: String = String(mi.name)
+		if "Terrain" in mname or "Backdrop" in mname or "Water" in mname or "Cave" in mname or "Glacier_Arch" in mname:
+			continue
+		var sz: float = mi.mesh.get_aabb().size.length() * mi.scale.length() * 0.577
+		var is_major_structure: bool = ("Hut" in mname or "Tent" in mname or "Pyre" in mname or "Cliff" in mname)
+		var is_tree_prop: bool = ("Tree" in mname or "Pine" in mname or "Redwood" in mname)
+		var is_clutter: bool = ("Rock" in mname or "Boulder" in mname or "Stone" in mname or "Bush" in mname or "Stake" in mname or "Mat" in mname or "Log" in mname or "Bone" in mname or "Totem" in mname or "Flint" in mname or "Branch" in mname or "Shrub" in mname or "Reed" in mname or "Grass" in mname)
+
+		if sz < 2.2:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.visibility_range_end = 82.0
+			mi.visibility_range_end_margin = 10.0
+			culled_shadows += 1
+			set_ranges += 1
+		elif sz < 6.0:
+			if is_clutter or not (is_major_structure or is_tree_prop):
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				culled_shadows += 1
+			mi.visibility_range_end = 148.0 if not is_major_structure else 190.0
+			mi.visibility_range_end_margin = 16.0
+			set_ranges += 1
+		else:
+			if is_clutter and not is_major_structure:
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				culled_shadows += 1
+			mi.visibility_range_end = 265.0 if not is_major_structure else 320.0
+			mi.visibility_range_end_margin = 22.0
+			set_ranges += 1
+	print("STATIC PROP LOD OPTIMIZED [%s]: shadows_off=%d vis_ranges=%d shared_mats=%d" % [root_node.name, culled_shadows, set_ranges, shared_ps1_mats.size()])
+
+
+func _tag_terrain_ground_layer(terrain_mi: MeshInstance3D) -> void:
+	for ch in terrain_mi.get_children():
+		if ch is StaticBody3D:
+			(ch as StaticBody3D).collision_layer |= TERRAIN_GROUND_LAYER_BIT
+
+
+func _register_world_obstacle(cx: float, cz: float, radius: float) -> void:
+	var r: float = maxf(radius, 0.35)
+	var min_gx: int = int(floor((cx - r) / 16.0))
+	var max_gx: int = int(floor((cx + r) / 16.0))
+	var min_gz: int = int(floor((cz - r) / 16.0))
+	var max_gz: int = int(floor((cz + r) / 16.0))
+	var obs := Vector3(cx, cz, r)
+	for gz in range(min_gz, max_gz + 1):
+		for gx in range(min_gx, max_gx + 1):
+			var key := Vector2i(gx, gz)
+			if not world_obstacle_grid.has(key):
+				world_obstacle_grid[key] = []
+			(world_obstacle_grid[key] as Array).append(obs)
+
+
+func is_clear_of_world_obstacles(x: float, z: float, pad: float = 1.6) -> bool:
+	var gx: int = int(floor(x / 16.0))
+	var gz: int = int(floor(z / 16.0))
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var cell: Variant = world_obstacle_grid.get(Vector2i(gx + dx, gz + dz), null)
+			if cell == null:
+				continue
+			for obs in (cell as Array):
+				var o := obs as Vector3
+				var mr: float = o.z + pad
+				var ox: float = x - o.x
+				var oz: float = z - o.y
+				if ox * ox + oz * oz < mr * mr:
+					return false
+	return true
+
+
+func resolve_world_obstacle_xz(pos_xz: Vector2, body_r: float) -> Dictionary:
+	var pt := pos_xz
+	var any_hit: bool = false
+	var last_norm := Vector2.ZERO
+	for _pass in range(2):
+		var gx: int = int(floor(pt.x / 16.0))
+		var gz: int = int(floor(pt.y / 16.0))
+		var moved: bool = false
+		for dz in range(-1, 2):
+			for dx in range(-1, 2):
+				var cell: Variant = world_obstacle_grid.get(Vector2i(gx + dx, gz + dz), null)
+				if cell == null:
+					continue
+				for obs in (cell as Array):
+					var o := obs as Vector3
+					var min_d: float = o.z + body_r
+					var vx: float = pt.x - o.x
+					var vz: float = pt.y - o.y
+					var d2: float = vx * vx + vz * vz
+					if d2 < min_d * min_d:
+						var d: float = sqrt(d2)
+						var n2: Vector2 = Vector2(vx / d, vz / d) if d > 0.001 else Vector2(1.0, 0.0)
+						pt = Vector2(o.x, o.y) + n2 * (min_d + 0.06)
+						last_norm = n2
+						any_hit = true
+						moved = true
+		if not moved:
+			break
+	return {"pos": pt, "hit": any_hit, "normal": last_norm}
+
+
+func sample_mob_ground(x: float, z: float, ref_y: float, exact_ray: bool = true) -> Dictionary:
+	# Dedicated Layer-8 raycast hits ONLY the exact triangulated Terrain mesh
+	# (ignores boulders, trees, huts, mobs & player -> zero boulder-top popping & millimeter slope accuracy!)
+	if exact_ray:
+		var space := get_world_3d().direct_space_state
+		if space != null:
+			var q := PhysicsRayQueryParameters3D.create(Vector3(x, ref_y + 24.0, z), Vector3(x, ref_y - 30.0, z), TERRAIN_GROUND_LAYER_BIT)
+			var hit := space.intersect_ray(q)
+			if hit.is_empty():
+				var q2 := PhysicsRayQueryParameters3D.create(Vector3(x, 900.0, z), Vector3(x, -100.0, z), TERRAIN_GROUND_LAYER_BIT)
+				hit = space.intersect_ray(q2)
+			if not hit.is_empty():
+				var hn: Vector3 = (hit["normal"] as Vector3).normalized()
+				if hn.y < 0.0:
+					hn = -hn
+				return {"y": (hit["position"] as Vector3).y, "normal": hn, "valid": true}
+	var hy: float = sample_terrain_height_fast(x, z, ref_y)
+	var hx: float = sample_terrain_height_fast(x + 1.5, z, hy)
+	var hz: float = sample_terrain_height_fast(x, z + 1.5, hy)
+	var fn := Vector3(hy - hx, 1.5, hy - hz).normalized()
+	return {"y": hy, "normal": fn, "valid": hy > -9000.0}
+
+
 func _mob_ground_height_at(x: float, z: float, ref_y: float) -> float:
+	# Use exact Layer-8 terrain raycast when outside handcrafted Zone 1 Glacier Canyon!
+	if not (z < -235.0 and x > -155.0 and x < 55.0):
+		var sg: Dictionary = sample_mob_ground(x, z, ref_y, true)
+		if bool(sg["valid"]):
+			return float(sg["y"])
 	var space := get_world_3d().direct_space_state
 	# Cast locally around the animal's feet so it never snaps onto tree canopies, hut roofs, or itself!
 	var q := PhysicsRayQueryParameters3D.create(Vector3(x, ref_y + 2.4, z), Vector3(x, ref_y - 10.0, z))
@@ -1783,9 +2109,39 @@ func _spawn_single_mob(path: String, pos2: Vector2, yaw_deg: float, display_name
 	if ps == null:
 		return null
 	var inst := ps.instantiate() as Node3D
-	var gy := _ground_height_at(pos2.x, pos2.y, 27.5)
-	inst.position = Vector3(pos2.x, gy, pos2.y)
-	inst.rotation_degrees = Vector3(0.0, yaw_deg, 0.0)
+	var body_pad: float = 2.6 if (species == "mammoth" and is_elder) else (2.0 if species == "mammoth" else (1.7 if species == "rhino" else (1.2 if species in ["lion", "sabertooth", "bear"] else 0.85)))
+	var obs_res: Dictionary = resolve_world_obstacle_xz(pos2, body_pad)
+	var clear_xz: Vector2 = obs_res["pos"]
+	var sg: Dictionary = sample_mob_ground(clear_xz.x, clear_xz.y, 27.5, true)
+	# If obstacle push or hardcoded showcase coordinate landed on a steep cliff, step gently downhill onto walkable ground!
+	for _sl in range(8):
+		if not bool(sg["valid"]) or (sg["normal"] as Vector3).y >= 0.84:
+			break
+		var gn_s: Vector3 = sg["normal"]
+		var dn2 := Vector2(gn_s.x, gn_s.z)
+		if dn2.length_squared() < 0.001:
+			break
+		var cand2: Vector2 = clear_xz + dn2.normalized() * 2.2
+		if float(get_water_info(Vector3(cand2.x, 0.0, cand2.y))["y"]) > -900.0:
+			break
+		clear_xz = (resolve_world_obstacle_xz(cand2, body_pad)["pos"] as Vector2)
+		sg = sample_mob_ground(clear_xz.x, clear_xz.y, float(sg["y"]), true)
+	var gy: float = float(sg["y"]) if bool(sg["valid"]) else _ground_height_at(clear_xz.x, clear_xz.y, 27.5)
+	var gn: Vector3 = sg["normal"] if bool(sg["valid"]) else Vector3.UP
+	inst.position = Vector3(clear_xz.x, gy, clear_xz.y)
+	# Align initial quadruped orientation cleanly to terrain slope normal (zero half-buried spawns!)
+	var yaw_rad: float = deg_to_rad(yaw_deg)
+	var up_clamped: Vector3 = gn.normalized()
+	if up_clamped.y < 0.85:
+		up_clamped = Vector3(up_clamped.x, 0.85, up_clamped.z).normalized()
+	var fwd_h := Vector3(sin(yaw_rad), 0.0, cos(yaw_rad))
+	var right_s := up_clamped.cross(fwd_h)
+	if right_s.length_squared() > 0.0001:
+		right_s = right_s.normalized()
+		var fwd_s := right_s.cross(up_clamped).normalized()
+		inst.basis = Basis(right_s, up_clamped, fwd_s)
+	else:
+		inst.rotation_degrees = Vector3(0.0, yaw_deg, 0.0)
 	inst.add_to_group("demo_mobs")
 	inst.set_meta("base_y", gy)
 	inst.set_meta("display_name", display_name)
@@ -1837,7 +2193,7 @@ func _spawn_single_mob(path: String, pos2: Vector2, yaw_deg: float, display_name
 		"pounce_timer": 0.0,
 		"pounce_did_hit": false,
 		"pounce_dir": Vector3.FORWARD,
-		"home": Vector3(pos2.x, gy, pos2.y),
+		"home": Vector3(clear_xz.x, gy, clear_xz.y),
 		"wander_dir": Vector3(cos(deg_to_rad(yaw_deg)), 0.0, sin(deg_to_rad(yaw_deg))),
 		"target": null,
 		"hostile_to_player": false,
@@ -1860,16 +2216,29 @@ func _is_spot_clear_of_camps(rx: float, rz: float, min_dist: float = 34.0) -> bo
 	return true
 
 
-func _is_walkable_dry_spot(rx: float, rz: float, min_y: float = 10.6, max_y: float = 68.0, max_slope: float = 1.65) -> float:
+func _is_walkable_dry_spot(rx: float, rz: float, min_y: float = 10.6, max_y: float = 68.0, max_slope: float = 1.25) -> float:
 	var wi: Dictionary = get_water_info(Vector3(rx, 0.0, rz))
 	if float(wi["y"]) > -900.0:
 		return -9999.0
-	var gy: float = _ground_height_at(rx, rz, -100.0)
+	# Never spawn wildlife inside boulders, rocks, trees, huts, or cliff formations!
+	if not is_clear_of_world_obstacles(rx, rz, 2.2):
+		return -9999.0
+	var sg: Dictionary = sample_mob_ground(rx, rz, 28.0, true)
+	if not bool(sg["valid"]):
+		return -9999.0
+	var gy: float = float(sg["y"])
+	var gn: Vector3 = sg["normal"]
 	if gy < min_y or gy > max_y:
 		return -9999.0
-	var gy_dx: float = _ground_height_at(rx + 1.8, rz, gy)
-	var gy_dz: float = _ground_height_at(rx, rz + 1.8, gy)
-	if absf(gy_dx - gy) > max_slope or absf(gy_dz - gy) > max_slope:
+	# Reject steep cliffs (> ~33 deg) even if two axis samples happened to straddle a ridge!
+	if gn.y < 0.84:
+		return -9999.0
+	var cap_slope: float = minf(max_slope, 1.18)
+	var gy_dx: float = float(sample_mob_ground(rx + 1.8, rz, gy, true)["y"])
+	var gy_dz: float = float(sample_mob_ground(rx, rz + 1.8, gy, true)["y"])
+	var gy_nx: float = float(sample_mob_ground(rx - 1.8, rz, gy, true)["y"])
+	var gy_nz: float = float(sample_mob_ground(rx, rz - 1.8, gy, true)["y"])
+	if absf(gy_dx - gy) > cap_slope or absf(gy_dz - gy) > cap_slope or absf(gy_nx - gy) > cap_slope or absf(gy_nz - gy) > cap_slope:
 		return -9999.0
 	return gy
 
@@ -1971,7 +2340,7 @@ func _spawn_demo_mobs() -> void:
 		["res://assets/mobs/mob_mammoth.glb",       Vector2(100.0, 111.0),   20.0, "Woolly Mammoth",  850.0, 6, "mammoth",    "neutral",  false],
 		["res://assets/mobs/mob_elder_mammoth.glb", Vector2( 91.0, 121.0),   28.0, "Elder Mammoth",  1360.0,10, "mammoth",    "neutral",  true],
 		# Tactical prowling Sabertooth outside Zone 1 Glacier Gate flank (throw PEBBLE to lure into Udam camp!)
-		["res://assets/mobs/mob_sabertooth.glb",    Vector2( 42.0, -248.0), -115.0, "Sabertooth",     340.0, 4, "sabertooth", "predator", false],
+		["res://assets/mobs/mob_sabertooth.glb",    Vector2( 30.0, -228.0), -115.0, "Sabertooth",     340.0, 4, "sabertooth", "predator", false],
 	]
 	for s in showcase:
 		_spawn_single_mob(s[0], s[1], float(s[2]), String(s[3]), float(s[4]), int(s[5]), String(s[6]), String(s[7]), rng, bool(s[8]))
@@ -1981,10 +2350,10 @@ func _spawn_demo_mobs() -> void:
 	var herd_centers: Array[Vector2] = []
 	var mammoths_n: int = 0
 	var rhinos_n: int = 0
-	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Woolly Mammoth", 850.0, 6, "mammoth", 1, 4, 5, herd_centers, rng, 80.0, 175.0, "res://assets/mobs/mob_elder_mammoth.glb", "Elder Mammoth", 1360.0, 10)
-	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Woolly Rhino", 510.0, 4, "rhino", 1, 3, 4, herd_centers, rng, 80.0, 175.0, "res://assets/mobs/mob_elder_rhino.glb", "Elder Rhino", 850.0, 7)
-	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Woolly Mammoth", 850.0, 6, "mammoth", 6, 4, 5, herd_centers, rng, 75.0, 360.0, "res://assets/mobs/mob_elder_mammoth.glb", "Elder Mammoth", 1360.0, 10)
-	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Woolly Rhino", 510.0, 4, "rhino", 6, 3, 4, herd_centers, rng, 75.0, 360.0, "res://assets/mobs/mob_elder_rhino.glb", "Elder Rhino", 850.0, 7)
+	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Woolly Mammoth", 850.0, 6, "mammoth", 1, 3, 4, herd_centers, rng, 80.0, 175.0, "res://assets/mobs/mob_elder_mammoth.glb", "Elder Mammoth", 1360.0, 10)
+	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Woolly Rhino", 510.0, 4, "rhino", 1, 3, 3, herd_centers, rng, 80.0, 175.0, "res://assets/mobs/mob_elder_rhino.glb", "Elder Rhino", 850.0, 7)
+	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Woolly Mammoth", 850.0, 6, "mammoth", 4, 3, 4, herd_centers, rng, 75.0, 360.0, "res://assets/mobs/mob_elder_mammoth.glb", "Elder Mammoth", 1360.0, 10)
+	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Woolly Rhino", 510.0, 4, "rhino", 4, 3, 3, herd_centers, rng, 75.0, 360.0, "res://assets/mobs/mob_elder_rhino.glb", "Elder Rhino", 850.0, 7)
 
 	# 2.5. Guaranteed starter herd of 6 Mountain Goats at the foot of the spawn mountain!
 	var goats_n: int = 0
@@ -2040,11 +2409,11 @@ func _spawn_demo_mobs() -> void:
 					goats_n += 1
 			flock_spawned += 1
 
-	# 4. DENSE Tough Predators (Daytime roamers -> Nighttime hunters!): Sabertooth, Mountain Lion, Grizzly Bear
+	# 4. Balanced Tough Predators across static habitat territories (Daytime roamers -> Nighttime hunters!)
 	var pred_quotas := [
-		["res://assets/mobs/mob_sabertooth.glb",    "Sabertooth",    340.0, 4, "sabertooth", "predator", 17],
-		["res://assets/mobs/mob_mountain_lion.glb", "Mountain Lion", 300.0, 4, "lion",       "predator", 17],
-		["res://assets/mobs/mob_grizzly_bear.glb",  "Grizzly Bear",  480.0, 5, "bear",       "predator", 15],
+		["res://assets/mobs/mob_sabertooth.glb",    "Sabertooth",    340.0, 4, "sabertooth", "predator", 10],
+		["res://assets/mobs/mob_mountain_lion.glb", "Mountain Lion", 300.0, 4, "lion",       "predator", 10],
+		["res://assets/mobs/mob_grizzly_bear.glb",  "Grizzly Bear",  480.0, 5, "bear",       "predator",  9],
 	]
 	var preds_n: int = 0
 	for q in pred_quotas:
@@ -2204,7 +2573,7 @@ func _make_camp_squad(center: Vector2, ref_y: float, n_spear: int, n_knife: int,
 			squad.append({
 				"enemy_class": "tanker",
 				"weapon_kind": 2,
-				"display_name": "Udam Tanker",
+				"display_name": "Krok Tanker",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.16,
@@ -2218,7 +2587,7 @@ func _make_camp_squad(center: Vector2, ref_y: float, n_spear: int, n_knife: int,
 			squad.append({
 				"enemy_class": "warrior",
 				"weapon_kind": 1,
-				"display_name": "Udam Raider (Knife)",
+				"display_name": "Krok Knife Raider",
 				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_stone_knife.glb",
 				"can_carry_torch": (i % 2 == 0),
@@ -2231,7 +2600,7 @@ func _make_camp_squad(center: Vector2, ref_y: float, n_spear: int, n_knife: int,
 			squad.append({
 				"enemy_class": "warrior",
 				"weapon_kind": 0,
-				"display_name": "Udam Raider (Spear)",
+				"display_name": "Krok Spear Raider",
 				"model_path": "res://assets/characters/enemy_warrior_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_stone_spear.glb",
 				"can_carry_torch": (i % 2 == 0),
@@ -2290,10 +2659,22 @@ func _init_gameplay_systems() -> void:
 		"campfire_pos": Vector3(-113.258, 48.453, -396.989),
 		"checkpoint_pos": Vector3(-114.6, 48.62, -395.2),
 		"rewards": {"spear": 2, "stone": 4, "branch": 4, "meat": 3},
+		"corridor_mouth": Vector3(11.203, 29.780, -273.082),
+		"corridor_exit_dir": Vector2(0.593, 0.805),
+		"corridor_waypoints": [
+			Vector2(-112.0, -396.0),
+			Vector2(-105.0, -390.5),
+			Vector2(-92.0, -381.0),
+			Vector2(-74.0, -366.0),
+			Vector2(-50.0, -344.0),
+			Vector2(-24.0, -318.0),
+			Vector2(-4.0, -296.0),
+			Vector2(11.2, -273.1),
+		],
 		"squad": [
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_elite_tanker": true,
-				"display_name": "Udam Heavy Juggernaut",
+				"display_name": "Krok Heavy Juggernaut",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.26, "max_hp": 320.0,
@@ -2302,7 +2683,7 @@ func _init_gameplay_systems() -> void:
 			},
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_elite_tanker": true,
-				"display_name": "Udam Heavy Juggernaut",
+				"display_name": "Krok Heavy Juggernaut",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.26, "max_hp": 320.0,
@@ -2311,7 +2692,7 @@ func _init_gameplay_systems() -> void:
 			},
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_elite_tanker": true,
-				"display_name": "Udam Heavy Juggernaut",
+				"display_name": "Krok Heavy Juggernaut",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.26, "max_hp": 320.0,
@@ -2320,7 +2701,7 @@ func _init_gameplay_systems() -> void:
 			},
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_elite_tanker": true,
-				"display_name": "Udam Heavy Juggernaut",
+				"display_name": "Krok Heavy Juggernaut",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.26, "max_hp": 320.0,
@@ -2329,7 +2710,7 @@ func _init_gameplay_systems() -> void:
 			},
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_elite_tanker": true,
-				"display_name": "Udam Heavy Juggernaut",
+				"display_name": "Krok Heavy Juggernaut",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.26, "max_hp": 320.0,
@@ -2338,7 +2719,7 @@ func _init_gameplay_systems() -> void:
 			},
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_elite_tanker": true,
-				"display_name": "Udam Heavy Juggernaut",
+				"display_name": "Krok Heavy Juggernaut",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.26, "max_hp": 320.0,
@@ -2347,7 +2728,7 @@ func _init_gameplay_systems() -> void:
 			},
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_elite_tanker": true,
-				"display_name": "Udam Heavy Juggernaut",
+				"display_name": "Krok Heavy Juggernaut",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.28, "max_hp": 340.0,
@@ -2356,8 +2737,8 @@ func _init_gameplay_systems() -> void:
 			},
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_boss": true,
-				"display_name": "Ull — Ice Cave Warlord",
-				"boss_title": "ULL — ICE CAVE WARLORD",
+				"display_name": "Kravn — Ice Cave Warlord",
+				"boss_title": "KRAVN — ICE CAVE WARLORD",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.44, "max_hp": 1200.0,
@@ -2398,7 +2779,7 @@ func _init_gameplay_systems() -> void:
 		# Central Plains, River, Island & Southern Outposts
 		["overlook_east",        "East Overlook Bluff",     "East Overlook Campfire",   Vector3( 167.97, 40.10,   72.07), 34.0, 1, 1, 0,  7.5, {"stone": 2, "branch": 1, "meat": 1}],
 		["north_meadow",         "North Meadow Outpost",    "North Meadow Campfire",    Vector3(  35.98, 17.36, -141.93), 42.0, 2, 1, 0,  9.5, {"stone": 2, "branch": 2, "meat": 1}],
-		["central_island",       "Oros Lake Island Camp",   "Lake Island Campfire",     Vector3( -12.02, 17.43,  -17.94), 36.0, 2, 1, 0,  8.0, {"stone": 2, "branch": 2, "meat": 1}],
+		["central_island",       "Kargor Lake Island Camp", "Lake Island Campfire",     Vector3( -12.02, 17.43,  -17.94), 36.0, 2, 1, 0,  8.0, {"stone": 2, "branch": 2, "meat": 1}],
 		["river_westbank",       "West Riverbank Outpost",  "West Riverbank Campfire",  Vector3( -88.02, 38.04,   85.07), 44.0, 2, 1, 1, 10.0, {"stone": 2, "branch": 2, "meat": 1}],
 		["plains_westgrove",     "West Grove Camp",         "West Grove Campfire",      Vector3(-165.02, 24.18,  -74.93), 44.0, 2, 1, 1, 10.0, {"stone": 2, "branch": 2, "meat": 1}],
 		["plains_eaststeppe",    "East Steppe Camp",        "East Steppe Campfire",     Vector3( 214.98, 35.32,   95.07), 42.0, 2, 1, 0,  9.5, {"stone": 2, "branch": 2, "meat": 1}],
@@ -2480,7 +2861,7 @@ func _spawn_cave_guards() -> void:
 			"enemy_class": "warrior",
 			"weapon_kind": wk,
 			"is_cave_guard": true,
-			"display_name": "Udam Cave Guard",
+			"display_name": "Krok Cave Guard",
 			"model_path": "res://assets/characters/enemy_warrior_animated.glb",
 			"weapon_path": "res://assets/weapons/weapon_stone_knife.glb" if wk == 1 else "res://assets/weapons/weapon_stone_spear.glb",
 			"can_carry_torch": (wk == 0),
@@ -2553,7 +2934,7 @@ func _spawn_roaming_udam_patrols() -> void:
 				"outpost": null,
 				"enemy_class": "tanker" if is_t else "warrior",
 				"weapon_kind": wk,
-				"display_name": "Udam Tanker" if is_t else ("Udam Raider (Knife)" if wk == 1 else "Udam Raider (Spear)"),
+				"display_name": "Krok Tanker" if is_t else ("Krok Knife Raider" if wk == 1 else "Krok Spear Raider"),
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb" if is_t else "res://assets/characters/enemy_warrior_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb" if is_t else ("res://assets/weapons/weapon_stone_knife.glb" if wk == 1 else "res://assets/weapons/weapon_stone_spear.glb"),
 				"can_carry_torch": (not is_t) and (m_i == 0 or m_i == 2),
@@ -2778,7 +3159,7 @@ func _build_hud() -> void:
 	# Minimal [F] TAKEDOWN prompt (borderless Special Elite text!)
 	takedown_label = Label.new()
 	takedown_label.name = "TakedownPrompt"
-	takedown_label.text = "[F] TAKEDOWN"
+	takedown_label.text = "F  TAKEDOWN"
 	takedown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	takedown_label.set_anchors_preset(Control.PRESET_CENTER)
 	takedown_label.position = Vector2(-130, 48)
@@ -2931,11 +3312,11 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	wheel_icon_textures = {
 		"spear": _load_ui_tex("res://assets/ui/icon_spear.png"),
 		"knife": _load_ui_tex("res://assets/ui/icon_knife.png"),
-		"torch": _generate_torch_icon_tex(),
+		"torch": _load_ui_tex("res://assets/ui/icon_torch.png") if ResourceLoader.exists("res://assets/ui/icon_torch.png") else _generate_torch_icon_tex(),
 		"stone": _load_ui_tex("res://assets/ui/icon_stone.png"),
 		"branch": _load_ui_tex("res://assets/ui/icon_branch.png"),
 		"meat": _load_ui_tex("res://assets/ui/icon_meat.png"),
-		"mat": _generate_mat_icon_tex(),
+		"mat": _load_ui_tex("res://assets/ui/icon_mat.png") if ResourceLoader.exists("res://assets/ui/icon_mat.png") else _generate_mat_icon_tex(),
 		"goat_hide": _load_ui_tex("res://assets/ui/icon_goat_hide.png"),
 		"mammoth_hide": _load_ui_tex("res://assets/ui/icon_mammoth_hide.png"),
 		"elder_mammoth_hide": _load_ui_tex("res://assets/ui/icon_elder_mammoth_hide.png"),
@@ -3053,8 +3434,8 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	# Floating left-side borderless HUNTER GEAR column (zero rectangular boxes!)
 	var gear_panel := VBoxContainer.new()
 	gear_panel.name = "HunterGearPanel"
-	gear_panel.position = Vector2(-608, -268)
-	gear_panel.custom_minimum_size = Vector2(355, 0)
+	gear_panel.position = Vector2(-622, -268)
+	gear_panel.custom_minimum_size = Vector2(410, 0)
 	gear_panel.add_theme_constant_override("separation", 12)
 	gear_panel.mouse_filter = Control.MOUSE_FILTER_PASS
 	hub.add_child(gear_panel)
@@ -3120,6 +3501,7 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 		var btn := Button.new()
 		btn.text = btn_text
 		btn.flat = true
+		btn.focus_mode = Control.FOCUS_NONE
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.mouse_filter = Control.MOUSE_FILTER_STOP
 		_style_crisp_text(btn, 18, Color(1.0, 0.90, 0.50), 4)
@@ -3140,15 +3522,15 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 		gear_panel.add_child(row)
 		return {"btn": btn, "desc": desc}
 
-	var pouch_row: Dictionary = make_gear_row.call("pouch", "UPGRADE POUCH (LV.0 -> 1)", _on_gear_upgrade_pouch_pressed)
+	var pouch_row: Dictionary = make_gear_row.call("pouch", "UPGRADE POUCH  LV.0 -> 1", _on_gear_upgrade_pouch_pressed)
 	gear_pouch_btn = pouch_row["btn"]
 	gear_pouch_desc = pouch_row["desc"]
 
-	var a1_row: Dictionary = make_gear_row.call("armor_mammoth", "MAMMOTH ARMOR (+30)", _on_gear_craft_armor_pressed.bind("armor_mammoth"))
+	var a1_row: Dictionary = make_gear_row.call("armor_mammoth", "MAMMOTH ARMOR  +30", _on_gear_craft_armor_pressed.bind("armor_mammoth"))
 	gear_armor1_btn = a1_row["btn"]
 	gear_armor1_desc = a1_row["desc"]
 
-	var a2_row: Dictionary = make_gear_row.call("armor_elder", "ELDER TUSK ARMOR (+60)", _on_gear_craft_armor_pressed.bind("armor_elder"))
+	var a2_row: Dictionary = make_gear_row.call("armor_elder", "ELDER TUSK ARMOR  +60", _on_gear_craft_armor_pressed.bind("armor_elder"))
 	gear_armor2_btn = a2_row["btn"]
 	gear_armor2_desc = a2_row["desc"]
 
@@ -3166,8 +3548,9 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	hub.add_child(wheel_craft_panel)
 
 	wheel_craft_btn = Button.new()
-	wheel_craft_btn.text = "[E / RMB] CRAFT"
+	wheel_craft_btn.text = "E OR RMB  CRAFT"
 	wheel_craft_btn.flat = true
+	wheel_craft_btn.focus_mode = Control.FOCUS_NONE
 	wheel_craft_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_style_crisp_text(wheel_craft_btn, 19, Color(1.0, 0.90, 0.52), 4)
 	wheel_craft_btn.add_theme_color_override("font_hover_color", Color(1.0, 0.98, 0.80))
@@ -3187,7 +3570,7 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	wheel_craft_panel.add_child(wheel_req_box)
 
 	wheel_hint_label = Label.new()
-	wheel_hint_label.text = "[LMB] EQUIP / GEAR    |    [E / RMB] CRAFT    |    [TAB] CLOSE"
+	wheel_hint_label.text = "LMB EQUIP   ·   E OR RMB CRAFT   ·   TAB CLOSE"
 	wheel_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	wheel_hint_label.position = Vector2(-300, 248)
 	wheel_hint_label.size = Vector2(600, 28)
@@ -3205,6 +3588,7 @@ func toggle_inventory_wheel(force_state: int = -1) -> void:
 	wheel_open = target_open
 	wheel_root.visible = wheel_open
 	player.set("is_wheel_open", wheel_open)
+	AudioManager.play_sfx_2d("ui/ui_wheel_open", -3.0, 0.06, 0.08)
 	if wheel_open:
 		player.set("is_aiming", false)
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
@@ -3257,11 +3641,11 @@ func _refresh_radial_wheel() -> void:
 		var can_make: bool = bool(player.call("can_craft", sel_id))
 		wheel_craft_panel.visible = true
 		if is_full:
-			wheel_craft_btn.text = "FULL (%d/%d) — UPGRADE POUCH" % [int(player.call("get_item_count", sel_id)), int(player.call("get_item_max", sel_id))]
+			wheel_craft_btn.text = "FULL %d/%d — UPGRADE POUCH" % [int(player.call("get_item_count", sel_id)), int(player.call("get_item_max", sel_id))]
 			wheel_craft_btn.disabled = true
 			wheel_craft_btn.modulate = Color(0.95, 0.74, 0.44, 0.90)
 		else:
-			wheel_craft_btn.text = "[E / RMB] CRAFT"
+			wheel_craft_btn.text = "E OR RMB  CRAFT"
 			wheel_craft_btn.disabled = not can_make
 			wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if can_make else Color(0.75, 0.62, 0.58, 0.85)
 		for req_id in rec.keys():
@@ -3283,13 +3667,13 @@ func _refresh_radial_wheel() -> void:
 	elif sel_id == "meat":
 		var meat_c: int = int(player.call("get_item_count", "meat"))
 		wheel_craft_panel.visible = true
-		wheel_craft_btn.text = "EAT MEAT (+40 HP)"
+		wheel_craft_btn.text = "EAT MEAT  +40 HP"
 		wheel_craft_btn.disabled = meat_c <= 0
 		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if meat_c > 0 else Color(0.75, 0.62, 0.58, 0.85)
 	elif sel_id == "mat":
 		var is_night_now: bool = (time_of_day >= 18.5 or time_of_day < 6.0)
 		wheel_craft_panel.visible = true
-		wheel_craft_btn.text = "SLEEP UNTIL DAWN (07:00)" if is_night_now else "NIGHT ONLY"
+		wheel_craft_btn.text = "SLEEP UNTIL DAWN  07:00" if is_night_now else "NIGHT ONLY"
 		wheel_craft_btn.disabled = not is_night_now
 		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if is_night_now else Color(0.72, 0.66, 0.58, 0.82)
 	else:
@@ -3313,7 +3697,7 @@ func _refresh_radial_wheel() -> void:
 		var plv: int = int(player.get("pouch_level"))
 		var pmax: int = 3
 		if plv >= pmax:
-			gear_pouch_btn.text = "POUCH MAX (LV.%d)" % plv
+			gear_pouch_btn.text = "POUCH MAX  LV.%d" % plv
 			gear_pouch_btn.disabled = true
 			gear_pouch_desc.text = "SPR %d · STN %d · KNF %d · MT %d" % [
 				int(player.call("get_item_max", "spear")),
@@ -3326,7 +3710,7 @@ func _refresh_radial_wheel() -> void:
 			var cost: int = int(player.call("get_next_pouch_cost"))
 			var have_gh: int = int(player.call("get_item_count", "goat_hide"))
 			var ok_p: bool = bool(player.call("can_upgrade_pouch"))
-			gear_pouch_btn.text = "UPGRADE POUCH (LV.%d -> %d)" % [plv, plv + 1]
+			gear_pouch_btn.text = "UPGRADE POUCH  LV.%d -> %d" % [plv, plv + 1]
 			gear_pouch_btn.disabled = not ok_p
 			var next_caps := {"spear": [3, 5, 7, 9][plv + 1], "stone": [7, 11, 15, 20][plv + 1], "knife": [5, 8, 11, 14][plv + 1], "meat": [7, 11, 15, 20][plv + 1]}
 			gear_pouch_desc.text = "%d/%d GOAT HIDE\nNEXT: SPR %d · STN %d · KNF %d · MT %d" % [
@@ -3339,8 +3723,8 @@ func _refresh_radial_wheel() -> void:
 		var ok_a1: bool = bool(player.call("can_craft_armor", "armor_mammoth"))
 		var cur_a: float = float(player.get("player_armor"))
 		gear_armor1_btn.disabled = not ok_a1
-		gear_armor1_btn.text = "MAMMOTH ARMOR (+30)" if cur_a < 29.9 else "MAMMOTH ARMOR (ACTIVE)"
-		gear_armor1_desc.text = "%d/2 MAMMOTH HIDE  (+30 SHIELD)" % have_mh
+		gear_armor1_btn.text = "MAMMOTH ARMOR  +30" if cur_a < 29.9 else "MAMMOTH ARMOR  ACTIVE"
+		gear_armor1_desc.text = "%d/2 MAMMOTH HIDE · +30 SHIELD" % have_mh
 		gear_armor1_desc.add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if ok_a1 else (Color(1.0, 0.88, 0.52) if cur_a >= 29.9 else Color(1.0, 0.72, 0.56)))
 
 	if gear_armor2_btn != null and gear_armor2_desc != null:
@@ -3349,8 +3733,8 @@ func _refresh_radial_wheel() -> void:
 		var ok_a2: bool = bool(player.call("can_craft_armor", "armor_elder"))
 		var cur_a2: float = float(player.get("player_armor"))
 		gear_armor2_btn.disabled = not ok_a2
-		gear_armor2_btn.text = "ELDER TUSK ARMOR (+60)" if cur_a2 < 59.9 else "ELDER TUSK ARMOR (ACTIVE)"
-		gear_armor2_desc.text = "%d/1 ELDER HIDE · %d/2 TUSK  (+60 SHIELD)" % [have_eh, have_tk]
+		gear_armor2_btn.text = "ELDER TUSK ARMOR  +60" if cur_a2 < 59.9 else "ELDER TUSK ARMOR  ACTIVE"
+		gear_armor2_desc.text = "%d/1 ELDER HIDE · %d/2 TUSK · +60 SHIELD" % [have_eh, have_tk]
 		gear_armor2_desc.add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if ok_a2 else (Color(0.86, 0.96, 1.0) if cur_a2 >= 59.9 else Color(1.0, 0.72, 0.56)))
 
 	if gear_armor_status != null:
@@ -3359,7 +3743,7 @@ func _refresh_radial_wheel() -> void:
 		var atier: int = int(player.get("armor_tier"))
 		if ca > 0.1:
 			var a_lbl: String = "ELDER TUSK" if atier >= 2 else "MAMMOTH HIDE"
-			gear_armor_status.text = "ARMOR SHIELD: %.0f / %.0f (%s)" % [ca, ma, a_lbl]
+			gear_armor_status.text = "ARMOR SHIELD: %.0f / %.0f · %s" % [ca, ma, a_lbl]
 			gear_armor_status.add_theme_color_override("font_color", Color(0.86, 0.96, 1.0) if atier >= 2 else Color(1.0, 0.84, 0.46))
 		else:
 			gear_armor_status.text = "ARMOR SHIELD: 0 / 0"
@@ -3471,6 +3855,7 @@ func _on_wheel_gui_input(event: InputEvent) -> void:
 					best_i = i
 			if best_i != wheel_selected_idx:
 				wheel_selected_idx = best_i
+				AudioManager.play_sfx_2d("ui/ui_wheel_tick", -6.0, 0.05, 0.04)
 				_refresh_radial_wheel()
 	elif event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT:
@@ -3723,7 +4108,7 @@ func _update_interact_prompt() -> void:
 				active_interact = {
 					"kind": "skin",
 					"target": mob,
-					"label": "[E] Skin %s (%s)" % [m_name, drop_str],
+					"label": "E  Skin %s · %s" % [m_name, drop_str],
 				}
 
 	# Priority 2: Stuck thrown Spear / Knife (always prioritized before looting corpse!)
@@ -3743,7 +4128,7 @@ func _update_interact_prompt() -> void:
 			if dp < best_pd:
 				best_pd = dp
 				var p_full: bool = bool(player.call("is_item_full", pid))
-				var p_lbl: String = "[FULL] %s (%d/%d)" % [String(ITEM_NAMES.get(pid, pid)), int(player.call("get_item_count", pid)), int(player.call("get_item_max", pid))] if p_full else "[E] Recover %s" % String(ITEM_NAMES.get(pid, pid))
+				var p_lbl: String = "FULL · %s %d/%d" % [String(ITEM_NAMES.get(pid, pid)), int(player.call("get_item_count", pid)), int(player.call("get_item_max", pid))] if p_full else "E  Recover %s" % String(ITEM_NAMES.get(pid, pid))
 				active_interact = {
 					"kind": "projectile",
 					"target": pn,
@@ -3751,7 +4136,7 @@ func _update_interact_prompt() -> void:
 					"label": p_lbl,
 				}
 
-	# Priority 2.5: Dead Udam enemy corpse looting ([E] Loot — Far Cry Primal style!)
+	# Priority 2.5: Dead Udam enemy corpse looting (E Loot — Far Cry Primal style!)
 	if active_interact.is_empty():
 		var best_cd: float = 3.4
 		for en_node in get_tree().get_nodes_in_group("demo_enemies"):
@@ -3763,11 +4148,11 @@ func _update_interact_prompt() -> void:
 			var dc: float = ppos.distance_to(en.global_position)
 			if dc <= best_cd:
 				best_cd = dc
-				var e_name: String = String(en.get_meta("display_name", "Udam"))
+				var e_name: String = String(en.get_meta("display_name", "Krok"))
 				active_interact = {
 					"kind": "loot_corpse",
 					"target": en,
-					"label": "[E] Loot %s" % e_name,
+					"label": "E  Loot %s" % e_name,
 				}
 
 	# Priority 3: Nearby ground Stone / Branch pickup
@@ -3792,7 +4177,7 @@ func _update_interact_prompt() -> void:
 			var best_pk: Dictionary = world_pickups[best_idx]
 			var pk_id: String = String(best_pk["item_id"])
 			var pk_full: bool = bool(player.call("is_item_full", pk_id))
-			var pk_lbl: String = "[FULL] %s (%d/%d)" % [String(best_pk["label"]), int(player.call("get_item_count", pk_id)), int(player.call("get_item_max", pk_id))] if pk_full else "[E] Take %s" % String(best_pk["label"])
+			var pk_lbl: String = "FULL · %s %d/%d" % [String(best_pk["label"]), int(player.call("get_item_count", pk_id)), int(player.call("get_item_max", pk_id))] if pk_full else "E  Take %s" % String(best_pk["label"])
 			active_interact = {
 				"kind": "pickup",
 				"idx": best_idx,
@@ -3830,7 +4215,7 @@ func try_interact() -> bool:
 		var pid: String = String(active_interact["pickup_id"])
 		if is_instance_valid(pn):
 			if bool(player.call("is_item_full", pid)):
-				show_toast("%s FULL (%d/%d) — UPGRADE POUCH" % [String(ITEM_NAMES.get(pid, pid)).to_upper(), int(player.call("get_item_count", pid)), int(player.call("get_item_max", pid))], Color(1.0, 0.68, 0.34))
+				show_toast("%s FULL %d/%d — UPGRADE POUCH" % [String(ITEM_NAMES.get(pid, pid)).to_upper(), int(player.call("get_item_count", pid)), int(player.call("get_item_max", pid))], Color(1.0, 0.68, 0.34))
 				return false
 			var projs: Array = player.get("projectiles")
 			projs.erase(pn)
@@ -3867,7 +4252,7 @@ func try_interact() -> bool:
 		var target_n: Node3D = active_interact["target"]
 		var pid2: String = String(active_interact["pickup_id"])
 		if bool(player.call("is_item_full", pid2)):
-			show_toast("%s FULL (%d/%d) — UPGRADE POUCH" % [String(ITEM_NAMES.get(pid2, pid2)).to_upper(), int(player.call("get_item_count", pid2)), int(player.call("get_item_max", pid2))], Color(1.0, 0.68, 0.34))
+			show_toast("%s FULL %d/%d — UPGRADE POUCH" % [String(ITEM_NAMES.get(pid2, pid2)).to_upper(), int(player.call("get_item_count", pid2)), int(player.call("get_item_max", pid2))], Color(1.0, 0.68, 0.34))
 			return false
 		if is_instance_valid(target_n):
 			target_n.queue_free()
@@ -3890,7 +4275,7 @@ func _biome_name_at(pos: Vector3) -> String:
 	if r > 365.0:
 		return "Alpine Foothills & Glacial Tundra"
 	if r < 215.0:
-		return "Central Oros Valley & River"
+		return "Central Kargor Valley & River"
 	if bx < -95.0 and by > -120.0:
 		return "Ancient Taiga Forest"
 	if bx < 80.0 and by < -145.0:
@@ -4273,20 +4658,30 @@ func _update_biome_atmosphere(pos: Vector3, delta: float) -> void:
 			star_mat.albedo_color = Color(1.0, 1.0, 1.0, star_vis * 0.88)
 
 
+var nearest_lit_fire_pos: Vector3 = Vector3.ZERO
+var has_near_lit_fire: bool = false
+
+
 func _update_world_vfx_lod(ppos: Vector3) -> void:
-	# 1. Distance-cull OmniLight3Ds (only keep 1-2 campfires near player active on GPU!)
+	# 1. Distance-cull OmniLight3Ds (only keep campfires within 54m active on GPU!)
 	for fl in flicker_lights:
 		var ol: OmniLight3D = fl["light"]
 		if is_instance_valid(ol):
 			var d2: float = ppos.distance_squared_to(ol.global_position)
-			ol.visible = (d2 <= 78.0 * 78.0)
+			ol.visible = (d2 <= 54.0 * 54.0)
 
-	# 2. Distance-cull campfire embers, smoke & non-pyre flame meshes
+	# 2. Distance-cull campfire embers, smoke & non-pyre flame meshes + track nearest lit fire for 3D audio!
+	var best_fire_d2: float = 28.0 * 28.0
+	var found_fire: bool = false
 	for cf in campfire_entries:
 		if not bool(cf.get("is_lit", false)):
 			continue
 		var cpos: Vector3 = cf["pos"]
 		var d2: float = ppos.distance_squared_to(cpos)
+		if d2 < best_fire_d2:
+			best_fire_d2 = d2
+			nearest_lit_fire_pos = cpos
+			found_fire = true
 		var is_pyre_cf: bool = bool(cf.get("is_pyre", false))
 		var flame_vis: bool = (d2 <= (195.0 * 195.0 if is_pyre_cf else 112.0 * 112.0))
 		var part_vis: bool = (d2 <= (145.0 * 145.0 if is_pyre_cf else 96.0 * 96.0))
@@ -4303,6 +4698,7 @@ func _update_world_vfx_lod(ppos: Vector3) -> void:
 			(smk as CPUParticles3D).emitting = part_vis
 
 	# 3. Distance-cull Zone Snowfall particles when away from Glacier Canyon
+	has_near_lit_fire = found_fire
 	for zp in zone_particles:
 		if is_instance_valid(zp):
 			var zd2: float = ppos.distance_squared_to(zp.global_position)
@@ -4324,6 +4720,8 @@ func _process(delta: float) -> void:
 			var wave: float = 0.88 + 0.09 * sin(fire_time * 7.4 + ph) + 0.05 * sin(fire_time * 16.8 + ph * 2.1) + 0.03 * cos(fire_time * 27.3 + ph)
 			ol.light_energy = float(fl["base_energy"]) * wave * night_fire_boost
 			ol.omni_range = float(fl.get("base_range", 24.0)) * night_range_boost
+	if (trailer_director != null and bool(trailer_director.call("is_playing"))) or (marketing_director != null and bool(marketing_director.call("is_playing"))):
+		return
 	if player == null:
 		return
 	var p: Vector3 = player.global_position
@@ -4336,6 +4734,26 @@ func _process(delta: float) -> void:
 	var is_swim: bool = bool(player.get("is_swimming"))
 	cur_water_type = String(player.get("water_type"))
 	_update_biome_atmosphere(p, delta)
+	# Sync dynamic layered ambience, 3D nearest campfire, underwater LPF & music crossfade!
+	var in_glacier_audio: bool = (p.z < -225.0 and p.x > -175.0 and p.x < 75.0) or (not active_zone_areas.is_empty())
+	var p_hp_now: float = float(player.get("player_hp"))
+	var p_hp_max: float = maxf(1.0, float(player.get("player_max_hp")))
+	var low_hp_int: float = 0.0
+	if not bool(player.get("is_dead")):
+		low_hp_int = clampf((0.28 - (p_hp_now / p_hp_max)) / 0.28, 0.0, 1.0)
+	AudioManager.update_environment_audio(
+		delta,
+		cur_night_factor,
+		in_glacier_audio,
+		bool(player.get("is_underwater")),
+		bool(player.call("is_torch_lit")),
+		low_hp_int,
+		nearest_lit_fire_pos,
+		has_near_lit_fire
+	)
+	var boss_music_on: bool = (fc_boss_bar != null and bool(fc_boss_bar.call("is_boss_bar_active")))
+	var target_music: String = "boss" if boss_music_on else ("combat" if (game_flow != null and int(game_flow.get("threat_state")) == 2) else "explore")
+	AudioManager.set_music_state(target_music)
 	var in_cover: bool = (not is_swim) and (stance_id >= 1) and _is_pos_in_stealth_grass(p.x, p.z)
 	if in_cover != is_hidden_in_grass:
 		is_hidden_in_grass = in_cover
@@ -4385,6 +4803,8 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if (trailer_director != null and bool(trailer_director.call("is_playing"))) or (marketing_director != null and bool(marketing_director.call("is_playing"))):
+		return
 	if player == null:
 		return
 	if wildlife_manual_timer > 0.0:
@@ -4393,8 +4813,130 @@ func _physics_process(delta: float) -> void:
 		wildlife_director.call("update_wildlife", delta)
 
 
+func _init_game_menu() -> void:
+	world_map = CanvasLayer.new()
+	world_map.name = "WorldMapOverlay"
+	world_map.set_script(WorldMapOverlayScript)
+	add_child(world_map)
+	world_map.call("setup", self, player, game_flow, hud_canvas, fc_minimap)
+
+	controls_guide = CanvasLayer.new()
+	controls_guide.name = "ControlsGuide"
+	controls_guide.set_script(ControlsGuideScript)
+	add_child(controls_guide)
+	controls_guide.call("setup", self, player, hud_canvas)
+
+	game_menu = CanvasLayer.new()
+	game_menu.set_script(GameMenuScript)
+	add_child(game_menu)
+	game_menu.call("setup", self, player, game_flow, hud_canvas)
+
+	trailer_director = Node.new()
+	trailer_director.set_script(TrailerDirectorScript)
+	add_child(trailer_director)
+	trailer_director.call("setup", self, player, game_flow, hud_canvas, game_menu)
+
+	var cmd_all: PackedStringArray = OS.get_cmdline_args()
+	var cmd_usr: PackedStringArray = OS.get_cmdline_user_args()
+	if cmd_all.has("--record-bot-gameplay") or cmd_usr.has("--record-bot-gameplay"):
+		game_menu.call("close_menu", true)
+		var bot_rec := Node.new()
+		bot_rec.name = "BotGameplayRecorder"
+		bot_rec.set_script(BotGameplayRecorderScript)
+		add_child(bot_rec)
+		bot_rec.call("setup", self, player, game_flow, hud_canvas)
+		return
+	if cmd_all.has("--export-marketing-trailer") or cmd_usr.has("--export-marketing-trailer"):
+		marketing_director = Node.new()
+		marketing_director.set_script(MarketingTrailerScript)
+		add_child(marketing_director)
+		marketing_director.call("setup", self, player, game_flow, hud_canvas, game_menu)
+		marketing_director.call("start_marketing_trailer")
+		return
+	if cmd_all.has("--export-trailer") or cmd_usr.has("--export-trailer"):
+		trailer_director.call("start_trailer", "export")
+		return
+
+	var play_intro: bool = bool(AudioManager.get_meta("play_intro_trailer_once", false))
+	if play_intro:
+		AudioManager.set_meta("play_intro_trailer_once", false)
+		trailer_director.call("start_trailer", "new_game")
+		return
+
+	var skip_title: bool = bool(AudioManager.get_meta("skip_title_menu_once", false))
+	if skip_title:
+		AudioManager.set_meta("skip_title_menu_once", false)
+		game_menu.call("close_menu", true)
+	else:
+		game_menu.call("open_menu", true)
+
+
+func get_active_waypoint() -> Dictionary:
+	if world_map != null and world_map.has_method("get_active_waypoint"):
+		return world_map.call("get_active_waypoint")
+	return {}
+
+
+func open_controls_guide(is_new_game: bool = false) -> void:
+	if controls_guide != null and controls_guide.has_method("open_guide"):
+		controls_guide.call("open_guide", is_new_game)
+
+
+func start_intro_trailer(mode: String = "new_game") -> void:
+	if trailer_director != null:
+		trailer_director.call("start_trailer", mode)
+
+
+func _input(event: InputEvent) -> void:
+	# Intercept [Tab] / [Q] BEFORE Godot's GUI focus traversal (ui_focus_next) can swallow Tab
+	# after clicking Hunter Gear upgrade/armor buttons!
+	if event is InputEventKey and event.pressed and not event.echo:
+		if trailer_director != null and bool(trailer_director.call("is_playing")):
+			return
+		if game_menu != null and bool(game_menu.call("is_menu_open")):
+			return
+		if game_flow != null and game_flow.has_method("is_resting") and bool(game_flow.call("is_resting")):
+			return
+		if event.keycode == KEY_T:
+			if wheel_open:
+				toggle_inventory_wheel(0)
+			if world_map != null and bool(world_map.call("is_map_open")):
+				world_map.call("close_map")
+			if controls_guide != null and controls_guide.has_method("toggle_guide"):
+				get_viewport().gui_release_focus()
+				controls_guide.call("toggle_guide")
+				get_viewport().set_input_as_handled()
+			return
+		if event.keycode == KEY_M:
+			if controls_guide != null and bool(controls_guide.call("is_guide_open")):
+				controls_guide.call("close_guide")
+			if wheel_open:
+				toggle_inventory_wheel(0)
+			if world_map != null and world_map.has_method("toggle_map"):
+				get_viewport().gui_release_focus()
+				world_map.call("toggle_map")
+				get_viewport().set_input_as_handled()
+			return
+		if event.keycode == KEY_TAB or event.keycode == KEY_Q:
+			if world_map != null and bool(world_map.call("is_map_open")):
+				world_map.call("close_map")
+				get_viewport().set_input_as_handled()
+				return
+			get_viewport().gui_release_focus()
+			toggle_inventory_wheel()
+			get_viewport().set_input_as_handled()
+			return
+		elif wheel_open and event.keycode == KEY_ESCAPE:
+			get_viewport().gui_release_focus()
+			toggle_inventory_wheel(0)
+			get_viewport().set_input_as_handled()
+			return
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
+		if trailer_director != null and bool(trailer_director.call("is_playing")):
+			return
 		if game_flow != null and game_flow.has_method("is_resting") and bool(game_flow.call("is_resting")):
 			game_flow.call("handle_rest_key", event.keycode)
 			get_viewport().set_input_as_handled()
@@ -4414,19 +4956,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_trigger_wheel_primary_action()
 				get_viewport().set_input_as_handled()
 			return
-		if event.keycode == KEY_F1 and help_panel != null:
-			help_panel.visible = not help_panel.visible
-		elif event.keycode == KEY_G and player != null:
-			# Quick warp to Zone 1 Glacier Canyon Gate approach facing NW straight into the Ice Arch!
-			var gy := _ground_height_at(ZONE1_TELEPORT_X, ZONE1_TELEPORT_Z, 26.0)
-			player.global_position = Vector3(ZONE1_TELEPORT_X, gy + 0.15, ZONE1_TELEPORT_Z)
-			player.velocity = Vector3.ZERO
-			player.reset_physics_interpolation()
-			player.set("cam_yaw", 0.34)
-			player.set("cam_pitch", -0.02)
-			if status_label != null:
-				status_label.text = "Warped to North Glacier Canyon Gate"
-		elif event.keycode == KEY_N:
+		if event.keycode == KEY_N:
 			# Cycle quickly through Sáng (07:30) -> Trưa âm u (12:30) -> Chiều tà (17:30) -> Ban đêm (22:30)!
 			var next_h: float = float(TIME_PRESETS[0])
 			for th in TIME_PRESETS:
@@ -4440,57 +4970,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_P:
 			time_paused = not time_paused
-		elif event.keycode == KEY_T:
-			mob_mode_idx = (mob_mode_idx + 1) % mob_anim_modes.size()
-			var mname: String = mob_anim_modes[mob_mode_idx]
-			wildlife_manual_timer = 5.0
-			for ap in mob_anim_players:
-				if is_instance_valid(ap):
-					if ap.has_animation(mname):
-						ap.play(mname, 0.14)
-					elif mname == "Graze" and ap.has_animation("Idle"):
-						ap.play("Idle", 0.14)
-					elif mname == "Charge" and ap.has_animation("Attack"):
-						ap.play("Attack", 0.14)
-			for we in wildlife_entries:
-				we["cur_anim"] = mname
-			if status_label != null:
-				status_label.text = "Wildlife anim [T]: %s" % mname
-		elif event.keycode == KEY_Y:
-			enemy_mode_idx = (enemy_mode_idx + 1) % enemy_anim_modes.size()
-			var ename: String = enemy_anim_modes[enemy_mode_idx]
-			if game_flow != null and game_flow.has_method("pause_enemy_ai"):
-				game_flow.call("pause_enemy_ai", 5.0)
-			for item in enemy_anim_players:
-				var ap: AnimationPlayer = item["ap"]
-				var kind: String = String(item["kind"])
-				if not is_instance_valid(ap):
-					continue
-				var target_anim: String = ename
-				if kind == "warrior":
-					if ename == "Idle":
-						target_anim = "Spear_Idle"
-					elif ename == "Walk":
-						target_anim = "Spear_Walk"
-					elif ename == "Run":
-						target_anim = "Spear_Run"
-					elif ename == "Club_Smash":
-						target_anim = "Spear_Thrust"
-					elif ename == "Club_Swing":
-						target_anim = "Knife_Slash"
-				elif kind == "tanker":
-					if ename == "Idle":
-						target_anim = "Club_Idle"
-					elif ename == "Walk":
-						target_anim = "Club_Walk"
-					elif ename == "Run":
-						target_anim = "Club_Run"
-				if ap.has_animation(target_anim):
-					ap.play(target_anim, 0.12)
-				elif ap.has_animation("Idle"):
-					ap.play("Idle", 0.12)
-			if status_label != null:
-				status_label.text = "Enemy anim [Y]: %s" % ename
 
 
 # ==============================================================================
@@ -4507,7 +4986,7 @@ func on_player_hurt(amount: float, attacker_name: String) -> void:
 		hurt_flash_panel.visible = true
 		hurt_flash_panel.modulate.a = 1.0
 		hurt_flash_timer = 0.40
-	show_toast("HIT BY %s (-%.0f HP)" % [attacker_name.to_upper(), amount], Color(1.0, 0.34, 0.28))
+	show_toast("HIT BY %s · -%.0f HP" % [attacker_name.to_upper(), amount], Color(0.95, 0.34, 0.28))
 
 
 func on_player_died(attacker_name: String = "Enemy") -> void:
@@ -4531,35 +5010,77 @@ func on_mob_attacked(mob: Node3D, attacker: Node3D, died: bool) -> void:
 # PHASE 3: PS1 PIXEL-ART MULTI-SPECIES GRASS, SHRUBS & STEALTH COVER (MULTIMESH)
 # ==============================================================================
 
+func _dilate_alpha_bleed(buf: PackedByteArray, sz: int, passes: int = 3) -> void:
+	# Propagates RGB from opaque grass/leaf pixels into transparent alpha=0 neighbor pixels
+	# so mipmaps & bilinear filtering NEVER bleed ugly black pixel dots or dark fringes!
+	for _p in range(passes):
+		var src := buf.duplicate()
+		for py in range(sz):
+			var row: int = py * sz
+			for px in range(sz):
+				var idx: int = (row + px) * 4
+				if src[idx + 3] > 0:
+					continue
+				var sr: int = 0
+				var sg: int = 0
+				var sb: int = 0
+				var cnt: int = 0
+				for oy in [-1, 0, 1]:
+					var ny: int = py + oy
+					if ny < 0 or ny >= sz:
+						continue
+					for ox in [-1, 0, 1]:
+						var nx: int = px + ox
+						if (ox == 0 and oy == 0) or nx < 0 or nx >= sz:
+							continue
+						var nidx: int = (ny * sz + nx) * 4
+						if src[nidx + 3] > 0 or (src[nidx] | src[nidx + 1] | src[nidx + 2]) > 0:
+							sr += src[nidx]
+							sg += src[nidx + 1]
+							sb += src[nidx + 2]
+							cnt += 1
+				if cnt > 0:
+					buf[idx] = sr / cnt
+					buf[idx + 1] = sg / cnt
+					buf[idx + 2] = sb / cnt
+
+
 func _draw_blade_px(buf: PackedByteArray, sz: int, p0: Vector2, p1: Vector2, p2: Vector2,
 		thick_base: float, col_root: Color, col_mid: Color, col_tip: Color) -> void:
-	var steps: int = 36
+	# Smooth high-density continuous curved blade with soft anti-aliased alpha edge (zero gaps or pixel dots!)
+	var steps: int = 88
+	var root_fade_h: float = float(sz) * 0.24
 	for s in range(steps + 1):
 		var t: float = float(s) / float(steps)
 		var it: float = 1.0 - t
 		var pt: Vector2 = p0 * (it * it) + p1 * (2.0 * it * t) + p2 * (t * t)
-		var rad: float = maxf(0.45, lerpf(thick_base, 0.35, t))
-		var c: Color = col_root.lerp(col_mid, clampf(t * 1.9, 0.0, 1.0)) if t < 0.55 else col_mid.lerp(col_tip, (t - 0.55) / 0.45)
-		var ix0: int = maxi(0, int(floor(pt.x - rad)))
-		var ix1: int = mini(sz - 1, int(ceil(pt.x + rad)))
-		var iy0: int = maxi(0, int(floor(pt.y - rad)))
-		var iy1: int = mini(sz - 1, int(ceil(pt.y + rad)))
+		var rad: float = maxf(0.75, lerpf(thick_base, 0.52, pow(t, 0.85)))
+		var c: Color = col_root.lerp(col_mid, clampf(t * 1.75, 0.0, 1.0)) if t < 0.58 else col_mid.lerp(col_tip, (t - 0.58) / 0.42)
+		var ix0: int = maxi(0, int(floor(pt.x - rad - 1.0)))
+		var ix1: int = mini(sz - 1, int(ceil(pt.x + rad + 1.0)))
+		var iy0: int = maxi(0, int(floor(pt.y - rad - 1.0)))
+		var iy1: int = mini(sz - 1, int(ceil(pt.y + rad + 1.0)))
 		for py in range(iy0, iy1 + 1):
 			for px in range(ix0, ix1 + 1):
 				var dx: float = float(px) - pt.x
 				var dy: float = float(py) - pt.y
-				if dx * dx + dy * dy <= rad * rad + 0.18:
-					# Darken very bottom rows for grounded PS1 contact AO
-					var root_ao: float = clampf((float(sz - 1 - py) / 14.0) * 0.55 + 0.45, 0.42, 1.0)
+				var d: float = sqrt(dx * dx + dy * dy)
+				if d <= rad + 0.85:
+					var cov: float = clampf((rad + 0.65 - d) / 1.15, 0.0, 1.0)
+					var new_a: int = int(clampf(cov * 255.0, 0.0, 255.0))
+					if new_a <= 0:
+						continue
+					var root_ao: float = clampf((float(sz - 1 - py) / root_fade_h) * 0.42 + 0.58, 0.56, 1.0)
 					var idx: int = (py * sz + px) * 4
-					buf[idx] = _quantize_ps1_byte(c.r * root_ao, px, py, 14)
-					buf[idx + 1] = _quantize_ps1_byte(c.g * root_ao, px, py, 14)
-					buf[idx + 2] = _quantize_ps1_byte(c.b * root_ao, px, py, 14)
-					buf[idx + 3] = 255
+					if new_a >= buf[idx + 3]:
+						buf[idx] = int(clampf(c.r * root_ao, 0.0, 1.0) * 255.0)
+						buf[idx + 1] = int(clampf(c.g * root_ao, 0.0, 1.0) * 255.0)
+						buf[idx + 2] = int(clampf(c.b * root_ao, 0.0, 1.0) * 255.0)
+						buf[idx + 3] = new_a
 
 
 func _generate_ps1_grass_texture(kind: String, seed_val: int) -> ImageTexture:
-	var sz: int = 64
+	var sz: int = 128
 	var buf := PackedByteArray()
 	buf.resize(sz * sz * 4)
 	buf.fill(0)
@@ -4567,170 +5088,169 @@ func _generate_ps1_grass_texture(kind: String, seed_val: int) -> ImageTexture:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
 
-	# Earthy Far Cry Primal / retro PS1 muted olive-straw-twig palettes (matches reference photo!)
-	var c_root_dark := Color(0.14, 0.13, 0.07)
-	var c_olive_mid := Color(0.34, 0.38, 0.19)
-	var c_sage_mid  := Color(0.41, 0.44, 0.24)
-	var c_straw_tip := Color(0.66, 0.63, 0.39)
-	var c_dry_tip   := Color(0.58, 0.50, 0.31)
-	var c_twig_dark := Color(0.13, 0.10, 0.06)
-	var c_twig_mid  := Color(0.24, 0.19, 0.11)
+	# Grounded Far Cry Primal cohesive forest-olive & muted moss palette (harmonizes cleanly with ground!)
+	var c_root_dark := Color(0.14, 0.19, 0.09)
+	var c_olive_mid := Color(0.24, 0.34, 0.15)
+	var c_sage_mid  := Color(0.30, 0.38, 0.18)
+	var c_straw_tip := Color(0.42, 0.46, 0.24)
+	var c_dry_tip   := Color(0.46, 0.43, 0.24)
+	var c_twig_dark := Color(0.16, 0.13, 0.08)
+	var c_twig_mid  := Color(0.24, 0.21, 0.13)
 
 	if kind == "tuft_low":
-		# Dense spiky low/medium meadow grass fan
-		for i in range(30):
-			var frac: float = (float(i) + rng.randf_range(-0.35, 0.35)) / 29.0
-			var bx: float = lerpf(16.0, 48.0, frac)
-			var spread: float = (frac - 0.5) * 44.0 + rng.randf_range(-8.0, 8.0)
-			var h_px: float = rng.randf_range(24.0, 48.0) * (1.0 - absf(frac - 0.5) * 0.45)
-			var p0 := Vector2(bx, 63.0)
-			var p2 := Vector2(clampf(bx + spread, 2.0, 61.0), clampf(63.0 - h_px, 4.0, 56.0))
-			var p1 := Vector2(lerpf(p0.x, p2.x, 0.38), lerpf(p0.y, p2.y, 0.62))
+		# Soft full meadow grass clump (128x128 smooth curved tapering blades!)
+		for i in range(38):
+			var frac: float = (float(i) + rng.randf_range(-0.32, 0.32)) / 37.0
+			var bx: float = lerpf(28.0, 100.0, frac)
+			var spread: float = (frac - 0.5) * 86.0 + rng.randf_range(-16.0, 16.0)
+			var h_px: float = rng.randf_range(46.0, 96.0) * (1.0 - absf(frac - 0.5) * 0.40)
+			var p0 := Vector2(bx, 127.0)
+			var p2 := Vector2(clampf(bx + spread, 4.0, 123.0), clampf(127.0 - h_px, 8.0, 112.0))
+			var p1 := Vector2(lerpf(p0.x, p2.x, 0.34), lerpf(p0.y, p2.y, 0.66))
 			var mid_c: Color = c_olive_mid if i % 3 != 0 else c_sage_mid
 			var tip_c: Color = c_straw_tip if i % 2 == 0 else c_dry_tip
-			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(1.1, 1.8), c_root_dark, mid_c, tip_c)
+			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(2.4, 3.8), c_root_dark, mid_c, tip_c)
 
 	elif kind == "tall_stealth":
-		# Thick, tall arching steppe grass for crouching/prone stealth cover
-		for i in range(40):
-			var frac: float = (float(i) + rng.randf_range(-0.3, 0.3)) / 39.0
-			var bx: float = lerpf(12.0, 52.0, frac)
-			var spread: float = (frac - 0.5) * 38.0 + rng.randf_range(-10.0, 10.0)
-			var h_px: float = rng.randf_range(38.0, 60.0) * (1.0 - absf(frac - 0.5) * 0.28)
-			var p0 := Vector2(bx, 63.0)
-			var p2 := Vector2(clampf(bx + spread, 1.0, 62.0), clampf(63.0 - h_px, 2.0, 40.0))
-			var p1 := Vector2(lerpf(p0.x, p2.x, 0.30), lerpf(p0.y, p2.y, 0.68))
+		# Lush arching wild grass for crouching/prone stealth cover
+		for i in range(46):
+			var frac: float = (float(i) + rng.randf_range(-0.28, 0.28)) / 45.0
+			var bx: float = lerpf(22.0, 106.0, frac)
+			var spread: float = (frac - 0.5) * 76.0 + rng.randf_range(-18.0, 18.0)
+			var h_px: float = rng.randf_range(76.0, 118.0) * (1.0 - absf(frac - 0.5) * 0.26)
+			var p0 := Vector2(bx, 127.0)
+			var p2 := Vector2(clampf(bx + spread, 3.0, 124.0), clampf(127.0 - h_px, 4.0, 82.0))
+			var p1 := Vector2(lerpf(p0.x, p2.x, 0.28), lerpf(p0.y, p2.y, 0.70))
 			var mid_c: Color = c_olive_mid.lerp(c_sage_mid, rng.randf())
-			var tip_c: Color = c_straw_tip if rng.randf() < 0.68 else c_dry_tip
-			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(1.2, 2.0), c_root_dark, mid_c, tip_c)
+			var tip_c: Color = c_straw_tip if rng.randf() < 0.72 else c_dry_tip
+			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(2.6, 4.2), c_root_dark, mid_c, tip_c)
 
 	elif kind == "bush_twig":
-		# Back-layer spiky olive/tan shrub shoots
-		for i in range(28):
-			var frac: float = float(i) / 27.0
-			var bx: float = lerpf(14.0, 50.0, frac)
-			var spread: float = (frac - 0.5) * 48.0 + rng.randf_range(-9.0, 9.0)
-			var h_px: float = rng.randf_range(34.0, 58.0) * (1.0 - absf(frac - 0.5) * 0.35)
-			var p0 := Vector2(bx, 63.0)
-			var p2 := Vector2(clampf(bx + spread, 1.0, 62.0), clampf(63.0 - h_px, 2.0, 44.0))
-			var p1 := Vector2(lerpf(p0.x, p2.x, 0.42), lerpf(p0.y, p2.y, 0.58))
-			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(0.9, 1.5), c_root_dark, c_sage_mid, c_straw_tip)
-		# Dark woody forked shrub branches right in the center (matches reference tall bush!)
-		for b in range(9):
-			var bx: float = lerpf(24.0, 40.0, float(b) / 8.0)
-			var dir_x: float = (float(b) / 8.0 - 0.5) * 34.0 + rng.randf_range(-5.0, 5.0)
-			var top_y: float = rng.randf_range(8.0, 26.0)
-			var p0 := Vector2(bx, 63.0)
-			var p2 := Vector2(clampf(bx + dir_x, 6.0, 57.0), top_y)
+		# Soft woodland fern & shrub shoots with natural subtle branches
+		for i in range(34):
+			var frac: float = float(i) / 33.0
+			var bx: float = lerpf(24.0, 104.0, frac)
+			var spread: float = (frac - 0.5) * 92.0 + rng.randf_range(-16.0, 16.0)
+			var h_px: float = rng.randf_range(66.0, 112.0) * (1.0 - absf(frac - 0.5) * 0.34)
+			var p0 := Vector2(bx, 127.0)
+			var p2 := Vector2(clampf(bx + spread, 3.0, 124.0), clampf(127.0 - h_px, 4.0, 88.0))
+			var p1 := Vector2(lerpf(p0.x, p2.x, 0.38), lerpf(p0.y, p2.y, 0.62))
+			_draw_blade_px(buf, sz, p0, p1, p2, rng.randf_range(2.2, 3.6), c_root_dark, c_sage_mid, c_straw_tip)
+		for b in range(7):
+			var bx: float = lerpf(46.0, 82.0, float(b) / 6.0)
+			var dir_x: float = (float(b) / 6.0 - 0.5) * 64.0 + rng.randf_range(-10.0, 10.0)
+			var top_y: float = rng.randf_range(18.0, 50.0)
+			var p0 := Vector2(bx, 127.0)
+			var p2 := Vector2(clampf(bx + dir_x, 12.0, 114.0), top_y)
 			var p1 := Vector2(lerpf(p0.x, p2.x, 0.35), lerpf(p0.y, p2.y, 0.55))
-			_draw_blade_px(buf, sz, p0, p1, p2, 1.8, c_twig_dark, c_twig_dark, c_twig_mid)
-			# Side fork twig
-			var fork_base: Vector2 = p0.lerp(p2, rng.randf_range(0.40, 0.65))
-			var fork_tip := Vector2(clampf(fork_base.x + rng.randf_range(-14.0, 14.0), 3.0, 60.0), maxf(3.0, fork_base.y - rng.randf_range(10.0, 18.0)))
-			_draw_blade_px(buf, sz, fork_base, fork_base.lerp(fork_tip, 0.5), fork_tip, 1.1, c_twig_dark, c_twig_mid, c_olive_mid)
+			_draw_blade_px(buf, sz, p0, p1, p2, 3.0, c_twig_dark, c_twig_mid, c_olive_mid)
 
 	else:
-		# Riverbank & marsh sedge / reeds (long slender arching stalks + dark seed tips)
-		var c_reed_root := Color(0.14, 0.16, 0.08)
-		var c_reed_mid  := Color(0.28, 0.37, 0.17)
-		var c_reed_plume := Color(0.46, 0.34, 0.18)
-		for i in range(22):
-			var frac: float = float(i) / 21.0
-			var bx: float = lerpf(16.0, 48.0, frac)
-			var lean: float = (frac - 0.5) * 34.0 + rng.randf_range(-7.0, 7.0)
-			var h_px: float = rng.randf_range(44.0, 61.0)
-			var p0 := Vector2(bx, 63.0)
-			var p2 := Vector2(clampf(bx + lean, 2.0, 61.0), clampf(63.0 - h_px, 2.0, 26.0))
+		# Riverbank & marsh sedge / reeds (long graceful arching stalks + muted seed plumes)
+		var c_reed_root := Color(0.14, 0.18, 0.09)
+		var c_reed_mid  := Color(0.24, 0.34, 0.16)
+		var c_reed_plume := Color(0.38, 0.28, 0.16)
+		for i in range(28):
+			var frac: float = float(i) / 27.0
+			var bx: float = lerpf(28.0, 100.0, frac)
+			var lean: float = (frac - 0.5) * 66.0 + rng.randf_range(-14.0, 14.0)
+			var h_px: float = rng.randf_range(84.0, 120.0)
+			var p0 := Vector2(bx, 127.0)
+			var p2 := Vector2(clampf(bx + lean, 4.0, 123.0), clampf(127.0 - h_px, 4.0, 52.0))
 			var p1 := Vector2(lerpf(p0.x, p2.x, 0.25), lerpf(p0.y, p2.y, 0.72))
-			_draw_blade_px(buf, sz, p0, p1, p2, 1.2, c_reed_root, c_reed_mid, c_straw_tip)
+			_draw_blade_px(buf, sz, p0, p1, p2, 2.5, c_reed_root, c_reed_mid, c_straw_tip)
 			if i % 3 == 0:
-				# Cattail / reed seed head near top
 				var seed_a: Vector2 = p1.lerp(p2, 0.65)
-				var seed_b: Vector2 = p1.lerp(p2, 0.92)
-				_draw_blade_px(buf, sz, seed_a, seed_a.lerp(seed_b, 0.5), seed_b, 2.1, c_reed_plume, c_reed_plume, c_twig_mid)
+				var seed_b: Vector2 = p1.lerp(p2, 0.90)
+				_draw_blade_px(buf, sz, seed_a, seed_a.lerp(seed_b, 0.5), seed_b, 4.2, c_reed_plume, c_reed_plume, c_twig_mid)
 
+	_dilate_alpha_bleed(buf, sz, 3)
 	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, buf)
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
 
 func _generate_ps1_leafy_bush_texture(seed_val: int = 505) -> ImageTexture:
-	# Smooth 96x96 organic leafy bush with layered soft-shaded leaf clusters
-	var sz: int = 96
+	# Smooth 128x128 organic woodland bush with soft shaded leaf clusters & zero black mip fringe!
+	var sz: int = 128
 	var buf := PackedByteArray()
 	buf.resize(sz * sz * 4)
 	buf.fill(0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
-	var c_deep := Color(0.11, 0.24, 0.09)
-	var c_mid  := Color(0.24, 0.44, 0.16)
-	var c_hi   := Color(0.56, 0.74, 0.34)
-	# Paint 90 overlapping organic leaf ovals from bottom-back to top-front
-	for i in range(90):
-		var t_h: float = float(i) / 89.0
-		var cy: float = lerpf(84.0, 20.0, t_h) + rng.randf_range(-6.0, 6.0)
-		var spread: float = lerpf(32.0, 20.0, absf(t_h - 0.35) * 1.4)
-		var cx: float = 48.0 + rng.randf_range(-spread, spread)
-		var rx: float = rng.randf_range(7.0, 12.5)
-		var ry: float = rng.randf_range(5.5, 10.0)
-		var sun_lit: float = clampf(t_h * 0.85 + rng.randf_range(-0.12, 0.16), 0.0, 1.0)
+	var c_deep := Color(0.12, 0.21, 0.09)
+	var c_mid  := Color(0.21, 0.34, 0.14)
+	var c_hi   := Color(0.36, 0.48, 0.21)
+	for i in range(110):
+		var t_h: float = float(i) / 109.0
+		var cy: float = lerpf(114.0, 26.0, t_h) + rng.randf_range(-8.0, 8.0)
+		var spread: float = lerpf(44.0, 26.0, absf(t_h - 0.35) * 1.35)
+		var cx: float = 64.0 + rng.randf_range(-spread, spread)
+		var rx: float = rng.randf_range(9.5, 16.5)
+		var ry: float = rng.randf_range(7.5, 13.0)
+		var sun_lit: float = clampf(t_h * 0.85 + rng.randf_range(-0.12, 0.14), 0.0, 1.0)
 		var base_col: Color = c_deep.lerp(c_mid, sun_lit * 1.55) if sun_lit < 0.62 else c_mid.lerp(c_hi, (sun_lit - 0.62) / 0.38)
-		var x0: int = maxi(0, int(floor(cx - rx - 1.0)))
-		var x1: int = mini(sz - 1, int(ceil(cx + rx + 1.0)))
-		var y0: int = maxi(0, int(floor(cy - ry - 1.0)))
-		var y1: int = mini(sz - 1, int(ceil(cy + ry + 1.0)))
+		var x0: int = maxi(0, int(floor(cx - rx - 1.5)))
+		var x1: int = mini(sz - 1, int(ceil(cx + rx + 1.5)))
+		var y0: int = maxi(0, int(floor(cy - ry - 1.5)))
+		var y1: int = mini(sz - 1, int(ceil(cy + ry + 1.5)))
 		for py in range(y0, y1 + 1):
 			for px in range(x0, x1 + 1):
 				var dx: float = (float(px) - cx) / rx
 				var dy: float = (float(py) - cy) / ry
-				var d2: float = dx * dx + dy * dy
-				if d2 <= 1.0:
-					var shade: float = clampf(0.84 + (1.0 - d2) * 0.22 - dy * 0.12, 0.68, 1.15)
-					var col := Color(base_col.r * shade, base_col.g * shade, base_col.b * shade)
+				var d: float = sqrt(dx * dx + dy * dy)
+				if d <= 1.08:
+					var cov: float = clampf((1.08 - d) / 0.22, 0.0, 1.0)
+					var new_a: int = int(cov * 255.0)
+					var shade: float = clampf(0.84 + (1.0 - minf(d, 1.0)) * 0.20 - dy * 0.10, 0.68, 1.12)
 					var idx: int = (py * sz + px) * 4
-					buf[idx] = _quantize_ps1_byte(col.r, px, py, 255)
-					buf[idx + 1] = _quantize_ps1_byte(col.g, px, py, 255)
-					buf[idx + 2] = _quantize_ps1_byte(col.b, px, py, 255)
-					buf[idx + 3] = 255
+					if new_a >= buf[idx + 3]:
+						buf[idx] = int(clampf(base_col.r * shade, 0.0, 1.0) * 255.0)
+						buf[idx + 1] = int(clampf(base_col.g * shade, 0.0, 1.0) * 255.0)
+						buf[idx + 2] = int(clampf(base_col.b * shade, 0.0, 1.0) * 255.0)
+						buf[idx + 3] = new_a
+	_dilate_alpha_bleed(buf, sz, 3)
 	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, buf)
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
 
 func _generate_ps1_yellow_flower_texture(seed_val: int = 506) -> ImageTexture:
-	# Smooth 64x64 meadow stems topped with vivid golden-yellow wildflowers
-	var sz: int = 64
+	# Delicate 128x128 muted woodland wildflowers (soft warm cream/ochre petals, zero harsh neon yellow!)
+	var sz: int = 128
 	var buf := PackedByteArray()
 	buf.resize(sz * sz * 4)
 	buf.fill(0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
-	var c_root := Color(0.14, 0.22, 0.08)
-	var c_leaf := Color(0.28, 0.46, 0.16)
-	var c_tip  := Color(0.45, 0.62, 0.22)
-	var c_petal := Color(0.98, 0.80, 0.12)
-	var c_core  := Color(0.76, 0.36, 0.06)
-	for i in range(16):
-		var bx: float = lerpf(16.0, 48.0, float(i) / 15.0)
-		var p0 := Vector2(bx, 63.0)
-		var p2 := Vector2(clampf(bx + rng.randf_range(-16.0, 16.0), 4.0, 59.0), rng.randf_range(22.0, 42.0))
-		_draw_blade_px(buf, sz, p0, p0.lerp(p2, 0.5), p2, 1.5, c_root, c_leaf, c_tip)
+	var c_root := Color(0.14, 0.20, 0.09)
+	var c_leaf := Color(0.24, 0.35, 0.15)
+	var c_tip  := Color(0.35, 0.44, 0.21)
+	var c_petal := Color(0.84, 0.80, 0.62)
+	var c_core  := Color(0.62, 0.48, 0.22)
+	for i in range(22):
+		var bx: float = lerpf(32.0, 96.0, float(i) / 21.0)
+		var p0 := Vector2(bx, 127.0)
+		var p2 := Vector2(clampf(bx + rng.randf_range(-32.0, 32.0), 8.0, 118.0), rng.randf_range(44.0, 84.0))
+		_draw_blade_px(buf, sz, p0, p0.lerp(p2, 0.5), p2, 2.6, c_root, c_leaf, c_tip)
 	for f in range(5):
-		var fx: float = lerpf(13.0, 51.0, float(f) / 4.0) + rng.randf_range(-3.0, 3.0)
-		var fy: float = rng.randf_range(11.0, 29.0)
-		_draw_blade_px(buf, sz, Vector2(lerpf(24.0, 40.0, float(f) / 4.0), 63.0), Vector2(fx, lerpf(fy, 63.0, 0.5)), Vector2(fx, fy), 1.3, c_root, c_leaf, c_leaf)
-		for dy in range(-5, 6):
-			for dx in range(-5, 6):
-				var d2: float = float(dx * dx + dy * dy)
-				if d2 <= 20.0:
+		var fx: float = lerpf(28.0, 100.0, float(f) / 4.0) + rng.randf_range(-6.0, 6.0)
+		var fy: float = rng.randf_range(26.0, 58.0)
+		_draw_blade_px(buf, sz, Vector2(lerpf(48.0, 80.0, float(f) / 4.0), 127.0), Vector2(fx, lerpf(fy, 127.0, 0.5)), Vector2(fx, fy), 2.2, c_root, c_leaf, c_leaf)
+		for dy in range(-8, 9):
+			for dx in range(-8, 9):
+				var d: float = sqrt(float(dx * dx + dy * dy))
+				if d <= 7.2:
 					var px: int = clampi(int(fx) + dx, 0, sz - 1)
 					var py: int = clampi(int(fy) + dy, 0, sz - 1)
-					var col: Color = c_core.lerp(c_petal, clampf((sqrt(d2) - 1.5) / 1.5, 0.0, 1.0))
+					var col: Color = c_core.lerp(c_petal, clampf((d - 2.0) / 2.2, 0.0, 1.0))
+					var cov: float = clampf((7.2 - d) / 1.4, 0.0, 1.0)
 					var idx: int = (py * sz + px) * 4
-					buf[idx] = _quantize_ps1_byte(col.r, px, py, 255)
-					buf[idx + 1] = _quantize_ps1_byte(col.g, px, py, 255)
-					buf[idx + 2] = _quantize_ps1_byte(col.b, px, py, 255)
-					buf[idx + 3] = 255
+					buf[idx] = int(col.r * 255.0)
+					buf[idx + 1] = int(col.g * 255.0)
+					buf[idx + 2] = int(col.b * 255.0)
+					buf[idx + 3] = int(cov * 255.0)
+	_dilate_alpha_bleed(buf, sz, 3)
 	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, buf)
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
@@ -4795,11 +5315,11 @@ void vertex() {
 
 void fragment() {
 	vec4 tex = texture(albedo_tex, UV);
-	if (tex.a < 0.45) {
+	if (tex.a < 0.38) {
 		discard;
 	}
 	ALBEDO = tex.rgb * COLOR.rgb;
-	ROUGHNESS = 0.96;
+	ROUGHNESS = 0.97;
 	SPECULAR = 0.0;
 }
 """
@@ -4844,8 +5364,8 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 		_make_ps1_grass_shader_mat(_generate_ps1_leafy_bush_texture(505), 0.05),
 		_make_ps1_grass_shader_mat(_generate_ps1_yellow_flower_texture(506), 0.08),
 	]
-	# Tighter distance cull (with 128m chunk half-extent +64m -> still visible ~130-165m into fog!)
-	var vis_ranges := [72.0, 98.0, 102.0, 94.0, 96.0, 68.0]
+	# Tighter distance cull for smooth 60 FPS on gl_compatibility (lush near player, crisp fog fadeout!)
+	var vis_ranges := [56.0, 82.0, 88.0, 80.0, 84.0, 54.0]
 
 	# 8x8 spatial chunk buckets across the 1024m x 1024m playable valley (128m per chunk!)
 	const GRID_N := 8
@@ -4862,7 +5382,7 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 	rng.seed = 20261222
 
 	var total_placed: int = 0
-	var sample_attempts: int = 86000
+	var sample_attempts: int = 58000
 	for _i in range(sample_attempts):
 		var ti: int = rng.randi() % tri_count
 		var i0: int = indices[ti * 3] if has_idx else (ti * 3)

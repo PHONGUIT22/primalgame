@@ -14,14 +14,14 @@ var vel: Vector3 = Vector3.ZERO
 var damage: float = 18.0
 var shooter: Node3D = null
 var shooter_pos: Vector3 = Vector3.ZERO
-var attacker_label: String = "Udam Raider (Spear)"
+var attacker_label: String = "Krok Spear Raider"
 var player_ref: CharacterBody3D = null
 var exclude_rids: Array[RID] = []
 var flight_life: float = 8.0
 var is_stuck: bool = false
 
 
-func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_shooter: Node3D, p_player: CharacterBody3D, p_label: String = "Udam Raider (Spear)") -> void:
+func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_shooter: Node3D, p_player: CharacterBody3D, p_label: String = "Krok Spear Raider") -> void:
 	damage = dmg
 	shooter = p_shooter
 	shooter_pos = p_shooter.global_position if p_shooter != null else origin

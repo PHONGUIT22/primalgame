@@ -23,7 +23,7 @@ var lag_hp: float = 1200.0
 var hurt_flash: float = 0.0
 var fade_alpha: float = 0.0
 var pulse_time: float = 0.0
-var boss_title: String = "ULL — ICE CAVE WARLORD"
+var boss_title: String = "KRAVN — ICE CAVE WARLORD"
 var stance_text: String = "HEAVY CLUB"
 var is_enraged: bool = false
 
@@ -44,7 +44,7 @@ func bind_boss(p_boss: Node3D, p_player: CharacterBody3D) -> void:
 	boss_node = p_boss
 	player_node = p_player
 	if boss_node != null and is_instance_valid(boss_node):
-		boss_title = String(boss_node.get_meta("boss_title", "ULL — ICE CAVE WARLORD"))
+		boss_title = String(boss_node.get_meta("boss_title", "KRAVN — ICE CAVE WARLORD"))
 		max_hp = maxf(1.0, float(boss_node.get_meta("max_hp", 1200.0)))
 		cur_hp = float(boss_node.get_meta("hp", max_hp))
 		display_hp = cur_hp

@@ -1,0 +1,74 @@
+PRIMAL PS1 — AUDIO ASSET MANIFEST
+Drop your downloaded .wav / .ogg / .mp3 files into the matching subfolders below.
+AudioManager auto-detects .wav, .ogg, and .mp3 extensions and skips missing files safely.
+[MVP] = 22 highest-priority sounds to download first.
+
+== ambience/ (.ogg Stereo loop recommended; campfire_loop Mono for 3D) ==
+[MVP] amb_valley_day.ogg        - Daytime valley wind & distant birds
+[MVP] amb_valley_night.ogg      - Night crickets & eerie wind
+[MVP] amb_glacier_wind.ogg      - Arctic blizzard howl (Glacier Canyon / Boss cave)
+[MVP] amb_underwater.ogg        - Muffled underwater rumble
+[MVP] amb_campfire_loop.ogg     - Campfire crackling (3D Mono recommended)
+      amb_torch_loop.ogg        - Hand torch flame crackling
+
+== music/ (.ogg Stereo loop) ==
+[MVP] mus_explore.ogg           - Primal tribal flute / low ambient exploration
+[MVP] mus_combat.ogg            - Tribal war drums combat loop
+[MVP] mus_boss_ull.ogg          - Heavy epic warlord drums & horn (Boss Ull)
+      mus_outpost_captured.ogg  - Short victory horn stinger (non-loop)
+
+== player/ (.wav Mono recommended) ==
+[MVP] step_grass.wav            - Grass / dirt footstep
+      step_snow.wav             - Snow / ice crunch footstep
+      step_stone.wav            - Rock / cave footstep
+      step_water.wav            - Shallow water splash footstep
+      jump_land.wav             - Ground landing thud
+      swim_stroke.wav           - Swimming arm stroke splash
+      water_dive.wav            - Jumping / diving into water
+[MVP] player_hurt.wav           - Player pain grunt on HP hit
+      player_death.wav          - Player death groan
+      heartbeat_low_hp.wav      - Low HP (<=25%) heartbeat loop
+
+== combat/ (.wav Mono recommended) ==
+[MVP] swing_knife.wav           - Fast stone knife slash whoosh
+[MVP] swing_spear.wav           - Stone spear thrust whoosh
+[MVP] throw_whoosh.wav          - Thrown spear / knife / stone whoosh
+[MVP] hit_flesh.wav             - Weapon impact into flesh
+[MVP] hit_headshot.wav          - Crisp heavy bone-crack headshot impact
+[MVP] hit_stone.wav             - Weapon / pebble clack on stone
+      hit_wood.wav              - Weapon thunk into wood / hut
+[MVP] takedown_stab.wav         - [F] Rush-stab assassination plunge
+[MVP] skinning_carve.wav        - Carcass carving knife slice
+      armor_block.wav           - Mammoth / Elder armor absorbs hit
+      armor_shatter.wav         - Armor breaks (ARMOR SHATTERED!)
+
+== wildlife/ (.wav Mono for 3D spatialization) ==
+[MVP] saber_roar.wav            - Sabertooth roar / pounce / mount
+      saber_attack.wav          - Big cat snarl / bite
+      lion_roar.wav             - Mountain Lion (cougar) growl/screech
+[MVP] bear_roar.wav             - Grizzly Bear deep roar
+      bear_attack.wav           - Grizzly Bear swipe/snarl
+[MVP] mammoth_trumpet.wav       - Woolly & Elder Mammoth trumpet roar
+      mammoth_stomp.wav         - Giant charge stomp / heavy strike
+      rhino_snort.wav           - Woolly Rhino snort & charge
+[MVP] goat_bleat.wav            - Mountain Goat startled bleat
+      beast_hurt.wav            - Injured animal yelp/grunt
+      beast_death.wav           - Dying beast collapse/groan
+
+== enemies/ (.wav Mono for 3D spatialization) ==
+[MVP] udam_alert_call.wav       - Tribal war cry / alarm horn (ALERT_CALL)
+      udam_suspicious.wav       - Curious caveman grunt (? / ??)
+      udam_attack_shout.wav     - Warrior attack battle shout
+[MVP] udam_club_smash.wav       - Heavy Tanker / Boss ground slam
+      udam_hurt.wav             - Udam warrior hit grunt
+      udam_death.wav            - Udam warrior death cry
+[MVP] boss_enrage_roar.wav      - Boss Ull Phase 2 Enrage roar
+
+== ui/ (.wav 2D) ==
+[MVP] ui_wheel_open.wav         - Radial wheel [Tab] open/close
+      ui_wheel_tick.wav         - Radial wheel slot hover click
+[MVP] ui_pickup.wav             - Pick up Stone / Wood / Recover Spear
+[MVP] ui_craft.wav              - Craft weapon / armor / upgrade pouch
+      ui_eat_meat.wav           - Eat Meat (+40 HP)
+[MVP] ui_campfire_light.wav     - Light campfire / capture outpost
+      ui_tribe_hostile.wav      - Deep war drum hit (Enemy of the Tribe!)

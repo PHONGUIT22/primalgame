@@ -105,6 +105,19 @@ func register_cave_guards(guards: Array) -> void:
 	_update_objective_hud()
 
 
+func mark_tribe_hostile(announce: bool = true) -> void:
+	if tribe_hostile:
+		return
+	tribe_hostile = true
+	hunt_hint_timer = 28.0 if announce else 0.0
+	if announce:
+		AudioManager.play_sfx_2d("ui/ui_tribe_hostile", 0.5, 0.03, 1.0)
+		if main != null and main.has_method("show_toast"):
+			main.call("show_toast", "ENEMY OF THE KROK TRIBE — ALL OUTPOSTS ARE NOW HOSTILE!", Color(1.0, 0.36, 0.24))
+	tribe_became_hostile.emit()
+	_update_objective_hud()
+
+
 func _on_cave_guard_died(_enemy: Node) -> void:
 	var dead_n: int = 0
 	for g in cave_guards:
@@ -113,23 +126,25 @@ func _on_cave_guard_died(_enemy: Node) -> void:
 	cave_guards_killed = dead_n
 	if cave_guards_killed < cave_guards_total:
 		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "%d/%d CAVE GUARDS DOWN — TAKEDOWN REMAINING GUARD [F]" % [cave_guards_killed, cave_guards_total], Color(1.0, 0.86, 0.44))
+			main.call("show_toast", "%d/%d CAVE GUARDS DOWN — TAKEDOWN REMAINING GUARD" % [cave_guards_killed, cave_guards_total], Color(1.0, 0.86, 0.44))
 	elif not tribe_hostile and cave_guards_total > 0:
-		tribe_hostile = true
-		hunt_hint_timer = 28.0
-		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "ENEMY OF THE UDAM TRIBE — ALL OUTPOSTS ARE NOW HOSTILE!", Color(1.0, 0.36, 0.24))
-		tribe_became_hostile.emit()
+		mark_tribe_hostile(true)
 	_update_objective_hud()
 
 
 func _build_objective_hud(canvas: CanvasLayer) -> void:
-	# Pure borderless floating Special Elite text in top-right (zero boxes or frames!)
+	# Pure borderless floating Special Elite text in top-right (zero boxes, anchored cleanly with right margin!)
 	objective_panel = VBoxContainer.new()
 	objective_panel.name = "ObjectivePanel"
-	objective_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	objective_panel.position = Vector2(-340, 18)
-	objective_panel.custom_minimum_size = Vector2(320, 0)
+	objective_panel.anchor_left = 1.0
+	objective_panel.anchor_right = 1.0
+	objective_panel.anchor_top = 0.0
+	objective_panel.anchor_bottom = 0.0
+	objective_panel.offset_left = -540.0
+	objective_panel.offset_right = -24.0
+	objective_panel.offset_top = 18.0
+	objective_panel.offset_bottom = 120.0
+	objective_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	(objective_panel as VBoxContainer).add_theme_constant_override("separation", 3)
 	objective_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	objective_panel.visible = false
@@ -208,19 +223,19 @@ func _build_rest_panel(canvas: CanvasLayer) -> void:
 	rest_subtitle.add_theme_constant_override("outline_size", 4)
 	vb.add_child(rest_subtitle)
 
-	var btn_heal := _make_rest_button("[1]  REST & RESTORE FULL HEALTH")
+	var btn_heal := _make_rest_button("1  REST & RESTORE FULL HEALTH")
 	btn_heal.pressed.connect(perform_rest_action.bind("heal"))
 	vb.add_child(btn_heal)
 
-	var btn_dawn := _make_rest_button("[2]  SLEEP UNTIL DAWN (07:30)")
+	var btn_dawn := _make_rest_button("2  SLEEP UNTIL DAWN · 07:30")
 	btn_dawn.pressed.connect(perform_rest_action.bind("dawn"))
 	vb.add_child(btn_dawn)
 
-	var btn_night := _make_rest_button("[3]  WAIT UNTIL NIGHTFALL (22:00)")
+	var btn_night := _make_rest_button("3  WAIT UNTIL NIGHTFALL · 22:00")
 	btn_night.pressed.connect(perform_rest_action.bind("night"))
 	vb.add_child(btn_night)
 
-	var btn_exit := _make_rest_button("[ESC]  LEAVE CAMPFIRE")
+	var btn_exit := _make_rest_button("ESC  LEAVE CAMPFIRE")
 	btn_exit.pressed.connect(close_campfire_rest)
 	vb.add_child(btn_exit)
 
@@ -229,6 +244,7 @@ func _make_rest_button(label_text: String) -> Button:
 	var btn := Button.new()
 	btn.text = label_text
 	btn.flat = true
+	btn.focus_mode = Control.FOCUS_NONE
 	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	btn.add_theme_font_size_override("font_size", 18)
 	btn.add_theme_color_override("font_color", Color(0.96, 0.92, 0.84))
@@ -287,7 +303,7 @@ func _build_death_overlay(canvas: CanvasLayer) -> void:
 	vb.add_child(death_detail_label)
 
 	death_prompt_label = Label.new()
-	death_prompt_label.text = "Press [R] to respawn at nearest campfire"
+	death_prompt_label.text = "Respawning at nearest campfire..."
 	death_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	death_prompt_label.add_theme_font_size_override("font_size", 15)
 	death_prompt_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.46))
@@ -309,7 +325,7 @@ func emit_noise(pos: Vector3, radius: float, source: Node3D = null, kind: String
 func register_campfire(entry: Dictionary) -> void:
 	if not entry.has("display_name"):
 		if bool(entry.get("is_friendly", false)):
-			entry["display_name"] = "Oros Village Bonfire"
+			entry["display_name"] = "Kargor Village Bonfire"
 		else:
 			entry["display_name"] = "Campfire"
 	campfires.append(entry)
@@ -514,7 +530,7 @@ func get_campfire_interact_candidate(ppos: Vector3) -> Dictionary:
 		return {
 			"kind": "campfire_rest",
 			"campfire": best_cf,
-			"label": "[E] Rest at %s" % cf_name,
+			"label": "E  Rest at %s" % cf_name,
 		}
 	return {}
 
@@ -593,12 +609,12 @@ func perform_rest_action(action: String) -> void:
 		main.set("cur_night_factor", 0.0)
 		prev_time_of_day = 7.5
 		var revived: int = on_dawn_respawn(player.global_position, 215.0, false)
-		var msg: String = "DAWN (07:30) — HEALTH RESTORED & VALLEY REPOPULATED" if revived > 0 else "DAWN (07:30) — FULL HEALTH RESTORED"
+		var msg: String = "DAWN 07:30 — HEALTH RESTORED & VALLEY REPOPULATED" if revived > 0 else "DAWN 07:30 — FULL HEALTH RESTORED"
 		main.call("show_toast", msg, Color(1.0, 0.88, 0.48))
 	elif action == "night" and main != null:
 		main.set("time_of_day", 22.0)
 		prev_time_of_day = 22.0
-		main.call("show_toast", "NIGHTFALL (22:00) — STEALTH & PREDATORS AWAKE", Color(0.68, 0.82, 1.0))
+		main.call("show_toast", "NIGHTFALL 22:00 — STEALTH & PREDATORS AWAKE", Color(0.68, 0.82, 1.0))
 	else:
 		if main != null and main.has_method("show_toast"):
 			main.call("show_toast", "FULL HEALTH RESTORED", Color(0.64, 0.96, 0.58))
@@ -731,7 +747,7 @@ func respawn_player(from_death: bool = false) -> void:
 	set_session_state(SessionState.EXPLORE)
 
 	if main != null and main.has_method("show_toast"):
-		var extra: String = " (+Knife & Stone)" if supplied else ""
+		var extra: String = " · +KNIFE & STONE" if supplied else ""
 		var prefix: String = "RESPAWNED AT " if from_death else "RETURNED TO "
 		main.call("show_toast", "%s%s%s" % [prefix, cp_name.to_upper(), extra], Color(0.84, 0.96, 0.72))
 
@@ -789,7 +805,7 @@ func _find_nearest_uncaptured_outpost() -> Node:
 	return best
 
 
-func notify_squad_search_alert(msg: String = "UDAM ALERTED — SEARCHING THE AREA") -> void:
+func notify_squad_search_alert(msg: String = "KROK ALERTED — SEARCHING THE AREA") -> void:
 	if squad_search_toast_cd > 0.0:
 		return
 	squad_search_toast_cd = 6.0
@@ -814,6 +830,12 @@ func _process(delta: float) -> void:
 		squad_search_toast_cd = maxf(0.0, squad_search_toast_cd - delta)
 	if hunt_hint_timer > 0.0:
 		hunt_hint_timer = maxf(0.0, hunt_hint_timer - delta)
+	# If player sneaks past the 2 Cave Guards & leaves the Mountain Cave hillside (>58m) or enters any Outpost,
+	# automatically mark as Enemy of the Tribe so Boss Kravn, Heavy Juggernauts & Outposts NEVER stall on ??!
+	if not tribe_hostile and cave_guards_total > 0 and player != null and is_instance_valid(player):
+		var d_spawn: float = Vector2(player.global_position.x - (-278.8), player.global_position.z - 59.3).length()
+		if d_spawn > 58.0 or get_active_outpost_for_player() != null:
+			mark_tribe_hostile(false)
 
 	_prune_melee_tokens()
 	_update_threat_state()
@@ -828,7 +850,7 @@ func _process(delta: float) -> void:
 	if session_state == SessionState.PLAYER_DEAD:
 		death_respawn_timer -= delta
 		if death_prompt_label != null:
-			death_prompt_label.text = "Press [R] to respawn now (auto in %.1fs)" % maxf(0.0, death_respawn_timer)
+			death_prompt_label.text = "Respawning at nearest campfire · %.1fs" % maxf(0.0, death_respawn_timer)
 		if death_respawn_timer <= 0.0:
 			respawn_player(true)
 
@@ -884,7 +906,7 @@ func _update_objective_hud() -> void:
 
 	if has_prologue_obj:
 		objective_title.visible = true
-		objective_title.text = "ESCAPE CAVE — TAKEDOWN GUARDS [F] (%d/%d)" % [cave_guards_killed, cave_guards_total]
+		objective_title.text = "ESCAPE CAVE — TAKEDOWN GUARDS · %d/%d" % [cave_guards_killed, cave_guards_total]
 		objective_title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.48))
 	elif cur_op != null and cur_op.has_method("get_hud_status"):
 		var st: Dictionary = cur_op.call("get_hud_status")
@@ -901,7 +923,7 @@ func _update_objective_hud() -> void:
 	match threat_state:
 		ThreatState.COMBAT:
 			threat_label.visible = true
-			threat_label.text = "HUNTED BY UDAM" if tribe_hostile else "IN COMBAT"
+			threat_label.text = "HUNTED BY KROK" if tribe_hostile else "IN COMBAT"
 			threat_label.add_theme_color_override("font_color", Color(1.0, 0.32, 0.24))
 		ThreatState.SUSPICIOUS:
 			threat_label.visible = true

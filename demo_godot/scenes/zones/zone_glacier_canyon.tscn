@@ -171,7 +171,7 @@ rotation = Vector3(-0.0256, 4.3440, -0.0364)
 scale = Vector3(0.731, 0.731, 0.731)
 
 [node name="Corridor_Boulder_East_03" parent="Details" instance=ExtResource("5")]
-position = Vector3(-18.291, 36.156, -319.465)
+position = Vector3(-15.500, 36.156, -323.000)
 rotation = Vector3(-0.0419, 1.4873, 0.0331)
 scale = Vector3(1.100, 1.100, 1.100)
 
@@ -201,7 +201,7 @@ rotation = Vector3(0.0434, 2.4389, 0.0218)
 scale = Vector3(1.196, 1.029, 1.040)
 
 [node name="CanyonWall_East_05" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-36.848, 28.479, -344.532)
+position = Vector3(-34.600, 28.479, -346.800)
 rotation = Vector3(0.0996, -0.8166, 0.0233)
 scale = Vector3(1.196, 1.098, 1.161)
 
@@ -211,12 +211,12 @@ rotation = Vector3(0.0103, 1.5116, -0.0101)
 scale = Vector3(0.851, 0.851, 0.851)
 
 [node name="Corridor_Boulder_East_05" parent="Details" instance=ExtResource("5")]
-position = Vector3(-39.851, 39.059, -340.430)
+position = Vector3(-37.000, 39.059, -344.000)
 rotation = Vector3(0.0749, 6.2068, 0.0236)
 scale = Vector3(1.126, 1.126, 1.126)
 
 [node name="CanyonWall_West_06" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-61.193, 30.252, -340.223)
+position = Vector3(-63.400, 30.252, -338.000)
 rotation = Vector3(0.1099, 2.3697, -0.0115)
 scale = Vector3(1.223, 1.196, 1.115)
 
@@ -361,7 +361,7 @@ rotation = Vector3(0.0000, 0.4548, 0.0000)
 scale = Vector3(1.120, 1.120, 1.120)
 
 [node name="Hero_Stag_Remains_Vista" parent="HeroProps" instance=ExtResource("7")]
-position = Vector3(-80.500, 44.276, -371.500)
+position = Vector3(-73.800, 44.276, -378.500)
 rotation = Vector3(0.0200, 1.1771, -0.0300)
 scale = Vector3(1.350, 1.350, 1.350)
 
@@ -446,12 +446,12 @@ rotation = Vector3(-0.0326, 4.7857, 0.0268)
 scale = Vector3(0.920, 0.920, 0.920)
 
 [node name="Transition_IceBoulder_06" parent="Details" instance=ExtResource("5")]
-position = Vector3(-71.000, 42.454, -360.000)
+position = Vector3(-77.500, 42.454, -354.500)
 rotation = Vector3(-0.0009, 2.4979, -0.0050)
 scale = Vector3(0.880, 0.880, 0.880)
 
 [node name="Transition_IceBoulder_07" parent="Details" instance=ExtResource("5")]
-position = Vector3(-86.000, 45.451, -383.000)
+position = Vector3(-90.500, 45.451, -388.000)
 rotation = Vector3(-0.0707, 5.9111, 0.0447)
 scale = Vector3(0.940, 0.940, 0.940)
 

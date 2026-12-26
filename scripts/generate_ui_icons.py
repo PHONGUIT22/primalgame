@@ -218,7 +218,7 @@ def gen_wheel_slot_bg(size=256):
 
 
 def gen_wheel_select_bg(size=256):
-    # Iconic Far Cry Primal ochre-amber splatter + faint prehistoric handprint!
+    # Refined weathered bone-parchment & smoked ash selection halo (zero garish cartoon orange!)
     pixels = [0.0] * (size * size * 4)
     for y in range(size):
         ny = (y / (size - 1)) * 2.0 - 1.0
@@ -227,40 +227,21 @@ def gen_wheel_select_bg(size=256):
             d = math.hypot(nx, ny)
             ang = math.atan2(ny, nx)
             n1 = fbm(nx * 4.2 + 5.0, ny * 4.2 + 1.0, seed=23)
-            n2 = fbm(nx * 9.5 - 3.0, ny * 9.5 + 4.0, seed=37)
-            splat = math.sin(ang * 9.0 + n1 * 5.0) * 0.08 + (n1 - 0.5) * 0.30
-            a = smoothstep(0.96, 0.62, d + splat) * 0.90
-            # Occasional splatter droplets outside ring
-            if 0.68 < d < 0.98 and n2 > 0.72:
-                a = max(a, smoothstep(0.98, 0.72, d) * 0.72)
+            n2 = fbm(nx * 9.0 - 2.0, ny * 9.0 + 3.0, seed=41)
+            edge_n = math.sin(ang * 10.0 + n1 * 4.5) * 0.045 + (n1 - 0.5) * 0.22
+            eff_d = d + edge_n
 
-            # Subtle brighter ochre handprint silhouette inside the splatter!
-            u, v = nx * 1.08, ny * 1.08 + 0.06
-            palm = math.hypot(u / 0.26, (v + 0.14) / 0.28) < 1.0
-            fingers = False
-            for fx, fy, flen, fang in (
-                (-0.22, 0.16, 0.24,  0.24),
-                (-0.08, 0.24, 0.30,  0.06),
-                ( 0.07, 0.24, 0.29, -0.06),
-                ( 0.20, 0.16, 0.23, -0.22),
-                (-0.34,-0.02, 0.20,  0.72),
-            ):
-                ca, sa = math.cos(fang), math.sin(fang)
-                du = (u - fx) * ca - (v - fy) * sa
-                dv = (u - fx) * sa + (v - fy) * ca
-                if math.hypot(du / 0.055, dv / flen) < 1.0:
-                    fingers = True
-                    break
+            # Soft radial charcoal-smoke body + subtle warm pale bone/ash ring whisper
+            body_a = smoothstep(0.92, 0.44, eff_d) * 0.72
+            ring_w = math.exp(-((eff_d - 0.66) * 7.5) ** 2) * (0.48 + n2 * 0.22)
+            center_glow = smoothstep(0.68, 0.05, d) * 0.28
+            a = clamp01(body_a + ring_w * 0.35)
 
-            warm = 0.85 + (n1 - 0.5) * 0.22
-            if palm or fingers:
-                r = clamp01(0.95 * warm)
-                g = clamp01(0.66 * warm)
-                b = clamp01(0.22 * warm)
-            else:
-                r = clamp01(0.76 * warm)
-                g = clamp01(0.45 * warm)
-                b = clamp01(0.11 * warm)
+            # Weathered charcoal base -> muted warm ivory/parchment highlight (cohesive with Special Elite!)
+            warm = 0.88 + (n1 - 0.5) * 0.16
+            r = clamp01((0.16 + center_glow * 0.56 + ring_w * 0.54) * warm)
+            g = clamp01((0.15 + center_glow * 0.51 + ring_w * 0.49) * warm)
+            b = clamp01((0.13 + center_glow * 0.38 + ring_w * 0.36) * warm)
 
             idx = (y * size + x) * 4
             pixels[idx] = r
@@ -268,6 +249,142 @@ def gen_wheel_select_bg(size=256):
             pixels[idx + 2] = b
             pixels[idx + 3] = a
     save_rgba("wheel_select_bg.png", size, size, pixels)
+
+
+def render_torch_icon(out_name="icon_torch.png", size=256):
+    # Genuine 3D sculpted Stone Age Torch rendered cleanly in Blender EEVEE!
+    import bmesh
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.engine = 'BLENDER_EEVEE'
+    scene.render.film_transparent = True
+    scene.render.resolution_x = size
+    scene.render.resolution_y = size
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.image_settings.color_mode = 'RGBA'
+
+    def make_mat(name, col, rough=0.95, emit_col=None, emit_str=0.0):
+        m = bpy.data.materials.new(name)
+        m.use_nodes = True
+        bsdf = m.node_tree.nodes.get("Principled BSDF")
+        bsdf.inputs["Base Color"].default_value = (*col, 1.0)
+        bsdf.inputs["Roughness"].default_value = rough
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.0
+        if emit_col and emit_str > 0.0:
+            bsdf.inputs["Emission Color"].default_value = (*emit_col, 1.0)
+            bsdf.inputs["Emission Strength"].default_value = emit_str
+        return m
+
+    m_wood = make_mat("TorchWood", (0.19, 0.11, 0.06), 0.96)
+    m_wrap = make_mat("TorchLeather", (0.36, 0.22, 0.12), 0.94)
+    m_char = make_mat("TorchChar", (0.06, 0.04, 0.03), 0.98, (0.35, 0.08, 0.01), 0.35)
+    m_ember = make_mat("TorchEmber", (0.86, 0.26, 0.04), 0.94, (0.88, 0.30, 0.05), 1.45)
+    m_core = make_mat("TorchCore", (0.98, 0.72, 0.24), 0.94, (1.0, 0.78, 0.30), 2.10)
+
+    pivot = bpy.data.objects.new("TorchPivot", None)
+    scene.collection.objects.link(pivot)
+
+    rng = random.Random(707)
+
+    # 1. Gnarled wooden shaft
+    bm = bmesh.new()
+    segs, rings = 10, 12
+    ring_verts = []
+    for r_i in range(rings):
+        t = r_i / (rings - 1)
+        z = -0.75 + t * 1.12
+        rad = 0.055 + t * 0.038 + math.sin(t * 9.0) * 0.006
+        ox = math.sin(t * 4.2) * 0.028
+        oy = math.cos(t * 3.1) * 0.018
+        rv = []
+        for s_i in range(segs):
+            a = s_i * math.tau / segs
+            jr = rad * (0.90 + 0.20 * rng.random())
+            rv.append(bm.verts.new((ox + math.cos(a) * jr, oy + math.sin(a) * jr, z)))
+        ring_verts.append(rv)
+    for r_i in range(rings - 1):
+        for s_i in range(segs):
+            sn = (s_i + 1) % segs
+            bm.faces.new((ring_verts[r_i][s_i], ring_verts[r_i][sn], ring_verts[r_i + 1][sn], ring_verts[r_i + 1][s_i]))
+    bm.faces.new(list(reversed(ring_verts[0])))
+    bm.faces.new(ring_verts[-1])
+    me = bpy.data.meshes.new("Shaft")
+    bm.to_mesh(me); bm.free()
+    o_shaft = bpy.data.objects.new("Shaft", me)
+    o_shaft.data.materials.append(m_wood)
+    o_shaft.parent = pivot
+    scene.collection.objects.link(o_shaft)
+
+    # 2. Bound leather/hide wrapping bands around neck
+    for band_i, bz in enumerate((0.12, 0.22, 0.31)):
+        bpy.ops.mesh.primitive_torus_add(major_radius=0.095 + band_i * 0.012, minor_radius=0.028, location=(0.01, 0.0, bz))
+        tb = bpy.context.active_object
+        tb.rotation_euler = (math.radians(8 * (1 if band_i % 2 == 0 else -1)), math.radians(10), 0)
+        tb.data.materials.append(m_wrap)
+        tb.parent = pivot
+
+    # 3. Charred pitch-soaked head bulb with organic lumpiness
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.145, location=(0.01, 0.0, 0.44))
+    head = bpy.context.active_object
+    head.scale = (1.0, 1.0, 1.28)
+    for v in head.data.vertices:
+        v.co *= (0.88 + 0.24 * rng.random())
+    head.data.materials.append(m_char)
+    head.parent = pivot
+
+    # 4. Sculpted curved natural flame wisps rising from charred head
+    for f_i, (fx, fy, fz, sx, sz, tilt_x, mat) in enumerate((
+        ( 0.00, 0.00, 0.72, 0.13, 0.32,  0.08, m_ember),
+        (-0.04, 0.02, 0.66, 0.09, 0.24, -0.18, m_ember),
+        ( 0.04,-0.02, 0.68, 0.08, 0.22,  0.22, m_ember),
+        ( 0.00, 0.01, 0.64, 0.075, 0.20, 0.04, m_core),
+    )):
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=10, radius=1.0, location=(fx, fy, fz))
+        fl = bpy.context.active_object
+        for v in fl.data.vertices:
+            t_up = clamp01((v.co.z + 1.0) * 0.5)
+            taper = (1.0 - t_up) ** 0.72 * (0.55 + 0.75 * math.sin(t_up * math.pi))
+            sway = math.sin(t_up * 3.8 + f_i * 1.4) * 0.25 * t_up
+            v.co.x = v.co.x * sx * taper + sway * sx
+            v.co.y = v.co.y * sx * taper
+            v.co.z = v.co.z * sz
+        fl.rotation_euler = (0, tilt_x, 0)
+        fl.data.materials.append(mat)
+        fl.parent = pivot
+
+    pivot.rotation_euler = Euler((math.radians(8), math.radians(38), math.radians(12)), 'XYZ')
+    bpy.context.view_layer.update()
+
+    cam_d = bpy.data.cameras.new("Cam")
+    cam_d.type = 'ORTHO'
+    cam_d.ortho_scale = 2.05
+    cam = bpy.data.objects.new("Cam", cam_d)
+    scene.collection.objects.link(cam)
+    cam.location = Vector((0.02, -4.5, 0.12))
+    cam.rotation_euler = (Vector((0.02, 0.0, 0.12)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    scene.camera = cam
+
+    world = bpy.data.worlds.new("W")
+    scene.world = world
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (1.0, 0.94, 0.85, 1.0)
+    world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.45
+
+    for lname, loc, en, col in (
+        ("Key", (-2.0, -3.2, 2.5), 4.0, (1.0, 0.92, 0.80)),
+        ("Rim", ( 2.4,  1.6, 1.8), 2.6, (1.0, 0.78, 0.52)),
+    ):
+        ld = bpy.data.lights.new(lname, type='SUN')
+        ld.energy = en; ld.color = col
+        lo = bpy.data.objects.new(lname, ld)
+        lo.location = Vector(loc)
+        lo.rotation_euler = (Vector((0, 0, 0.1)) - lo.location).to_track_quat('-Z', 'Y').to_euler()
+        scene.collection.objects.link(lo)
+
+    scene.render.filepath = os.path.join(UI_OUT, out_name)
+    bpy.ops.render.render(write_still=True)
+    print(f"Rendered 3D torch icon -> {out_name}")
 
 
 def gen_wheel_banner_bg(w=512, h=96):
@@ -303,6 +420,8 @@ def main():
     render_glb_icon(os.path.join(BASE_DIR, "demo_godot", "assets", "weapons", "weapon_stone_knife.glb"), "icon_knife.png",  (0, 36, 0),  zoom_pad=1.22)
     render_glb_icon(os.path.join(BASE_DIR, "demo_godot", "assets", "props",   "loot_rock.glb"),          "icon_stone.png",  (18, 28, 35), zoom_pad=1.30)
     render_glb_icon(os.path.join(BASE_DIR, "demo_godot", "assets", "props",   "loot_branch.glb"),        "icon_branch.png", (16, 48, 22), zoom_pad=1.22)
+    render_glb_icon(os.path.join(BASE_DIR, "demo_godot", "assets", "props",   "prop_sleeping_mat.glb"),  "icon_mat.png",    (52, 24, 34), zoom_pad=1.24)
+    render_torch_icon("icon_torch.png")
 
     gen_meat_icon()
     gen_wheel_slot_bg()

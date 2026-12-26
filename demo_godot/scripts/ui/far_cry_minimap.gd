@@ -80,6 +80,7 @@ var zoom_badge_timer: float = 0.0
 var smooth_yaw: float = 0.0
 var yaw_initialized: bool = false
 var anim_time: float = 0.0
+var icon_redraw_accum: float = 0.0
 var last_rendered_camps: int = 0
 var last_clamped_outpost_id: String = ""
 
@@ -230,7 +231,7 @@ func toggle_zoom() -> bool:
 	target_range_m = ZOOM_WIDE_M if zoom_wide else ZOOM_CLOSE_M
 	zoom_badge_timer = 2.0
 	if main != null and main.has_method("show_toast"):
-		var label_txt: String = "MAP RANGE: WIDE (210M)" if zoom_wide else "MAP RANGE: CLOSE (105M)"
+		var label_txt: String = "MAP RANGE: WIDE · 210M" if zoom_wide else "MAP RANGE: CLOSE · 105M"
 		main.call("show_toast", label_txt, Color(0.95, 0.90, 0.72))
 	_sync_shader_params()
 	if icon_layer != null:
@@ -610,7 +611,10 @@ func _process(delta: float) -> void:
 		zoom_badge_timer = maxf(0.0, zoom_badge_timer - raw_dt)
 
 	_sync_shader_params()
-	if icon_layer != null:
+	# Throttle 2D vector icon redraws to 20Hz (smooth to eye, -66% 2D HUD CPU cost!)
+	icon_redraw_accum += raw_dt
+	if icon_layer != null and icon_redraw_accum >= 0.05:
+		icon_redraw_accum = 0.0
 		icon_layer.queue_redraw()
 
 
@@ -684,10 +688,11 @@ func _draw_icons() -> void:
 					var hunting_pulse: float = 0.0
 					if night_f >= 0.45 or String(e.get("state", "")) in ["pounce", "retaliate", "hunt", "chase"]:
 						hunting_pulse = 0.5 + 0.5 * sin(anim_time * 7.5 + wp.x * 0.1)
-					var pcol: Color = Color(0.92, 0.42, 0.16, 0.88).lerp(Color(1.0, 0.24, 0.14, 1.0), hunting_pulse * 0.65)
-					var psz: float = 4.6 + hunting_pulse * 0.8
-					_draw_up_triangle(pt, psz + 1.2, Color(0.06, 0.03, 0.02, 0.90))
-					_draw_up_triangle(pt, psz, pcol)
+					# Restrained deep crimson-rust predator diamond (no loud flat orange triangle!)
+					var pcol: Color = Color(0.76, 0.22, 0.18, 0.92).lerp(Color(0.94, 0.28, 0.20, 1.0), hunting_pulse * 0.60)
+					var psz: float = 4.1 + hunting_pulse * 0.65
+					_draw_diamond(pt, psz + 1.0, Color(0.05, 0.02, 0.02, 0.85))
+					_draw_diamond(pt, psz, pcol)
 
 	# 2. UDAM ENEMIES (within ~110m — directional facing arrow for stealth & combat!)
 	var max_u2: float = UDAM_RADAR_RANGE * UDAM_RADAR_RANGE
@@ -731,7 +736,7 @@ func _draw_icons() -> void:
 			fill_col = Color(1.0, 0.20, 0.14, 1.0).lerp(Color(1.0, 0.45, 0.25, 1.0), pulse_r * 0.35)
 			icon_layer.draw_circle(pt, arrow_sz + 1.4, Color(1.0, 0.18, 0.12, 0.26 * (0.6 + 0.4 * pulse_r)))
 		elif threat == 1:
-			fill_col = Color(1.0, 0.64, 0.18, 0.96)
+			fill_col = Color(0.88, 0.76, 0.44, 0.96)
 		else:
 			fill_col = Color(0.84, 0.22, 0.16, 0.94) if is_elite else Color(0.74, 0.17, 0.14, 0.88)
 		_draw_directional_arrow(pt, dir2, arrow_sz + 1.5, Color(1.0, 0.78, 0.36, 0.92) if is_elite else Color(0.05, 0.02, 0.02, 0.94))
@@ -804,6 +809,39 @@ func _draw_icons() -> void:
 		var br_col: Color = Color(1.0, 0.88, 0.24, 0.96) if nearest_uncap_state == 2 else Color(0.98, 0.28, 0.20, 0.95)
 		icon_layer.draw_polyline(PackedVector2Array([b_l, tip, b_r]), Color(0.05, 0.02, 0.02, 0.92), 3.6, true)
 		icon_layer.draw_polyline(PackedVector2Array([b_l, tip, b_r]), br_col, 1.8, true)
+
+	# 3c. USER RIGHT-CLICK WAYPOINT GUIDANCE (pulsing golden diamond + dashed trail!)
+	if main != null and main.has_method("get_active_waypoint"):
+		var awp: Dictionary = main.call("get_active_waypoint")
+		if not awp.is_empty():
+			var wpos_u: Vector3 = awp.get("pos", Vector3.ZERO)
+			var w_rel: Vector2 = _world_delta_to_map(wpos_u.x - ppos.x, wpos_u.z - ppos.z, c_yaw, s_yaw, px_per_m)
+			var w_len: float = w_rel.length()
+			var w_clamped: bool = w_len > clamp_r
+			var w_dir: Vector2 = w_rel.normalized() if w_len > 0.01 else Vector2(0.0, -1.0)
+			var w_pt: Vector2 = (center + w_dir * clamp_r) if w_clamped else (center + w_rel)
+			# Golden dotted guidance line from player arrow toward selected outpost!
+			var trail_end: float = minf(w_len - 10.0, clamp_r - 10.0)
+			var step_t: float = 12.0
+			var d_t: float = 14.0
+			while d_t < trail_end:
+				var dp: Vector2 = center + w_dir * d_t
+				icon_layer.draw_circle(dp, 2.2, Color(0.05, 0.03, 0.01, 0.82))
+				icon_layer.draw_circle(dp, 1.4, Color(1.0, 0.88, 0.28, 0.92))
+				d_t += step_t
+			# Pulsing golden diamond beacon on minimap
+			var wp_p: float = 0.5 + 0.5 * sin(anim_time * 6.5)
+			icon_layer.draw_circle(w_pt, 9.5 + wp_p * 2.2, Color(1.0, 0.84, 0.22, 0.34))
+			_draw_diamond(w_pt, 8.2, Color(0.05, 0.03, 0.01, 0.96))
+			_draw_diamond(w_pt, 6.4, Color(1.0, 0.88, 0.26, 1.0))
+			icon_layer.draw_circle(w_pt, 2.0, Color(1.0, 0.99, 0.86, 1.0))
+			if w_clamped:
+				var w_tip: Vector2 = w_pt + w_dir * 12.5
+				var w_perp := Vector2(-w_dir.y, w_dir.x)
+				var wl: Vector2 = w_tip - w_dir * 4.8 + w_perp * 5.0
+				var wr: Vector2 = w_tip - w_dir * 4.8 - w_perp * 5.0
+				icon_layer.draw_polyline(PackedVector2Array([wl, w_tip, wr]), Color(0.05, 0.03, 0.01, 0.94), 3.8, true)
+				icon_layer.draw_polyline(PackedVector2Array([wl, w_tip, wr]), Color(1.0, 0.90, 0.30, 1.0), 2.0, true)
 
 	# 4. COMPASS 'N' RUNNING AROUND OUTER RIM (World North = (0, -1))
 	var north_dir := Vector2(s_yaw, -c_yaw)

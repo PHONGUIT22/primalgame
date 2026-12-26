@@ -227,6 +227,8 @@ var hit_marker_timer: float = 0.0
 var hit_marker_kill: bool = false
 var hit_marker_headshot: bool = false
 var footstep_noise_timer: float = 0.0
+var swim_sfx_timer: float = 0.0
+var was_underwater_audio: bool = false
 
 var is_skinning: bool = false
 var skin_target: Node3D = null
@@ -248,6 +250,11 @@ var takedown_start_pos: Vector3 = Vector3.ZERO
 var takedown_stop_pos: Vector3 = Vector3.ZERO
 var takedown_prev_weapon: int = WeaponMode.SPEAR
 var takedown_scan_timer: float = 0.0
+
+# Optional Autonomous Gameplay Bot input overrides (inactive during normal play)
+var bot_active: bool = false
+var bot_move: Vector2 = Vector2.ZERO
+var bot_sprint: bool = false
 
 var projectiles: Array[Node3D] = []
 
@@ -277,6 +284,8 @@ func _setup_collision() -> void:
 	col_shape_node.shape = capsule_shape
 	col_shape_node.position = Vector3(0.0, STAND_COL_H * 0.5, 0.0)
 	add_child(col_shape_node)
+	# Collide solidly with Layer 1 (terrain, walls, huts, enemies) AND Layer 2 (decorative Ice Cave boulders/spires/stag)
+	collision_mask = 3
 	floor_max_angle = deg_to_rad(58.0)
 	floor_snap_length = 0.45
 
@@ -687,38 +696,20 @@ func _build_torch_node(tname: String, is_fp: bool) -> Node3D:
 	coal_mi.position = Vector3(0.0, 0.57, 0.0)
 	root.add_child(coal_mi)
 
-	# 4. Outer dancing orange flame + bright incandescent inner core
-	var outer_mat := StandardMaterial3D.new()
-	outer_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	outer_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	outer_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	outer_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	outer_mat.albedo_color = Color(1.0, 0.44, 0.06, 0.88)
+	# 4. Soft volumetric crossed animated flame shader (zero angular solid yellow/orange cones!)
+	var flame_mesh := _build_torch_flame_cards(0.145, 0.255)
 	var outer_mi := MeshInstance3D.new()
-	var outer_cone := CylinderMesh.new()
-	outer_cone.top_radius = 0.004
-	outer_cone.bottom_radius = 0.062
-	outer_cone.height = 0.24
-	outer_cone.radial_segments = 6
-	outer_mi.mesh = outer_cone
-	outer_mi.material_override = outer_mat
-	outer_mi.position = Vector3(0.0, 0.70, 0.0)
+	outer_mi.mesh = flame_mesh
+	outer_mi.material_override = _make_torch_flame_shader_mat(0.0, 3.1, 1.55)
+	outer_mi.position = Vector3(0.0, 0.57, 0.0)
+	outer_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(outer_mi)
 
-	var inner_mat := StandardMaterial3D.new()
-	inner_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	inner_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	inner_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	inner_mat.albedo_color = Color(1.0, 0.92, 0.48, 0.95)
 	var inner_mi := MeshInstance3D.new()
-	var inner_cone := CylinderMesh.new()
-	inner_cone.top_radius = 0.002
-	inner_cone.bottom_radius = 0.036
-	inner_cone.height = 0.16
-	inner_cone.radial_segments = 5
-	inner_mi.mesh = inner_cone
-	inner_mi.material_override = inner_mat
-	inner_mi.position = Vector3(0.0, 0.66, 0.0)
+	inner_mi.mesh = _build_torch_flame_cards(0.085, 0.165)
+	inner_mi.material_override = _make_torch_flame_shader_mat(2.1, 3.6, 1.35)
+	inner_mi.position = Vector3(0.0, 0.58, 0.0)
+	inner_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(inner_mi)
 
 	if is_fp:
@@ -755,6 +746,65 @@ func _build_torch_node(tname: String, is_fp: bool) -> Node3D:
 
 func is_torch_lit() -> bool:
 	return (weapon_mode == WeaponMode.TORCH and ammo_in_hand and not is_swimming and not is_dead and not is_skinning and not is_takedown)
+
+
+func _build_torch_flame_cards(width: float, height: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw: float = width * 0.5
+	for k in range(3):
+		var ang: float = float(k) * (PI / 3.0)
+		var dir := Vector3(cos(ang), 0.0, sin(ang))
+		var bl := -dir * hw
+		var br :=  dir * hw
+		var tl := -dir * (hw * 0.85) + Vector3(0.0, height, 0.0)
+		var tr :=  dir * (hw * 0.85) + Vector3(0.0, height, 0.0)
+		st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(bl)
+		st.set_uv(Vector2(1.0, 1.0)); st.add_vertex(br)
+		st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(tr)
+		st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(bl)
+		st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(tr)
+		st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(tl)
+	return st.commit()
+
+
+func _make_torch_flame_shader_mat(seed_phase: float = 0.0, speed: float = 3.0, intensity: float = 1.5) -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode blend_add, unshaded, cull_disabled, depth_draw_never;
+uniform float phase = 0.0;
+uniform float speed = 3.0;
+uniform float intensity = 1.5;
+float h21(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.53); return fract(p.x * p.y); }
+float vn(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }
+void vertex() {
+	float h = clamp(1.0 - UV.y, 0.0, 1.0);
+	float t = TIME * speed + phase;
+	VERTEX.x += sin(t * 3.1 + h * 4.2) * 0.022 * h * h;
+	VERTEX.z += cos(t * 2.6 + h * 3.4) * 0.018 * h * h;
+}
+void fragment() {
+	float h = clamp(1.0 - UV.y, 0.0, 1.0);
+	float cx = abs(UV.x - 0.5) * 2.0;
+	float t = TIME * speed + phase;
+	float turb = vn(vec2(UV.x * 3.6, UV.y * 3.0 + t * 1.15)) * 0.65 + vn(vec2(UV.x * 6.5 - t * 0.3, UV.y * 5.2 + t * 1.85)) * 0.35;
+	float w_env = mix(0.88, 0.10, pow(h, 0.78));
+	float lat = 1.0 - smoothstep(w_env * 0.22, w_env, cx + (turb - 0.5) * 0.44 * (0.28 + h));
+	float vfade = smoothstep(0.0, 0.14, h) * (1.0 - smoothstep(0.40, 0.96, h + (0.48 - turb) * 0.56));
+	float fl = clamp(lat * vfade * (0.78 + turb * 0.80), 0.0, 1.0);
+	if (fl < 0.04) discard;
+	vec3 col = mix(vec3(0.76, 0.15, 0.03), vec3(0.94, 0.40, 0.08), smoothstep(0.14, 0.58, fl));
+	col = mix(col, vec3(1.0, 0.88, 0.54), smoothstep(0.50, 0.92, fl * (1.0 - h * 0.55)));
+	ALBEDO = col * intensity;
+	ALPHA = smoothstep(0.04, 0.44, fl) * 0.88;
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	sm.set_shader_parameter("phase", seed_phase)
+	sm.set_shader_parameter("speed", speed)
+	sm.set_shader_parameter("intensity", intensity)
+	return sm
 
 
 func _build_open_hand_node(hname: String, skin_mat: StandardMaterial3D, is_right: bool) -> Node3D:
@@ -1123,82 +1173,22 @@ func _spawn_env_impact_fx(hit_pos: Vector3, hit_norm: Vector3, col_obj: Object) 
 			ep.initial_velocity_max = 2.6
 		ep.restart()
 		ep.emitting = true
+
+	var sfx_id: String = "combat/hit_wood" if surface_kind == "wood" else "combat/hit_stone"
+	var sfx_db: float = -2.0 if surface_kind != "dirt" else -6.5
+	AudioManager.play_sfx_3d(sfx_id, hit_pos, sfx_db, 0.12, 36.0, 0.06)
 	return surface_kind
 
 
 func _update_mob_hp_bar(mob: Node3D) -> void:
-	# Final Boss uses the dedicated top-center Far Cry Boss Health Bar instead of a tiny overhead bar!
-	if bool(mob.get_meta("is_boss", false)):
+	# Overhead red HP bars are removed for all wildlife & regular/elite enemies.
+	# Only the Final Human Boss retains the dedicated top-center FarCryBossBar HUD!
+	if mob == null or not is_instance_valid(mob):
 		return
-	var max_hp: float = maxf(1.0, float(mob.get_meta("max_hp", 100.0)))
-	var cur_hp: float = clampf(float(mob.get_meta("hp", max_hp)), 0.0, max_hp)
-	var is_m_dead: bool = bool(mob.get_meta("is_dead", false))
 	var bar_root := mob.get_node_or_null("MobHPBar") as Node3D
-
-	if is_m_dead or cur_hp >= max_hp:
-		if bar_root != null:
-			bar_root.visible = false
-		return
-
-	if bar_root == null:
-		bar_root = Node3D.new()
-		bar_root.name = "MobHPBar"
-		var bar_y: float = 2.15
-		if mob.has_meta("enemy_class"):
-			bar_y = 2.55 if String(mob.get_meta("enemy_class")) == "tanker" else 2.25
-		else:
-			var sp_meta: String = String(mob.get_meta("species", ""))
-			var mname: String = String(mob.get_meta("display_name", ""))
-			var is_eld: bool = bool(mob.get_meta("is_elder", false))
-			if sp_meta == "mammoth" or "Mammoth" in mname:
-				bar_y = 5.55 if is_eld else 3.85
-			elif sp_meta == "rhino" or sp_meta == "bear" or "Rhino" in mname or "Bear" in mname:
-				bar_y = 3.45 if (is_eld and (sp_meta == "rhino" or "Rhino" in mname)) else 2.20
-			elif sp_meta == "sabertooth" or "Sabertooth" in mname:
-				bar_y = 2.45
-			elif sp_meta == "lion" or "Lion" in mname:
-				bar_y = 2.15
-			elif sp_meta == "goat" or "Goat" in mname:
-				bar_y = 1.48
-		bar_root.position = Vector3(0.0, bar_y, 0.0)
-		if bool(mob.get_meta("is_elder", false)):
-			bar_root.scale = Vector3(1.38, 1.18, 1.0)
-
-		var bg_mat := StandardMaterial3D.new()
-		bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		bg_mat.no_depth_test = true
-		bg_mat.albedo_color = Color(0.06, 0.04, 0.03, 0.90)
-		bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		var bg_mi := MeshInstance3D.new()
-		bg_mi.name = "BG"
-		var bg_q := QuadMesh.new()
-		bg_q.size = Vector2(1.06, 0.14)
-		bg_mi.mesh = bg_q
-		bg_mi.material_override = bg_mat
-		bar_root.add_child(bg_mi)
-
-		var fill_mat := StandardMaterial3D.new()
-		fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		fill_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		fill_mat.no_depth_test = true
-		fill_mat.albedo_color = Color(0.90, 0.16, 0.12, 0.98)
-		fill_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		fill_mat.render_priority = 1
-		var fill_mi := MeshInstance3D.new()
-		fill_mi.name = "Fill"
-		var fill_q := QuadMesh.new()
-		fill_q.size = Vector2(0.98, 0.08)
-		fill_mi.mesh = fill_q
-		fill_mi.material_override = fill_mat
-		bar_root.add_child(fill_mi)
-		mob.add_child(bar_root)
-
-	bar_root.visible = true
-	var fill := bar_root.get_node_or_null("Fill") as MeshInstance3D
-	if fill != null:
-		var frac: float = clampf(cur_hp / max_hp, 0.0, 1.0)
-		fill.scale.x = maxf(0.01, frac)
+	if bar_root != null:
+		bar_root.visible = false
+		bar_root.queue_free()
 
 
 func _build_fp_slash_arc() -> MeshInstance3D:
@@ -1526,6 +1516,7 @@ func upgrade_pouch() -> bool:
 		return false
 	inv["goat_hide"] = maxi(0, int(inv.get("goat_hide", 0)) - cost)
 	pouch_level += 1
+	AudioManager.play_sfx_2d("ui/ui_craft", -1.5, 0.05, 0.12)
 	_notify_toast(
 		"POUCH LV.%d — SPEAR %d | STONE %d | KNIFE %d | MEAT %d" % [
 			pouch_level,
@@ -1559,7 +1550,7 @@ func craft_armor(armor_id: String) -> bool:
 	var spec: Dictionary = ARMOR_RECIPES[armor_id]
 	var target_armor: float = float(spec["armor"])
 	if player_armor >= target_armor - 0.1:
-		_notify_toast("ARMOR ALREADY ACTIVE (%.0f)" % player_armor, Color(0.95, 0.88, 0.60))
+		_notify_toast("ARMOR ALREADY ACTIVE · %.0f" % player_armor, Color(0.95, 0.88, 0.60))
 		return false
 	var rec: Dictionary = spec["recipe"]
 	for req_id in rec.keys():
@@ -1571,7 +1562,8 @@ func craft_armor(armor_id: String) -> bool:
 	armor_tier = int(spec["tier"])
 	player_max_armor = target_armor
 	player_armor = target_armor
-	_notify_toast("EQUIPPED %s (+%.0f ARMOR)" % [String(spec["name"]).to_upper(), target_armor], Color(0.84, 0.96, 1.0) if armor_tier >= 2 else Color(1.0, 0.84, 0.48))
+	AudioManager.play_sfx_2d("ui/ui_craft", -1.0, 0.05, 0.12)
+	_notify_toast("EQUIPPED %s · +%.0f ARMOR" % [String(spec["name"]).to_upper(), target_armor], Color(0.84, 0.96, 1.0) if armor_tier >= 2 else Color(1.0, 0.84, 0.48))
 	return true
 
 
@@ -1589,7 +1581,7 @@ func can_craft(item_id: String) -> bool:
 
 func craft_item(item_id: String) -> bool:
 	if is_item_full(item_id):
-		_notify_toast("%s FULL (%d/%d) — UPGRADE POUCH" % [item_id.to_upper(), get_item_count(item_id), get_item_max(item_id)], Color(1.0, 0.68, 0.34))
+		_notify_toast("%s FULL %d/%d — UPGRADE POUCH" % [item_id.to_upper(), get_item_count(item_id), get_item_max(item_id)], Color(1.0, 0.68, 0.34))
 		return false
 	if not can_craft(item_id):
 		_notify_toast("NOT ENOUGH MATERIALS", Color(1.0, 0.45, 0.36))
@@ -1598,6 +1590,7 @@ func craft_item(item_id: String) -> bool:
 	for req_id in rec.keys():
 		inv[req_id] = maxi(0, int(inv.get(req_id, 0)) - int(rec[req_id]))
 	add_item(item_id, 1)
+	AudioManager.play_sfx_2d("ui/ui_craft", -2.0, 0.06, 0.10)
 	if item_id == "knife":
 		_notify_toast("CRAFTED +1 STONE KNIFE", Color(0.72, 0.96, 0.62))
 		if weapon_mode == WeaponMode.KNIFE or weapon_mode == WeaponMode.NONE or not ammo_in_hand:
@@ -1617,32 +1610,33 @@ func craft_item(item_id: String) -> bool:
 
 func eat_meat() -> bool:
 	if int(inv.get("meat", 0)) <= 0:
-		_notify_toast("NO MEAT — HUNT & SKIN WILDLIFE [E]", Color(1.0, 0.56, 0.38))
+		_notify_toast("NO MEAT — HUNT & SKIN WILDLIFE", Color(1.0, 0.56, 0.38))
 		return false
 	inv["meat"] = int(inv["meat"]) - 1
 	var healed: float = minf(player_max_hp - player_hp, 40.0)
 	player_hp = minf(player_max_hp, player_hp + 40.0)
+	AudioManager.play_sfx_2d("ui/ui_eat_meat", -1.5, 0.07, 0.18)
 	if healed > 0.5:
-		_notify_toast("ATE MEAT (+%.0f HP)" % healed, Color(0.72, 0.96, 0.62))
+		_notify_toast("ATE MEAT · +%.0f HP" % healed, Color(0.72, 0.96, 0.62))
 	else:
-		_notify_toast("ATE MEAT (FULL HP)", Color(0.95, 0.88, 0.64))
+		_notify_toast("ATE MEAT · FULL HP", Color(0.95, 0.88, 0.64))
 	return true
 
 
 func _refresh_weapon_label() -> void:
 	match weapon_mode:
 		WeaponMode.NONE:
-			current_weapon_label = "Unarmed ([Tab] Weapon Wheel)"
+			current_weapon_label = "Unarmed · Tab Weapon Wheel"
 		WeaponMode.KNIFE:
 			if int(inv.get("knife", 0)) > 0:
 				current_weapon_label = "Stone Knife x%d" % int(inv["knife"])
 			else:
-				current_weapon_label = "Out of Knives — Craft via [Tab]"
+				current_weapon_label = "Out of Knives — Craft via Tab"
 		WeaponMode.SPEAR:
 			if int(inv.get("spear", 0)) > 0:
 				current_weapon_label = "Stone Spear x%d" % int(inv["spear"])
 			else:
-				current_weapon_label = "Out of Spears — Craft via [Tab]"
+				current_weapon_label = "Out of Spears — Craft via Tab"
 		WeaponMode.PEBBLE:
 			if int(inv.get("stone", 0)) > 0:
 				current_weapon_label = "Stone x%d" % int(inv["stone"])
@@ -1737,9 +1731,9 @@ func _set_stance(new_stance: int) -> void:
 		Stance.STAND:
 			current_stance_label = "Standing"
 		Stance.CROUCH:
-			current_stance_label = "Crouch [C]"
+			current_stance_label = "Crouch"
 		Stance.PRONE:
-			current_stance_label = "Prone [Ctrl]"
+			current_stance_label = "Prone"
 
 
 func _cycle_weapon(dir: int) -> void:
@@ -1826,20 +1820,10 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
-			KEY_ESCAPE:
-				if mouse_locked:
-					mouse_locked = false
-					is_aiming = false
-					Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-				else:
-					get_tree().quit()
-			KEY_M:
+			KEY_F2:
 				mouse_locked = not mouse_locked
 				is_aiming = false
 				Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if mouse_locked else Input.MOUSE_MODE_VISIBLE)
-			KEY_V:
-				is_first_person = not is_first_person
-				_apply_perspective()
 			KEY_C:
 				if not is_dead and not is_swimming:
 					if stance == Stance.CROUCH:
@@ -1882,35 +1866,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_K:
 				if not is_dead:
 					_trigger_throw()
-			KEY_H:
-				if not is_dead:
-					action_locked = true
-					throw_pending = false
-					melee_hit_pending = false
-					fov_kick = -4.5
-					hit_recoil = 0.08
-					_play_anim("Hit_React", true, 0.06)
-			KEY_X:
-				if not is_dead:
-					player_hp = 0.0
-					is_dead = true
-					is_aiming = false
-					action_locked = true
-					throw_pending = false
-					melee_hit_pending = false
-					_apply_perspective()
-					_play_anim("Death", true, 0.12)
-					var px := get_parent()
-					if px != null and px.has_method("on_player_died"):
-						px.call("on_player_died", "Test")
-			KEY_R:
-				var pr := get_parent()
-				if pr != null and pr.has_method("request_player_respawn"):
-					pr.call("request_player_respawn", is_dead)
-				else:
-					_respawn()
-			KEY_F4:
-				fast_explore_mode = not fast_explore_mode
 
 
 func _trigger_primary_action() -> void:
@@ -1920,7 +1875,7 @@ func _trigger_primary_action() -> void:
 		_trigger_throw()
 		return
 	if not ammo_in_hand:
-		_notify_toast("OUT OF AMMO — [TAB] CRAFT OR [E] RECOVER", Color(1.0, 0.56, 0.36))
+		_notify_toast("OUT OF AMMO — TAB CRAFT OR E RECOVER", Color(1.0, 0.56, 0.36))
 		return
 	if weapon_mode == WeaponMode.TORCH:
 		action_locked = true
@@ -1933,6 +1888,7 @@ func _trigger_primary_action() -> void:
 		fov_kick = 3.2
 		cam_punch_pitch = 0.016
 		cam_punch_roll = -0.022
+		AudioManager.play_sfx_2d("combat/swing_knife", -3.0, 0.10, 0.10)
 		_play_anim("Knife_Slash", true, 0.05)
 		return
 	if weapon_mode == WeaponMode.KNIFE:
@@ -1947,6 +1903,7 @@ func _trigger_primary_action() -> void:
 		fov_kick = 3.4
 		cam_punch_pitch = 0.014
 		cam_punch_roll = -0.024 if not knife_slash_flip else 0.024
+		AudioManager.play_sfx_2d("combat/swing_knife", -2.5, 0.10, 0.08)
 		_play_anim("Knife_Slash", true, 0.04)
 	else:
 		if weapon_mode == WeaponMode.NONE:
@@ -1961,6 +1918,7 @@ func _trigger_primary_action() -> void:
 		fov_kick = 4.6
 		cam_punch_pitch = 0.020
 		cam_punch_roll = -0.018
+		AudioManager.play_sfx_2d("combat/swing_spear", -2.0, 0.08, 0.10)
 		_play_anim("Spear_Thrust", true, 0.04)
 
 
@@ -2117,7 +2075,10 @@ func take_damage(amount: float, from_pos: Vector3 = Vector3.ZERO, attacker_name:
 			player_armor = 0.0
 			player_max_armor = 0.0
 			armor_tier = 0
+			AudioManager.play_sfx_2d("combat/armor_shatter", 0.0, 0.06, 0.15)
 			_notify_toast("ARMOR SHATTERED!", Color(1.0, 0.56, 0.28))
+		else:
+			AudioManager.play_sfx_2d("combat/armor_block", -2.0, 0.08, 0.12)
 	player_hp = maxf(0.0, player_hp - hp_dmg)
 	if hp_dmg <= 0.01:
 		hit_recoil = maxf(hit_recoil, 0.05)
@@ -2138,6 +2099,7 @@ func take_damage(amount: float, from_pos: Vector3 = Vector3.ZERO, attacker_name:
 	if p != null and hp_dmg > 0.01 and p.has_method("on_player_hurt"):
 		p.call("on_player_hurt", hp_dmg, attacker_name)
 	if player_hp <= 0.0:
+		AudioManager.play_sfx_2d("player/player_death", 0.0, 0.04, 0.50)
 		is_dead = true
 		is_aiming = false
 		is_resting = false
@@ -2149,7 +2111,9 @@ func take_damage(amount: float, from_pos: Vector3 = Vector3.ZERO, attacker_name:
 		if p != null and p.has_method("on_player_died"):
 			p.call("on_player_died", attacker_name)
 		else:
-			_notify_toast("KILLED BY %s — PRESS [R] TO RESPAWN" % attacker_name.to_upper(), Color(1.0, 0.30, 0.24))
+			_notify_toast("KILLED BY %s" % attacker_name.to_upper(), Color(1.0, 0.30, 0.24))
+	elif hp_dmg > 0.01:
+		AudioManager.play_sfx_2d("player/player_hurt", -1.0, 0.08, 0.18)
 
 
 func _damage_mob(mob: Node3D, damage: float, attacker: Node3D = null, hit_info: Dictionary = {}) -> bool:
@@ -2174,8 +2138,12 @@ func _damage_mob(mob: Node3D, damage: float, attacker: Node3D = null, hit_info: 
 	if died:
 		var ap := _find_first(mob, "AnimationPlayer") as AnimationPlayer
 		if ap != null and ap.has_animation("Death"):
+			ap.active = true
+			ap.speed_scale = 1.0
 			ap.get_animation("Death").loop_mode = Animation.LOOP_NONE
-			ap.play("Death", 0.10)
+			ap.stop()
+			ap.play("Death", 0.08)
+			ap.advance(0.01)
 		# Shrink legs/head colliders so player walks comfortably beside the fallen carcass
 		var body_node := mob.get_node_or_null("MobBody")
 		if body_node == null:
@@ -2189,15 +2157,15 @@ func _damage_mob(mob: Node3D, damage: float, attacker: Node3D = null, hit_info: 
 		var m_name: String = String(mob.get_meta("display_name", "Wildlife"))
 		var meat_y: int = int(mob.get_meta("meat_yield", 0))
 		if by_player:
-			var hs_tag: String = " [HEADSHOT]" if is_hs else ""
+			var hs_tag: String = " · HEADSHOT" if is_hs else ""
 			if meat_y > 0:
-				_notify_toast("KILLED %s%s — [E] SKIN (+%d MEAT)" % [m_name.to_upper(), hs_tag, meat_y], Color(1.0, 0.84, 0.42))
+				_notify_toast("KILLED %s%s — E SKIN · +%d MEAT" % [m_name.to_upper(), hs_tag, meat_y], Color(1.0, 0.84, 0.42))
 			else:
 				_notify_toast("KILLED %s%s" % [m_name.to_upper(), hs_tag], Color(1.0, 0.78, 0.48))
 		elif meat_y > 0 and global_position.distance_to(mob.global_position) <= 45.0:
-			_notify_toast("PREDATOR KILLED %s — [E] SKIN (+%d MEAT)" % [m_name.to_upper(), meat_y], Color(0.95, 0.72, 0.46))
+			_notify_toast("PREDATOR KILLED %s — E SKIN · +%d MEAT" % [m_name.to_upper(), meat_y], Color(0.95, 0.72, 0.46))
 	elif by_player and is_hs:
-		_notify_toast("HEADSHOT! (-%.0f HP)" % damage, Color(1.0, 0.62, 0.24))
+		_notify_toast("HEADSHOT · -%.0f HP" % damage, Color(1.0, 0.62, 0.24))
 	return died
 
 
@@ -2233,13 +2201,20 @@ func _react_mob_hit(mob: Node3D, push_dir: Vector3, damage: float = 0.0, hit_pos
 			var b_pos: Vector3 = hit_pos if hit_pos != Vector3.ZERO else (mob.global_position + Vector3(0.0, 1.15, 0.0))
 			var b_norm: Vector3 = hit_norm if hit_norm.length_squared() > 0.01 else (-push_dir.normalized() if push_dir.length_squared() > 0.01 else Vector3.UP)
 			_spawn_blood_burst(b_pos, b_norm, died or is_hs)
+			if String(info.get("weapon_kind", "")) != "takedown":
+				if is_hs:
+					AudioManager.play_sfx_3d("combat/hit_headshot", b_pos, 0.5, 0.06, 44.0, 0.06)
+					if by_player:
+						AudioManager.play_sfx_2d("combat/hit_headshot", -3.0, 0.05, 0.06)
+				else:
+					AudioManager.play_sfx_3d("combat/hit_flesh", b_pos, -1.5, 0.10, 42.0, 0.06)
 		if by_player and dealt > 0.0:
 			hit_marker_timer = 0.28 if (died or is_hs) else 0.14
 			hit_marker_kill = died
 			hit_marker_headshot = is_hs
 		_update_mob_hp_bar(mob)
 		if by_player:
-			var ename: String = String(mob.get_meta("display_name", "Udam"))
+			var ename: String = String(mob.get_meta("display_name", "Krok"))
 			if died:
 				if String(info.get("weapon_kind", "")) == "takedown":
 					_notify_toast("TAKEDOWN", Color(1.0, 0.38, 0.24))
@@ -2256,6 +2231,13 @@ func _react_mob_hit(mob: Node3D, push_dir: Vector3, damage: float = 0.0, hit_pos
 		var b_pos: Vector3 = hit_pos if hit_pos != Vector3.ZERO else (mob.global_position + Vector3(0.0, 0.95, 0.0))
 		var b_norm: Vector3 = hit_norm if hit_norm.length_squared() > 0.01 else (-push_dir.normalized() if push_dir.length_squared() > 0.01 else Vector3.UP)
 		_spawn_blood_burst(b_pos, b_norm, died)
+		var beast_hs: bool = bool(hit_info.get("is_headshot", false))
+		if beast_hs:
+			AudioManager.play_sfx_3d("combat/hit_headshot", b_pos, 0.5, 0.06, 44.0, 0.06)
+			if by_player:
+				AudioManager.play_sfx_2d("combat/hit_headshot", -3.0, 0.05, 0.06)
+		else:
+			AudioManager.play_sfx_3d("combat/hit_flesh", b_pos, -1.5, 0.10, 42.0, 0.06)
 	if died:
 		return
 	var tw := create_tween()
@@ -2324,6 +2306,7 @@ func _launch_projectile(kind: int) -> void:
 	proj.set_meta("stuck", false)
 	proj.set_meta("pickup_id", _weapon_inv_key(kind))
 	projectiles.append(proj)
+	AudioManager.play_sfx_2d("combat/throw_whoosh", -2.0, 0.10, 0.08)
 
 	# Consume 1 ammo from inventory (Spear/Knife can be picked back up where stuck!)
 	var wkey: String = _weapon_inv_key(kind)
@@ -2763,6 +2746,7 @@ func _update_fp_skinning_arms(delta: float) -> void:
 	var cur_slice: int = int(floor(u * 3.0))
 	if cur_slice > skin_slice_count and cur_slice <= 2:
 		skin_slice_count = cur_slice
+		AudioManager.play_sfx_2d("combat/skinning_carve", -2.5, 0.10, 0.16)
 		if carve_fx_particles != null and is_instance_valid(skin_target):
 			carve_fx_particles.global_position = skin_target.global_position + Vector3(0.0, 0.48, 0.0)
 			carve_fx_particles.restart()
@@ -3272,6 +3256,7 @@ func _update_takedown(delta: float) -> void:
 	# Beat 2 (t >= 0.27s): Brutal Stone Knife plunge + silent lethal kill!
 	if not takedown_did_kill and takedown_timer >= 0.27:
 		takedown_did_kill = true
+		AudioManager.play_sfx_2d("combat/takedown_stab", 0.0, 0.06, 0.25)
 		vm_attack_kind = "takedown"
 		vm_attack_dur = 0.34
 		vm_attack_timer = vm_attack_dur
@@ -3412,6 +3397,7 @@ func _physics_process(delta: float) -> void:
 
 	if is_swimming != prev_swimming:
 		if is_swimming:
+			AudioManager.play_sfx_2d("player/water_dive", -2.5, 0.08, 0.30)
 			is_aiming = false
 			throw_pending = false
 			melee_hit_pending = false
@@ -3437,20 +3423,24 @@ func _physics_process(delta: float) -> void:
 
 	var ix: float = 0.0
 	var iz: float = 0.0
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
-		ix -= 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
-		ix += 1.0
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
-		iz -= 1.0
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
-		iz += 1.0
+	if bot_active:
+		ix = clampf(bot_move.x, -1.0, 1.0)
+		iz = clampf(bot_move.y, -1.0, 1.0)
+	else:
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+			ix -= 1.0
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+			ix += 1.0
+		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+			iz -= 1.0
+		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+			iz += 1.0
 
 	var input_vec := Vector2(ix, iz)
 	if input_vec.length() > 1.0:
 		input_vec = input_vec.normalized()
 
-	var want_sprint: bool = (Input.is_key_pressed(KEY_SHIFT) or fast_explore_mode) and input_vec.length() > 0.05 and not is_aiming
+	var want_sprint: bool = ((bot_sprint if bot_active else Input.is_key_pressed(KEY_SHIFT)) or fast_explore_mode) and input_vec.length() > 0.05 and not is_aiming
 	if want_sprint and stance != Stance.STAND:
 		_set_stance(Stance.STAND)
 
@@ -3559,7 +3549,18 @@ func _physics_process(delta: float) -> void:
 		jump_buffered = false
 
 		is_underwater = (water_surface_y > -900.0 and camera.global_position.y < water_surface_y - 0.04)
+		if is_underwater != was_underwater_audio:
+			was_underwater_audio = is_underwater
+			if is_underwater:
+				AudioManager.play_sfx_2d("player/water_dive", -3.0, 0.08, 0.35)
 		var swim_flat_spd: float = Vector2(velocity.x, velocity.z).length()
+		if swim_flat_spd > 0.45:
+			swim_sfx_timer -= delta
+			if swim_sfx_timer <= 0.0:
+				swim_sfx_timer = 0.48 if want_sprint else 0.64
+				AudioManager.play_sfx_2d("player/swim_stroke", -5.0 if is_underwater else -3.5, 0.10, 0.30)
+		else:
+			swim_sfx_timer = minf(swim_sfx_timer, 0.15)
 		_play_anim("Swim_Forward" if swim_flat_spd > 0.45 else "Swim_Idle", false, 0.22)
 
 		if surface_splash_particles != null:
@@ -3581,6 +3582,7 @@ func _physics_process(delta: float) -> void:
 	if surface_splash_particles != null and surface_splash_particles.emitting:
 		surface_splash_particles.emitting = false
 	is_underwater = (water_surface_y > -900.0 and camera.global_position.y < water_surface_y - 0.04)
+	was_underwater_audio = is_underwater
 
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
@@ -3624,6 +3626,7 @@ func _physics_process(delta: float) -> void:
 	var now_on_floor: bool = is_on_floor()
 	if now_on_floor and not was_on_floor:
 		land_dip = 0.14
+		AudioManager.play_sfx_2d("player/jump_land", -3.0 if stance == Stance.STAND else -7.5, 0.08, 0.15)
 		if stance == Stance.STAND:
 			_emit_noise(global_position, 7.5, "footstep_land")
 	was_on_floor = now_on_floor
@@ -3641,14 +3644,18 @@ func _physics_process(delta: float) -> void:
 			if want_sprint:
 				footstep_noise_timer = 0.34
 				_emit_noise(global_position, 11.5, "footstep_sprint")
+				_play_footstep_sfx(-4.5)
 			elif stance == Stance.STAND:
 				footstep_noise_timer = 0.46
 				_emit_noise(global_position, 4.5, "footstep_walk")
+				_play_footstep_sfx(-7.5)
 			elif stance == Stance.CROUCH:
 				footstep_noise_timer = 0.60
 				_emit_noise(global_position, 1.2, "footstep_crouch")
+				_play_footstep_sfx(-12.5)
 			else:
 				footstep_noise_timer = 0.70
+				_play_footstep_sfx(-15.5)
 	else:
 		footstep_noise_timer = minf(footstep_noise_timer, 0.12)
 
@@ -3663,3 +3670,45 @@ func _physics_process(delta: float) -> void:
 			_play_anim(_run_anim() if want_sprint else _walk_anim(), false, 0.14)
 		else:
 			_play_anim(_idle_anim(), false, 0.16)
+
+
+func _detect_footstep_surface() -> String:
+	if water_depth > 0.08:
+		return "water"
+
+	# Raycast directly under feet (only runs on footstep cadence ~2-3Hz -> zero FPS impact!)
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0.0, 0.35, 0.0), global_position - Vector3(0.0, 0.55, 0.0))
+	q.exclude = [get_rid()]
+	var hit := space.intersect_ray(q)
+	var floor_n: Vector3 = get_floor_normal() if is_on_floor() else Vector3.UP
+	var col_names: String = ""
+	if not hit.is_empty():
+		floor_n = (hit.get("normal", floor_n) as Vector3).normalized()
+		var col_obj: Object = hit.get("collider", null)
+		if col_obj is Node:
+			var cur: Node = col_obj as Node
+			for _i in range(4):
+				if cur == null:
+					break
+				col_names += " " + String(cur.name)
+				cur = cur.get_parent()
+
+	# 1. Explicit prop/collider material match (boulders, cave floor, cliffs, ice, ruins, huts)
+	if "Snow" in col_names or "Ice" in col_names or "Glacier" in col_names:
+		return "snow"
+	if "Rock" in col_names or "Boulder" in col_names or "Stone" in col_names or "Cave" in col_names or "Cliff" in col_names or "Obsidian" in col_names or "Basalt" in col_names or "Redrock" in col_names or "Arch" in col_names or "Pillar" in col_names or "Crag" in col_names or "Slab" in col_names or "Mountain" in col_names or "Hut" in col_names or "Wood" in col_names or "Totem" in col_names or "Pyre" in col_names:
+		return "stone"
+
+	# 2. Terrain surface fallback by biome, elevation & rock-slope angle
+	if (global_position.z < -225.0 and global_position.x > -175.0 and global_position.x < 75.0) or Vector2(global_position.x, -global_position.z).length() > 365.0:
+		return "snow"
+	if floor_n.y < 0.89 or global_position.y > 44.0 or global_position.distance_squared_to(Vector3(-278.8, 55.6, 59.3)) < 22.0 * 22.0 or (global_position.x > 105.0 and absf(global_position.z) > 55.0):
+		return "stone"
+	return "grass"
+
+
+func _play_footstep_sfx(vol_db: float) -> void:
+	var surf: String = _detect_footstep_surface()
+	var step_id: String = "player/step_" + surf
+	AudioManager.play_sfx_2d(step_id, vol_db, 0.11, 0.16)

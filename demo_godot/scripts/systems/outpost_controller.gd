@@ -35,6 +35,9 @@ var main: Node3D = null
 var player: CharacterBody3D = null
 var game_flow: Node = null
 var campfire_entry: Dictionary = {}
+var outpost_corridor_waypoints: Array = []
+var outpost_corridor_mouth: Vector3 = Vector3.ZERO
+var outpost_corridor_exit_dir: Vector2 = Vector2(0.593, 0.805)
 
 
 func setup(cfg: Dictionary) -> void:
@@ -49,6 +52,9 @@ func setup(cfg: Dictionary) -> void:
 	detect_radius = float(cfg.get("detect_radius", 115.0))
 	campfire_pos = cfg.get("campfire_pos", center_pos)
 	checkpoint_pos = cfg.get("checkpoint_pos", campfire_pos + Vector3(2.4, 0.2, 2.0))
+	outpost_corridor_waypoints = cfg.get("corridor_waypoints", [])
+	outpost_corridor_mouth = cfg.get("corridor_mouth", Vector3.ZERO)
+	outpost_corridor_exit_dir = cfg.get("corridor_exit_dir", Vector2(0.593, 0.805))
 	if cfg.has("rewards"):
 		rewards = cfg["rewards"]
 
@@ -118,14 +124,14 @@ func _spawn_squad(squad_specs: Array) -> void:
 			"outpost": self,
 			"enemy_class": eclass,
 			"weapon_kind": int(spec.get("weapon_kind", 0)),
-			"display_name": String(spec.get("display_name", "Udam Tanker" if eclass == "tanker" else "Udam Raider")),
+			"display_name": String(spec.get("display_name", "Krok Tanker" if eclass == "tanker" else "Krok Raider")),
 			"model_path": String(spec.get("model_path", "res://assets/characters/enemy_tanker_animated.glb" if eclass == "tanker" else "res://assets/characters/enemy_warrior_animated.glb")),
 			"weapon_path": String(spec.get("weapon_path", "res://assets/weapons/weapon_heavy_club.glb" if eclass == "tanker" else "res://assets/weapons/weapon_stone_spear.glb")),
 			"visual_scale": float(spec.get("visual_scale", 1.16 if eclass == "tanker" else 1.0)),
 			"max_hp": float(spec.get("max_hp", 185.0 if eclass == "tanker" else 85.0)),
 			"is_elite_tanker": bool(spec.get("is_elite_tanker", false)),
 			"is_boss": bool(spec.get("is_boss", false)),
-			"boss_title": String(spec.get("boss_title", "ULL — ICE CAVE WARLORD")),
+			"boss_title": String(spec.get("boss_title", "KRAVN — ICE CAVE WARLORD")),
 			"can_carry_torch": bool(spec.get("can_carry_torch", (idx % 2 == 0))) and (eclass == "warrior"),
 			"home_pos": home_v,
 			"home_yaw": deg_to_rad(float(spec.get("yaw_deg", 0.0))),
@@ -135,12 +141,17 @@ func _spawn_squad(squad_specs: Array) -> void:
 			cfg_dict["boss_cave_origin"] = spec["boss_cave_origin"]
 		if spec.has("boss_cave_mouth"):
 			cfg_dict["boss_cave_mouth"] = spec["boss_cave_mouth"]
+		elif outpost_corridor_mouth != Vector3.ZERO:
+			cfg_dict["boss_cave_mouth"] = outpost_corridor_mouth
 		if spec.has("boss_cave_exit_dir"):
 			cfg_dict["boss_cave_exit_dir"] = spec["boss_cave_exit_dir"]
-		if spec.has("boss_corridor_waypoints"):
+		elif not outpost_corridor_waypoints.is_empty():
+			cfg_dict["boss_cave_exit_dir"] = outpost_corridor_exit_dir
+		var raw_cw_src: Array = spec["boss_corridor_waypoints"] if spec.has("boss_corridor_waypoints") else outpost_corridor_waypoints
+		if not raw_cw_src.is_empty():
 			var cw3: Array[Vector3] = []
 			var prev_y: float = gy
-			for cw in (spec["boss_corridor_waypoints"] as Array):
+			for cw in raw_cw_src:
 				if cw is Vector2:
 					var c2: Vector2 = cw
 					var cgy: float = float(main.call("_mob_ground_height_at", c2.x, c2.y, prev_y)) if main != null else prev_y
@@ -163,6 +174,18 @@ func _spawn_squad(squad_specs: Array) -> void:
 		enemies.append(enemy)
 		total_enemies += 1
 		alive_enemies += 1
+
+	# Prevent Boss Kravn & Heavy Juggernauts from physically jamming each other inside narrow Ice Cave corridors
+	# (soft steering separation still keeps them cleanly spaced apart visually!).
+	if not outpost_corridor_waypoints.is_empty():
+		for i in range(enemies.size()):
+			var ea := enemies[i] as PhysicsBody3D
+			if ea == null:
+				continue
+			for j in range(i + 1, enemies.size()):
+				var eb := enemies[j] as PhysicsBody3D
+				if eb != null:
+					ea.add_collision_exception_with(eb)
 
 
 func _set_state(new_state: int) -> void:
@@ -192,7 +215,7 @@ func _on_enemy_died(_enemy: Node) -> void:
 		if game_flow != null and game_flow.has_method("clear_ghost_combat_if_safe"):
 			game_flow.call("clear_ghost_combat_if_safe")
 		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "%s CLEARED — LIGHT THE BONFIRE [E]" % display_name.to_upper(), Color(1.0, 0.88, 0.42))
+			main.call("show_toast", "%s CLEARED — PRESS E AT BONFIRE" % display_name.to_upper(), Color(1.0, 0.88, 0.42))
 
 
 func _process(delta: float) -> void:
@@ -236,13 +259,13 @@ func get_campfire_interact_info(ppos: Vector3) -> Dictionary:
 		return {
 			"kind": "campfire_capture",
 			"outpost": self,
-			"label": "[E] Light Bonfire to Claim %s" % display_name,
+			"label": "E  Light Bonfire to Claim %s" % display_name,
 		}
 	elif state in [State.HOSTILE, State.ALERTED]:
 		return {
 			"kind": "campfire_locked",
 			"outpost": self,
-			"label": "%d Udam Remaining — Clear Outpost First" % alive_enemies,
+			"label": "%d Krok Remaining — Clear Outpost First" % alive_enemies,
 		}
 	return {}
 
@@ -255,6 +278,8 @@ func try_light_and_capture(p_player: CharacterBody3D) -> bool:
 	if not campfire_entry.is_empty() and game_flow != null:
 		campfire_entry["is_friendly"] = true
 		game_flow.call("set_campfire_lit", campfire_entry, true)
+	AudioManager.play_sfx_2d("ui/ui_campfire_light", 0.0, 0.05, 0.5)
+	AudioManager.play_music_stinger("music/mus_outpost_captured", -1.0)
 
 	if p_player != null:
 		for item_id in rewards.keys():
@@ -266,10 +291,31 @@ func try_light_and_capture(p_player: CharacterBody3D) -> bool:
 		game_flow.call("clear_ghost_combat_if_safe")
 
 	if main != null and main.has_method("show_toast"):
-		main.call("show_toast", "%s CLAIMED — PRESS [E] TO REST" % display_name.to_upper(), Color(0.58, 0.98, 0.56))
+		main.call("show_toast", "%s CLAIMED — PRESS E TO REST" % display_name.to_upper(), Color(0.58, 0.98, 0.56))
 
 	outpost_captured.emit(self)
 	return true
+
+
+func restore_captured_state() -> void:
+	# Silently restore CAPTURED state when loading a saved game (no duplicate rewards/toasts)
+	_set_state(State.CAPTURED)
+	alive_enemies = 0
+	for e in enemies:
+		if not is_instance_valid(e):
+			continue
+		e.set_meta("is_dead", true)
+		e.set("hp", 0.0)
+		e.set("state", 9) # State.DEAD
+		e.visible = false
+		e.set_physics_process(false)
+		if game_flow != null and game_flow.has_method("unregister_enemy"):
+			game_flow.call("unregister_enemy", e)
+	if not campfire_entry.is_empty() and game_flow != null:
+		campfire_entry["is_friendly"] = true
+		game_flow.call("set_campfire_lit", campfire_entry, true)
+	if game_flow != null and game_flow.has_method("notify_outpost_captured"):
+		game_flow.call("notify_outpost_captured", self)
 
 
 func respawn_at_dawn_if_uncaptured(player_pos: Vector3) -> int:
@@ -329,7 +375,7 @@ func get_hud_status() -> Dictionary:
 			}
 		State.ALERTED:
 			return {
-				"title": "%s  ALERTED (%d/%d)" % [display_name.to_upper(), killed, total_enemies],
+				"title": "%s  ALERTED · %d/%d" % [display_name.to_upper(), killed, total_enemies],
 				"sub": "",
 				"color": Color(1.0, 0.40, 0.28),
 			}

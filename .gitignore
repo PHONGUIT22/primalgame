@@ -18,6 +18,7 @@ _verify_*.gd
 _probe_*.gd
 *.log
 *.tmp
+*.avi
 
 # OS files
 Thumbs.db
