@@ -20,6 +20,7 @@ const ControlsGuideScript := preload("res://scripts/ui/controls_guide.gd")
 const GameMenuScript := preload("res://scripts/ui/game_menu.gd")
 const TrailerDirectorScript := preload("res://scripts/systems/trailer_director.gd")
 const MarketingTrailerScript := preload("res://scripts/systems/marketing_trailer_director.gd")
+const EndingCutsceneScript := preload("res://scripts/systems/ending_cutscene_director.gd")
 const BotGameplayRecorderScript := preload("res://scripts/systems/bot_gameplay_recorder.gd")
 const AnimSmoother := preload("res://scripts/systems/anim_smoother.gd")
 
@@ -117,6 +118,9 @@ var world_map: CanvasLayer = null
 var controls_guide: CanvasLayer = null
 var game_menu: CanvasLayer = null
 var trailer_director: Node = null
+var ending_director: Node = null
+var ending_pending_timer: float = -1.0
+var ending_pending_boss_pos: Vector3 = Vector3.ZERO
 var marketing_director: Node = null
 var final_boss_node: Node3D = null
 
@@ -907,12 +911,37 @@ func _register_zone_node(zone_root: Node) -> void:
 				var par_n: String = String(sb.get_parent().name) if sb.get_parent() != null else ""
 				var gp_n: String = String(sb.get_parent().get_parent().name) if (sb.get_parent() != null and sb.get_parent().get_parent() != null) else ""
 				var tag_s: String = par_n + "/" + gp_n
-				# Move jagged concave Ice Cave clutter AND overhanging canyon wall teeth onto Layer 2
-				# (Player still collides 100% solidly via mask 1|2, while Boss Kravn & Heavy Juggernauts
-				# on mask 1 glide smoothly down the snow corridor guided by corridor_waypoints — zero snags!).
-				if ("Stag" in tag_s) or ("Boulder" in tag_s) or ("Spire" in tag_s) or ("SnowPine" in tag_s) or ("Campfire" in tag_s) or ("CanyonWall" in tag_s) or ("Gate_Flank" in tag_s):
-					sb.collision_layer = 2
+				# Replace ALL jagged concave trimesh wall & tucked-clutter colliders inside Glacier Canyon
+				# with the unified, ground-anchored smooth Layer-1 BossCaveCollisionSeal envelope!
+				# This guarantees IDENTICAL smooth collision for Player, Boss Kravn, Juggernauts & projectiles
+				# (zero Layer-1 vs Layer-2 wall-phasing, zero V-pocket traps, zero snagging!).
+				# Only Glacier_Ice_Cave_Main (smooth floor/roof), Glacier_Arch_Gate_Main (archway),
+				# and outer approach boulders/spires outside the gate keep their native Layer-1 colliders.
+				var disable_jagged_col: bool = (
+					("CanyonWall" in tag_s)
+					or ("Gate_Flank" in tag_s)
+					or ("Basin_Wall" in tag_s)
+					or ("Basin_SeamPlug" in tag_s)
+					or ("Corridor_Boulder" in tag_s)
+					or ("Corridor_Spire" in tag_s)
+					or ("Cave_Guard_Spire" in tag_s)
+					or ("Transition_IceBoulder_05" in tag_s)
+					or ("Transition_IceBoulder_06" in tag_s)
+					or ("Transition_IceBoulder_07" in tag_s)
+					or ("Hero_Stag_Remains_Vista" in tag_s)
+					or ("SnowPine" in tag_s)
+					or ("IceCave_Campfire" in tag_s)
+				)
+				if disable_jagged_col:
+					sb.collision_layer = 0
+					sb.collision_mask = 0
+					for csh in sb.get_children():
+						if csh is CollisionShape3D:
+							(csh as CollisionShape3D).disabled = true
 					zone_clutter_layer2 += 1
+				else:
+					sb.collision_layer = 1
+					sb.collision_mask = 1
 		elif n is OmniLight3D and ("Hearth" in String(n.name) or "Fire" in String(n.name)):
 			var ol := n as OmniLight3D
 			ol.shadow_enabled = false
@@ -934,7 +963,131 @@ func _register_zone_node(zone_root: Node) -> void:
 				var zc: Vector3 = zx * za.get_center()
 				var zrad: float = maxf(zws.x, zws.z) * 0.52 + (1.25 if ("Hut" in zmname or "Tent" in zmname) else 0.90)
 				camp_obstacles.append(Vector3(zc.x, zc.z, zrad))
+	if is_glacier_zone:
+		_build_boss_cave_collision_seal(zone_root)
 	print("ZONE READY [", zone_root.name, "]: static_colliders=", zone_col_bodies, " clutter_layer2=", zone_clutter_layer2, " grass_exclusions=", zone_grass_exclusions.size())
+
+
+func _add_ice_barrier_segment(parent: Node3D, bname: String, a_xz: Vector2, b_xz: Vector2, thickness: float = 3.0) -> void:
+	var flat: Vector2 = b_xz - a_xz
+	var seg_len: float = flat.length()
+	if seg_len < 0.35:
+		return
+	# Sample BaseTerrain-only heightmap along 5 points (NEVER raycast Layer-1 arch/cave roofs!)
+	# so every barrier ALWAYS sinks 8m below the lowest ground point and rises 26m above the highest.
+	var min_gy: float = INF
+	var max_gy: float = -INF
+	for k in range(5):
+		var u: float = float(k) * 0.25
+		var sx: float = lerpf(a_xz.x, b_xz.x, u)
+		var sz: float = lerpf(a_xz.y, b_xz.y, u)
+		var gy: float = sample_terrain_height_fast(sx, sz, 40.0)
+		min_gy = minf(min_gy, gy)
+		max_gy = maxf(max_gy, gy)
+	if min_gy >= 9999.0 or max_gy <= -9999.0:
+		min_gy = 28.0
+		max_gy = 50.0
+	var y_bot: float = min_gy - 8.0
+	var y_top: float = max_gy + 26.0
+	var box_h: float = maxf(y_top - y_bot, 34.0)
+	var mid_x: float = (a_xz.x + b_xz.x) * 0.5
+	var mid_z: float = (a_xz.y + b_xz.y) * 0.5
+
+	var sb := StaticBody3D.new()
+	sb.name = bname
+	sb.collision_layer = 1
+	sb.collision_mask = 1
+	sb.position = Vector3(mid_x, (y_bot + y_top) * 0.5, mid_z)
+	sb.rotation.y = atan2(flat.x, flat.y)
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	# Generous +1.6m end overlap seals every corner joint watertight!
+	box.size = Vector3(thickness, box_h, seg_len + 1.6)
+	cs.shape = box
+	sb.add_child(cs)
+	parent.add_child(sb)
+
+
+func _add_ice_floor_safety_slab(parent: Node3D, sname: String, a_xz: Vector2, b_xz: Vector2, width: float = 12.5) -> void:
+	# Smooth inclined Layer-1 safety floor slab seated 0.55m below the BaseTerrain snow centerline
+	# (uses sample_terrain_height_fast so Arch Gate & Ice Cave roofs can NEVER tilt a slab upward!).
+	var flat: Vector2 = b_xz - a_xz
+	var seg_len: float = flat.length()
+	if seg_len < 0.5:
+		return
+	var ya: float = sample_terrain_height_fast(a_xz.x, a_xz.y, 40.0) - 0.55
+	var yb: float = sample_terrain_height_fast(b_xz.x, b_xz.y, 40.0) - 0.55
+	var p_a := Vector3(a_xz.x, ya, a_xz.y)
+	var p_b := Vector3(b_xz.x, yb, b_xz.y)
+	var span: Vector3 = p_b - p_a
+	var full_len: float = span.length()
+	var fwd: Vector3 = span / maxf(full_len, 0.001)
+	var right: Vector3 = Vector3.UP.cross(fwd).normalized()
+	var up: Vector3 = fwd.cross(right).normalized()
+
+	var sb := StaticBody3D.new()
+	sb.name = sname
+	sb.collision_layer = 1
+	sb.collision_mask = 1
+	var mid: Vector3 = (p_a + p_b) * 0.5 - up * 0.60
+	sb.transform = Transform3D(Basis(right, up, fwd), mid)
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(width, 1.2, full_len + 1.4)
+	cs.shape = box
+	sb.add_child(cs)
+	parent.add_child(sb)
+
+
+func _build_boss_cave_collision_seal(zone_root: Node) -> void:
+	# Unified, watertight, ground-anchored Layer-1 smooth BoxShape3D containment envelope
+	# hugging the EXACT flat-ground snow edge of Boss Kravn's Ice Cave, Frozen Basin,
+	# Glacier Canyon corridor, and Glacier_Arch_Gate_Main + Gate_Flank wings.
+	# Completely seals off the steep -6m..-9m outer terrain drop-off trenches!
+	var seal_root := Node3D.new()
+	seal_root.name = "BossCaveCollisionSeal"
+	zone_root.add_child(seal_root)
+
+	# 1. Ice Cave rear wall (45-deg chamfered corners behind Boss Kravn -> zero rear pinch traps!)
+	_add_ice_barrier_segment(seal_root, "Seal_Cave_Back", Vector2(-124.02, -401.90), Vector2(-120.58, -406.28), 3.0)
+
+	# 2. Continuous SW flat-ground containment wall: Cave -> Basin -> Corridor -> Arch Gate SW leg
+	_add_ice_barrier_segment(seal_root, "Seal_SW_0", Vector2(-124.32, -400.74), Vector2(-123.63, -396.37), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_1", Vector2(-123.15, -395.49), Vector2(-110.37, -383.97), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_2", Vector2(-110.31, -383.92), Vector2(-97.75, -373.69), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_3", Vector2(-97.68, -373.64), Vector2(-78.96, -360.12), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_4", Vector2(-79.07, -360.20), Vector2(-54.72, -338.97), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_5", Vector2(-54.80, -339.04), Vector2(-28.97, -313.21), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_6", Vector2(-29.01, -313.26), Vector2(-9.20, -291.79), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_7", Vector2(-9.33, -291.94), Vector2(-4.40, -284.94), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_8", Vector2(-4.49, -285.08), Vector2(2.21, -272.96), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_SW_9", Vector2(2.31, -272.79), Vector2(8.42, -264.51), 3.0)
+
+	# 3. Continuous NE flat-ground containment wall: Cave -> Basin -> Corridor -> Arch Gate NE leg
+	_add_ice_barrier_segment(seal_root, "Seal_NE_0", Vector2(-119.52, -406.85), Vector2(-115.11, -407.22), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_1", Vector2(-114.14, -406.96), Vector2(-99.92, -397.27), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_2", Vector2(-99.95, -397.28), Vector2(-86.38, -388.40), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_3", Vector2(-86.16, -388.22), Vector2(-69.01, -371.59), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_4", Vector2(-69.02, -371.60), Vector2(-45.23, -348.99), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_5", Vector2(-45.20, -348.96), Vector2(-19.03, -322.79), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_6", Vector2(-18.97, -322.72), Vector2(0.99, -300.00), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_7", Vector2(1.14, -299.81), Vector2(6.30, -291.59), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_8", Vector2(6.22, -291.70), Vector2(14.09, -281.51), 3.0)
+	_add_ice_barrier_segment(seal_root, "Seal_NE_9", Vector2(14.11, -281.49), Vector2(20.22, -273.20), 3.0)
+
+	# 4. Outer Gate Flank wing barriers sealing both sides of Glacier_Arch_Gate_Main
+	_add_ice_barrier_segment(seal_root, "Seal_Flank_SW_0", Vector2(9.62, -265.40), Vector2(-2.50, -261.00), 3.6)
+	_add_ice_barrier_segment(seal_root, "Seal_Flank_SW_1", Vector2(-2.50, -261.00), Vector2(-15.00, -249.00), 3.6)
+	_add_ice_barrier_segment(seal_root, "Seal_Flank_NE_0", Vector2(19.01, -272.31), Vector2(27.00, -282.50), 3.6)
+	_add_ice_barrier_segment(seal_root, "Seal_Flank_NE_1", Vector2(27.00, -282.50), Vector2(42.00, -288.00), 3.6)
+
+	# 5. Smooth floor safety deck bridging any minor snow-edge dips along the corridor
+	_add_ice_floor_safety_slab(seal_root, "FloorDeck_0", Vector2(-105.0, -390.5), Vector2(-92.0, -381.0), 17.0)
+	_add_ice_floor_safety_slab(seal_root, "FloorDeck_1", Vector2(-92.0, -381.0), Vector2(-74.0, -366.0), 16.0)
+	_add_ice_floor_safety_slab(seal_root, "FloorDeck_2", Vector2(-74.0, -366.0), Vector2(-50.0, -344.0), 13.0)
+	_add_ice_floor_safety_slab(seal_root, "FloorDeck_3", Vector2(-50.0, -344.0), Vector2(-24.0, -318.0), 12.5)
+	_add_ice_floor_safety_slab(seal_root, "FloorDeck_4", Vector2(-24.0, -318.0), Vector2(-4.0, -296.0), 12.0)
+	_add_ice_floor_safety_slab(seal_root, "FloorDeck_5", Vector2(-4.0, -296.0), Vector2(11.2, -273.1), 11.5)
 
 
 func _on_zone_area_entered(body: Node3D, area: Area3D) -> void:
@@ -2162,6 +2315,7 @@ func _spawn_single_mob(path: String, pos2: Vector2, yaw_deg: float, display_name
 	if ap != null:
 		var mob_loops: Array[String] = ["Idle", "Walk", "Run", "Graze"]
 		AnimSmoother.smooth_looping_animations(ap, mob_loops, 2)
+		AnimSmoother.prepare_death_animation(ap, 0.38 if species == "goat" else 0.28)
 		for on in ["Attack", "Charge", "Death", "Pounce_Neck", "Mount_Bite"]:
 			if ap.has_animation(on):
 				ap.get_animation(on).loop_mode = Animation.LOOP_NONE
@@ -2662,6 +2816,7 @@ func _init_gameplay_systems() -> void:
 		"corridor_mouth": Vector3(11.203, 29.780, -273.082),
 		"corridor_exit_dir": Vector2(0.593, 0.805),
 		"corridor_waypoints": [
+			Vector2(-118.0, -400.8),
 			Vector2(-112.0, -396.0),
 			Vector2(-105.0, -390.5),
 			Vector2(-92.0, -381.0),
@@ -2723,8 +2878,8 @@ func _init_gameplay_systems() -> void:
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
 				"visual_scale": 1.26, "max_hp": 320.0,
-				"pos": Vector2(-86.0, -380.0), "ref_y": 45.5, "yaw_deg": 128.0,
-				"patrol": [Vector2(-80.0, -377.0), Vector2(-93.0, -382.0), Vector2(-86.0, -368.0)],
+				"pos": Vector2(-86.0, -376.5), "ref_y": 45.5, "yaw_deg": 128.0,
+				"patrol": [Vector2(-80.0, -372.0), Vector2(-93.0, -382.0), Vector2(-87.0, -375.5)],
 			},
 			{
 				"enemy_class": "tanker", "weapon_kind": 2, "is_elite_tanker": true,
@@ -2741,12 +2896,13 @@ func _init_gameplay_systems() -> void:
 				"boss_title": "KRAVN — ICE CAVE WARLORD",
 				"model_path": "res://assets/characters/enemy_tanker_animated.glb",
 				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb",
-				"visual_scale": 1.44, "max_hp": 1200.0,
+				"visual_scale": 1.44, "max_hp": 1900.0,
 				"skip_obstacle_push": true,
 				"boss_cave_origin": Vector3(-112.0, 48.5, -396.0),
 				"boss_cave_mouth": Vector3(11.203, 29.780, -273.082),
 				"boss_cave_exit_dir": Vector2(0.593, 0.805),
 				"boss_corridor_waypoints": [
+					Vector2(-118.0, -400.8),
 					Vector2(-112.0, -396.0),
 					Vector2(-105.0, -390.5),
 					Vector2(-92.0, -381.0),
@@ -2757,7 +2913,7 @@ func _init_gameplay_systems() -> void:
 					Vector2(11.2, -273.1),
 				],
 				"pos": Vector2(-116.5, -400.5), "ref_y": 48.7, "yaw_deg": 135.0,
-				"patrol": [Vector2(-116.5, -400.5), Vector2(-108.0, -394.5), Vector2(-118.0, -396.0)],
+				"patrol": [Vector2(-116.5, -400.5), Vector2(-108.0, -394.5), Vector2(-114.0, -397.5)],
 			},
 		],
 	})
@@ -3080,7 +3236,7 @@ func _build_hud() -> void:
 	fc_boss_bar.name = "FarCryBossBar"
 	fc_boss_bar.set_script(FarCryBossBarScript)
 	fc_boss_bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	fc_boss_bar.position = Vector2(-270, 14)
+	fc_boss_bar.position = Vector2(-280, 14)
 	canvas.add_child(fc_boss_bar)
 
 	# Dynamic First-Person aiming crosshair (tightens & turns amber-gold while Right-Click aiming!)
@@ -4720,8 +4876,15 @@ func _process(delta: float) -> void:
 			var wave: float = 0.88 + 0.09 * sin(fire_time * 7.4 + ph) + 0.05 * sin(fire_time * 16.8 + ph * 2.1) + 0.03 * cos(fire_time * 27.3 + ph)
 			ol.light_energy = float(fl["base_energy"]) * wave * night_fire_boost
 			ol.omni_range = float(fl.get("base_range", 24.0)) * night_range_boost
-	if (trailer_director != null and bool(trailer_director.call("is_playing"))) or (marketing_director != null and bool(marketing_director.call("is_playing"))):
+	if (trailer_director != null and bool(trailer_director.call("is_playing"))) or (marketing_director != null and bool(marketing_director.call("is_playing"))) or (ending_director != null and bool(ending_director.call("is_playing"))):
 		return
+	if ending_pending_timer > 0.0:
+		ending_pending_timer -= delta
+		if ending_pending_timer <= 0.0 and player != null and not bool(player.get("is_dead")):
+			ending_pending_timer = -1.0
+			if ending_director != null and ending_director.has_method("start_cutscene"):
+				ending_director.call("start_cutscene", ending_pending_boss_pos)
+			return
 	if player == null:
 		return
 	var p: Vector3 = player.global_position
@@ -4803,7 +4966,7 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if (trailer_director != null and bool(trailer_director.call("is_playing"))) or (marketing_director != null and bool(marketing_director.call("is_playing"))):
+	if (trailer_director != null and bool(trailer_director.call("is_playing"))) or (marketing_director != null and bool(marketing_director.call("is_playing"))) or (ending_director != null and bool(ending_director.call("is_playing"))):
 		return
 	if player == null:
 		return
@@ -4835,6 +4998,11 @@ func _init_game_menu() -> void:
 	trailer_director.set_script(TrailerDirectorScript)
 	add_child(trailer_director)
 	trailer_director.call("setup", self, player, game_flow, hud_canvas, game_menu)
+
+	ending_director = Node.new()
+	ending_director.set_script(EndingCutsceneScript)
+	add_child(ending_director)
+	ending_director.call("setup", self, player, game_flow, hud_canvas)
 
 	var cmd_all: PackedStringArray = OS.get_cmdline_args()
 	var cmd_usr: PackedStringArray = OS.get_cmdline_user_args()
@@ -4887,11 +5055,25 @@ func start_intro_trailer(mode: String = "new_game") -> void:
 		trailer_director.call("start_trailer", mode)
 
 
+func on_boss_defeated(boss_pos: Vector3 = Vector3.ZERO) -> void:
+	if ending_director != null and bool(ending_director.call("has_played")):
+		return
+	ending_pending_boss_pos = boss_pos
+	ending_pending_timer = 1.65
+
+
+func start_ending_cutscene(boss_pos: Vector3 = Vector3.ZERO) -> void:
+	if ending_director != null and ending_director.has_method("start_cutscene"):
+		ending_director.call("start_cutscene", boss_pos)
+
+
 func _input(event: InputEvent) -> void:
 	# Intercept [Tab] / [Q] BEFORE Godot's GUI focus traversal (ui_focus_next) can swallow Tab
 	# after clicking Hunter Gear upgrade/armor buttons!
 	if event is InputEventKey and event.pressed and not event.echo:
 		if trailer_director != null and bool(trailer_director.call("is_playing")):
+			return
+		if ending_director != null and bool(ending_director.call("is_playing")):
 			return
 		if game_menu != null and bool(game_menu.call("is_menu_open")):
 			return
@@ -4936,6 +5118,8 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if trailer_director != null and bool(trailer_director.call("is_playing")):
+			return
+		if ending_director != null and bool(ending_director.call("is_playing")):
 			return
 		if game_flow != null and game_flow.has_method("is_resting") and bool(game_flow.call("is_resting")):
 			game_flow.call("handle_rest_key", event.keycode)

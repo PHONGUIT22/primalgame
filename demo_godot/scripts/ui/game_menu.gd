@@ -22,11 +22,25 @@ var has_started_once: bool = false
 var in_options: bool = false
 
 var root_ctrl: Control = null
+var dim_rect: ColorRect = null
+var dim_mat: ShaderMaterial = null
+var title_fade_rect: ColorRect = null
 var main_box: VBoxContainer = null
 var options_box: VBoxContainer = null
 var title_lbl: Label = null
 var subtitle_lbl: Label = null
 var status_lbl: Label = null
+
+# Dynamic Title Screen Scenic Map Flythrough Camera
+const TITLE_SHOT_DURATION := 9.5
+const TITLE_FADE_TIME := 0.72
+var title_cam: Camera3D = null
+var title_fly_active: bool = false
+var title_fly_time: float = 0.0
+var title_vfx_lod_cd: float = 0.0
+var title_saved_tod: float = 8.5
+var title_has_saved_tod: bool = false
+var title_shots: Array[Dictionary] = []
 
 var btn_continue: Button = null
 var btn_new_game: Button = null
@@ -139,11 +153,44 @@ func _build_ui() -> void:
 	root_ctrl.visible = false
 	add_child(root_ctrl)
 
-	var dim := ColorRect.new()
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.03, 0.025, 0.02, 0.64)
-	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root_ctrl.add_child(dim)
+	# Shot transition fade layer (sits BEHIND menu UI, dims only the 3D scene between scenic cuts!)
+	title_fade_rect = ColorRect.new()
+	title_fade_rect.name = "TitleShotFade"
+	title_fade_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	title_fade_rect.color = Color(0.01, 0.01, 0.01, 0.0)
+	title_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_ctrl.add_child(title_fade_rect)
+
+	dim_rect = ColorRect.new()
+	dim_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var dim_sh := Shader.new()
+	dim_sh.code = """shader_type canvas_item;
+uniform float overlay_strength = 1.0;
+float hash21(vec2 p) {
+	p = fract(p * vec2(127.1, 311.7));
+	p += dot(p, p + 34.53);
+	return fract(p.x * p.y);
+}
+void fragment() {
+	vec2 p = UV - vec2(0.5);
+	float vig = smoothstep(0.14, 0.88, length(p * vec2(1.15, 1.25)));
+	float center_read = exp(-dot(p * vec2(2.1, 1.7), p * vec2(2.1, 1.7))) * 0.28;
+	vec3 col = mix(vec3(0.06, 0.048, 0.034), vec3(0.012, 0.010, 0.008), vig);
+	float bot_glow = pow(clamp(UV.y, 0.0, 1.0), 3.2) * 0.14 * overlay_strength;
+	col += vec3(0.30, 0.15, 0.05) * bot_glow;
+	col += (hash21(floor(FRAGCOORD.xy * 0.5)) - 0.5) * 0.014;
+	float pause_a = mix(0.56, 0.90, vig);
+	float title_a = clamp(mix(0.08, 0.56, vig) + center_read, 0.0, 0.64);
+	COLOR = vec4(col, mix(title_a, pause_a, overlay_strength));
+}
+"""
+	dim_mat = ShaderMaterial.new()
+	dim_mat.shader = dim_sh
+	dim_mat.set_shader_parameter("overlay_strength", 1.0)
+	dim_rect.color = Color.WHITE
+	dim_rect.material = dim_mat
+	dim_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_ctrl.add_child(dim_rect)
 
 	var center_vb := VBoxContainer.new()
 	center_vb.set_anchors_preset(Control.PRESET_CENTER)
@@ -279,6 +326,13 @@ func open_menu(title_mode: bool = false) -> void:
 
 	_sync_option_sliders()
 
+	if dim_mat != null:
+		dim_mat.set_shader_parameter("overlay_strength", 0.0 if title_mode else 1.0)
+	if title_mode:
+		_start_title_flythrough()
+	else:
+		_stop_title_flythrough()
+
 	if player != null:
 		player.set("is_aiming", false)
 		player.set("mouse_locked", false)
@@ -288,6 +342,7 @@ func open_menu(title_mode: bool = false) -> void:
 
 
 func close_menu(lock_mouse: bool = true) -> void:
+	_stop_title_flythrough()
 	is_open = false
 	in_options = false
 	has_started_once = true
@@ -299,6 +354,179 @@ func close_menu(lock_mouse: bool = true) -> void:
 	if player != null and lock_mouse and bool(player.get("is_first_person")):
 		player.set("mouse_locked", true)
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+
+
+# ==============================================================================
+# DYNAMIC SCENIC MAP FLYTHROUGH (TITLE SCREEN BACKGROUND)
+# ==============================================================================
+
+func _ground_y_safe(x: float, z: float, fallback: float = 25.0) -> float:
+	if main != null and main.has_method("_ground_height_at"):
+		return float(main.call("_ground_height_at", x, z, fallback))
+	return fallback
+
+
+func _init_title_shots() -> void:
+	if not title_shots.is_empty():
+		return
+	# 5 sweeping aerial vistas across Oros Valley's iconic biomes (always clear above terrain!)
+	title_shots = [
+		{
+			# 1. Central Oros Valley, Kargor Lake & Island Panorama
+			"from": Vector3(-76.0, 46.0, 56.0),
+			"to": Vector3(36.0, 41.0, 38.0),
+			"look_from": Vector3(-10.0, 17.0, -24.0),
+			"look_to": Vector3(6.0, 21.0, -52.0),
+			"fov_from": 56.0, "fov_to": 52.0,
+			"min_clear": 12.0,
+		},
+		{
+			# 2. Kargor Central Village, Mammoth Bone Huts & Bonfire Hearth
+			"from": Vector3(72.0, 40.0, 102.0),
+			"to": Vector3(144.0, 37.0, 96.0),
+			"look_from": Vector3(110.0, 28.0, 68.0),
+			"look_to": Vector3(106.0, 27.0, 64.0),
+			"fov_from": 52.0, "fov_to": 48.0,
+			"min_clear": 8.0,
+		},
+		{
+			# 3. North Glacier Canyon — Towering Ice Arch Chokepoint & Cathedral Cliffs
+			"from": Vector3(34.0, 41.0, -224.0),
+			"to": Vector3(16.0, 37.0, -254.0),
+			"look_from": Vector3(-4.0, 40.0, -298.0),
+			"look_to": Vector3(-18.0, 42.0, -316.0),
+			"fov_from": 54.0, "fov_to": 50.0,
+			"min_clear": 7.5,
+		},
+		{
+			# 4. East Geothermal Hot Springs & Volcanic Ridge
+			"from": Vector3(216.0, 52.0, -56.0),
+			"to": Vector3(294.0, 49.0, -64.0),
+			"look_from": Vector3(265.0, 31.0, -102.0),
+			"look_to": Vector3(268.0, 32.0, -110.0),
+			"fov_from": 54.0, "fov_to": 51.0,
+			"min_clear": 10.0,
+		},
+		{
+			# 5. Frozen Basin Amphitheater & Glowing Ice Cave Citadel
+			"from": Vector3(-66.0, 58.0, -356.0),
+			"to": Vector3(-86.0, 53.5, -372.0),
+			"look_from": Vector3(-112.0, 50.5, -396.0),
+			"look_to": Vector3(-113.5, 49.5, -397.0),
+			"fov_from": 52.0, "fov_to": 48.0,
+			"min_clear": 6.5,
+		},
+	]
+
+
+func _start_title_flythrough() -> void:
+	if main == null:
+		return
+	_init_title_shots()
+	if not title_has_saved_tod:
+		title_saved_tod = float(main.get("time_of_day"))
+		title_has_saved_tod = true
+	# Crisp golden morning sunlight so all 5 valley biomes pop with dramatic depth!
+	main.set("time_of_day", 9.2)
+
+	if title_cam == null or not is_instance_valid(title_cam):
+		title_cam = Camera3D.new()
+		title_cam.name = "TitleFlythroughCamera"
+		title_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		title_cam.fov = 54.0
+		title_cam.near = 0.15
+		title_cam.far = 5500.0
+		main.add_child(title_cam)
+
+	title_fly_active = true
+	title_fly_time = 0.0
+	title_vfx_lod_cd = 0.0
+	title_cam.current = true
+	_update_title_flythrough(0.016, true)
+
+
+func _stop_title_flythrough() -> void:
+	if not title_fly_active and title_cam == null:
+		return
+	title_fly_active = false
+	if title_fade_rect != null:
+		title_fade_rect.color.a = 0.0
+	if player != null and is_instance_valid(player):
+		var pcam: Variant = player.get("camera")
+		if pcam is Camera3D and is_instance_valid(pcam):
+			(pcam as Camera3D).current = true
+	if title_cam != null and is_instance_valid(title_cam):
+		title_cam.current = false
+		title_cam.queue_free()
+	title_cam = null
+	if title_has_saved_tod and main != null:
+		main.set("time_of_day", title_saved_tod)
+		title_has_saved_tod = false
+	if main != null and player != null and is_instance_valid(player):
+		if main.has_method("_update_biome_atmosphere"):
+			main.call("_update_biome_atmosphere", player.global_position, 1.0)
+		if main.has_method("_update_world_vfx_lod"):
+			main.call("_update_world_vfx_lod", player.global_position)
+
+
+func _update_title_flythrough(delta: float, snap_atmo: bool = false) -> void:
+	if not title_fly_active or title_cam == null or not is_instance_valid(title_cam) or title_shots.is_empty():
+		return
+	title_fly_time += delta
+	var total_cycle: float = TITLE_SHOT_DURATION * float(title_shots.size())
+	var cycle_t: float = fposmod(title_fly_time, total_cycle)
+	var shot_idx: int = clampi(int(cycle_t / TITLE_SHOT_DURATION), 0, title_shots.size() - 1)
+	var local_t: float = cycle_t - float(shot_idx) * TITLE_SHOT_DURATION
+	var u_raw: float = clampf(local_t / TITLE_SHOT_DURATION, 0.0, 1.0)
+	# Smooth cinematic S-curve glide (zero linear robotic motion!)
+	var u: float = u_raw * u_raw * (3.0 - 2.0 * u_raw)
+
+	var s: Dictionary = title_shots[shot_idx]
+	var cam_p: Vector3 = (s["from"] as Vector3).lerp(s["to"] as Vector3, u)
+	var look_p: Vector3 = (s["look_from"] as Vector3).lerp(s["look_to"] as Vector3, u)
+	# Subtle organic drone/crane breathing sway
+	cam_p.y += sin(title_fly_time * 0.52) * 0.55
+	var min_gy: float = _ground_y_safe(cam_p.x, cam_p.z, cam_p.y - 10.0) + float(s.get("min_clear", 7.0))
+	if cam_p.y < min_gy:
+		cam_p.y = min_gy
+
+	title_cam.global_position = cam_p
+	if cam_p.distance_squared_to(look_p) > 0.25:
+		title_cam.look_at(look_p, Vector3.UP)
+	title_cam.fov = lerpf(float(s["fov_from"]), float(s["fov_to"]), u)
+
+	# Smooth dip-to-black crossfade ONLY on the 3D background between scenic shots
+	if title_fade_rect != null:
+		var fade_a: float = 0.0
+		if local_t < TITLE_FADE_TIME:
+			fade_a = 1.0 - smoothstep(0.0, TITLE_FADE_TIME, local_t)
+		elif local_t > TITLE_SHOT_DURATION - TITLE_FADE_TIME:
+			fade_a = smoothstep(TITLE_SHOT_DURATION - TITLE_FADE_TIME, TITLE_SHOT_DURATION, local_t)
+		title_fade_rect.color.a = fade_a
+
+	# Live biome fog/sky/sunlight & campfire light updates as the camera flies across the map!
+	if main != null:
+		if main.has_method("_update_biome_atmosphere"):
+			main.call("_update_biome_atmosphere", cam_p, 1.0 if snap_atmo else delta * 2.2)
+		title_vfx_lod_cd -= delta
+		if snap_atmo or title_vfx_lod_cd <= 0.0:
+			title_vfx_lod_cd = 0.25
+			if main.has_method("_update_world_vfx_lod"):
+				main.call("_update_world_vfx_lod", cam_p)
+		# Gently flicker visible campfire OmniLight3Ds even while gameplay tree is paused
+		var fls: Variant = main.get("flicker_lights")
+		if fls is Array:
+			for fl in (fls as Array):
+				var ol: OmniLight3D = fl["light"]
+				if is_instance_valid(ol) and ol.visible:
+					var ph: float = float(fl["phase"])
+					var wave: float = 0.88 + 0.09 * sin(title_fly_time * 7.4 + ph) + 0.05 * sin(title_fly_time * 16.8 + ph * 2.1)
+					ol.light_energy = float(fl["base_energy"]) * wave
+
+
+func _process(delta: float) -> void:
+	if is_open and is_title_mode and title_fly_active:
+		_update_title_flythrough(delta, false)
 
 
 func _sync_option_sliders() -> void:
@@ -322,6 +550,9 @@ func _input(event: InputEvent) -> void:
 	if main != null:
 		var td: Variant = main.get("trailer_director")
 		if td is Node and bool(td.call("is_playing")):
+			return
+		var ed: Variant = main.get("ending_director")
+		if ed is Node and bool(ed.call("is_playing")):
 			return
 	if event.keycode != KEY_ESCAPE:
 		return
@@ -368,6 +599,7 @@ func _on_continue_pressed() -> void:
 
 
 func _on_new_game_pressed() -> void:
+	_stop_title_flythrough()
 	if is_title_mode and not has_started_once:
 		has_started_once = true
 		if main != null and main.has_method("start_intro_trailer"):
@@ -382,6 +614,7 @@ func _on_new_game_pressed() -> void:
 
 
 func _on_watch_trailer_pressed() -> void:
+	_stop_title_flythrough()
 	if main != null and main.has_method("start_intro_trailer"):
 		main.call("start_intro_trailer", "menu")
 

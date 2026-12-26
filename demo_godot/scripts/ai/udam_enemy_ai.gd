@@ -67,9 +67,30 @@ var is_cave_guard: bool = false
 var boss_title: String = "KRAVN — ICE CAVE WARLORD"
 var boss_mode: int = 0                # 0 = HEAVY CLUB, 1 = INFINITE SPEARS
 var boss_switch_timer: float = 9.5
+var boss_switch_cd: float = 0.0
+var boss_dodge_timer: float = 0.0
+var boss_dodge_cd: float = 0.0
+var boss_dodge_dir: Vector3 = Vector3.ZERO
+var boss_dodge_sign: float = 1.0
 var boss_range_pressure: float = 0.0
 var boss_enraged: bool = false
+var boss_phase: int = 1                 # 1: 100-70%, 2: 70-35%, 3: <=35%
 var boss_stagger_cd: float = 0.0
+var boss_stagger_dur: float = 0.56
+var boss_rage_guard_timer: float = 0.0
+var boss_vulnerable_timer: float = 0.0
+var boss_charge_cd: float = 5.5
+var boss_charge_stage: int = 0          # 0=none, 1=telegraph, 2=rush, 3=whiff_recover
+var boss_charge_timer: float = 0.0
+var boss_charge_dir: Vector3 = Vector3.ZERO
+var boss_force_smash: bool = false
+var boss_combo_followup: bool = false
+var boss_summoned_p2: bool = false
+var boss_regen_delay: float = 0.0
+var boss_regen_announced: bool = false
+var boss_alert_banner: String = ""
+var boss_alert_banner_timer: float = 0.0
+var boss_shockwaves: Array[Dictionary] = []
 var boss_hand_club: Node3D = null
 var boss_hand_spear: Node3D = null
 var boss_back_club: Node3D = null
@@ -187,7 +208,7 @@ func configure(cfg: Dictionary) -> void:
 				boss_corridor_waypoints.append(wp)
 	weapon_kind = int(cfg.get("weapon_kind", WeaponKind.CLUB if is_boss else WeaponKind.SPEAR))
 	var def_scale: float = 1.44 if is_boss else (1.26 if is_elite_tanker else (1.16 if enemy_class == "tanker" else 1.0))
-	var def_hp: float = 1200.0 if is_boss else (320.0 if is_elite_tanker else (185.0 if enemy_class == "tanker" else 85.0))
+	var def_hp: float = 1900.0 if is_boss else (320.0 if is_elite_tanker else (185.0 if enemy_class == "tanker" else 85.0))
 	visual_scale = float(cfg.get("visual_scale", def_scale))
 	max_hp = float(cfg.get("max_hp", def_hp))
 	hp = max_hp
@@ -250,6 +271,7 @@ func configure(cfg: Dictionary) -> void:
 
 	floor_max_angle = deg_to_rad(52.0)
 	floor_snap_length = 0.35
+	wall_min_slide_angle = 0.0
 
 	_build_colliders()
 	_build_model(String(cfg.get("model_path", "")), String(cfg.get("weapon_path", "")))
@@ -504,6 +526,7 @@ func _set_boss_mode(new_mode: int, announce: bool = true) -> void:
 	boss_mode = new_mode
 	weapon_kind = WeaponKind.SPEAR if boss_mode == 1 else WeaponKind.CLUB
 	set_meta("weapon_kind", weapon_kind)
+	boss_switch_cd = 2.1 if boss_enraged else 2.7
 	boss_switch_timer = 7.5 if boss_enraged else 10.5
 	boss_range_pressure = 0.0
 	if boss_hand_club != null:
@@ -713,7 +736,7 @@ func set_sector_active(active: bool, cast_shadows: bool) -> void:
 		set_physics_process(false)
 		return
 	if not active:
-		if target_node != null or boss_returning_to_cave or is_takedown_locked:
+		if target_node != null or boss_returning_to_cave or (is_boss and hp < max_hp) or is_takedown_locked:
 			return
 		_set_lod_culled(true)
 		set_physics_process(false)
@@ -781,6 +804,7 @@ func reset_to_home() -> void:
 	can_see_target = false
 	boss_returning_to_cave = false
 	boss_outside_cave_timer = 0.0
+	_reset_boss_combat_state()
 	is_leashing_home = false
 	leash_reaggro_cd = 0.0
 	knockback_vel = Vector3.ZERO
@@ -824,6 +848,7 @@ func revive_at_home() -> void:
 	boss_stagger_cd = 0.0
 	boss_returning_to_cave = false
 	boss_outside_cave_timer = 0.0
+	_reset_boss_combat_state()
 	is_leashing_home = false
 	leash_reaggro_cd = 0.0
 	if is_boss:
@@ -927,22 +952,59 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 	# Stealth bonus (1.35x) if Udam hasn't entered active combat yet (Final Boss resists stealth 1-shots)!
 	var stealth_strike: bool = (not is_boss) and (state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]) and (weapon_k != "pebble")
 	var final_dmg: float = base_dmg * (1.35 if stealth_strike else 1.0)
-	if is_boss and not is_hs and weapon_k != "thrown_spear":
-		final_dmg *= 0.80
+	var armor_broken_now: bool = false
+	if is_boss:
+		if boss_rage_guard_timer > 0.0:
+			if is_hs:
+				# Headshot shatters Phase III Frost-Rage Guard for a huge punish window!
+				boss_rage_guard_timer = 0.0
+				boss_vulnerable_timer = 3.5
+				final_dmg *= 1.25
+				armor_broken_now = true
+				_set_boss_banner("ARMOR BROKEN — STRIKE NOW!", 3.5)
+				AudioManager.play_sfx_3d("combat/armor_shatter", global_position, 2.5, 0.06, 70.0, 0.25)
+				AudioManager.play_sfx_2d("combat/armor_shatter", -1.0, 0.05, 0.25)
+				if main != null and main.has_method("show_toast"):
+					main.call("show_toast", "ARMOR BREAK! KRAVN IS STAGGERED!", Color(0.56, 0.96, 1.0))
+			else:
+				# Phase III Rage Guard absorbs 60% of body strikes!
+				final_dmg *= 0.40
+		elif boss_vulnerable_timer > 0.0 or state == State.STAGGER:
+			final_dmg *= 1.25
+		elif not is_hs:
+			# Warlord Bone-Plate Armor reduces ALL body hits (including thrown spears) by 40%!
+			final_dmg *= 0.60
 	elif is_elite_tanker and not is_hs and weapon_k != "thrown_spear":
 		final_dmg *= 0.78
 
 	hp = maxf(0.0, hp - final_dmg)
 	set_meta("hp", hp)
 
-	# Final Boss Enrage Trigger at <= 50% HP!
-	if is_boss and not boss_enraged and hp > 0.0 and hp <= max_hp * 0.50:
-		boss_enraged = true
-		boss_switch_timer = minf(boss_switch_timer, 3.0)
-		AudioManager.play_sfx_3d("enemies/boss_enrage_roar", global_position, 2.5, 0.05, 85.0, 1.0)
-		AudioManager.play_sfx_2d("enemies/boss_enrage_roar", -3.0, 0.04, 1.0)
-		if main != null and main.has_method("show_toast"):
-			main.call("show_toast", "KRAVN IS ENRAGED — RELENTLESS ASSAULT!", Color(1.0, 0.24, 0.16))
+	# 3-Phase Boss Escalation: Phase II @ <=70% HP, Phase III @ <=35% HP!
+	if is_boss and hp > 0.0:
+		if boss_phase < 2 and hp <= max_hp * 0.70:
+			boss_phase = 2
+			boss_enraged = true
+			boss_switch_timer = minf(boss_switch_timer, 2.5)
+			boss_charge_cd = minf(boss_charge_cd, 2.2)
+			AudioManager.play_sfx_3d("enemies/boss_enrage_roar", global_position, 2.5, 0.05, 85.0, 0.8)
+			AudioManager.play_sfx_2d("enemies/boss_enrage_roar", -3.0, 0.04, 0.8)
+			_boss_roar_knockback(5.8, 7.5)
+			_set_boss_banner("PHASE II · BLOODIED WARLORD!", 3.2)
+			if main != null and main.has_method("show_toast"):
+				main.call("show_toast", "PHASE II: BLOODIED WARLORD — TRIPLE VOLLEY & CHARGE!", Color(1.0, 0.42, 0.16))
+		if boss_phase < 3 and hp <= max_hp * 0.35:
+			boss_phase = 3
+			boss_enraged = true
+			boss_rage_guard_timer = 6.0
+			boss_charge_cd = minf(boss_charge_cd, 2.0)
+			boss_switch_timer = minf(boss_switch_timer, 2.0)
+			AudioManager.play_sfx_3d("enemies/boss_enrage_roar", global_position, 3.0, 0.04, 92.0, 0.8)
+			AudioManager.play_sfx_2d("enemies/boss_enrage_roar", -2.0, 0.04, 0.8)
+			_boss_roar_knockback(6.8, 9.5)
+			_set_boss_banner("RAGE GUARD — HEADSHOT TO BREAK!", 6.0)
+			if main != null and main.has_method("show_toast"):
+				main.call("show_toast", "PHASE III: BERSERKER — HEADSHOT TO SHATTER RAGE GUARD!", Color(1.0, 0.20, 0.14))
 
 	var flat_push := Vector3(push_dir.x, 0.0, push_dir.z)
 	if flat_push.length_squared() > 0.001:
@@ -979,13 +1041,23 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 		if attacker == player and game_flow != null and game_flow.has_method("notify_combat_activity"):
 			game_flow.call("notify_combat_activity", 6.0)
 
-	# 3. Tanker Super-Armor: only Headshot or Thrown Spear breaks stagger; Final Boss has stagger immunity CD!
+	# 3. Tanker Super-Armor: only Headshot or Thrown Spear breaks stagger; Final Boss has high stagger resistance!
 	var can_stagger: bool = true
 	var super_armored: bool = false
 	if is_boss:
-		if is_hs and boss_stagger_cd <= 0.0:
+		if armor_broken_now:
 			can_stagger = true
-			boss_stagger_cd = 4.5
+			boss_stagger_cd = 6.5
+			boss_stagger_dur = 1.35
+			boss_charge_stage = 0
+			boss_combo_followup = false
+		elif is_hs and boss_stagger_cd <= 0.0:
+			can_stagger = true
+			boss_stagger_cd = 6.5
+			boss_stagger_dur = 0.62
+			boss_vulnerable_timer = maxf(boss_vulnerable_timer, 1.4)
+			boss_charge_stage = 0
+			boss_combo_followup = false
 		else:
 			can_stagger = false
 			super_armored = true
@@ -1050,13 +1122,19 @@ func _run_anim() -> String:
 
 func _walk_speed() -> float:
 	if is_boss:
-		return 2.45 if boss_enraged else 2.15
+		if boss_phase >= 3:
+			return 2.75
+		return 2.50 if boss_phase >= 2 else 2.25
 	return 1.85 if enemy_class == "tanker" else 2.35
 
 
 func _run_speed() -> float:
 	if is_boss:
-		return (5.55 if boss_mode == 0 else 4.75) if boss_enraged else (4.95 if boss_mode == 0 else 4.35)
+		if boss_phase >= 3:
+			return 6.60 if boss_mode == 0 else 5.65
+		if boss_phase >= 2:
+			return 6.05 if boss_mode == 0 else 5.15
+		return 5.50 if boss_mode == 0 else 4.75
 	if is_elite_tanker:
 		return 4.45
 	if enemy_class == "tanker":
@@ -1082,7 +1160,10 @@ func _play_anim(anim_name: String, force: bool = false, blend: float = 0.14) -> 
 func _sync_locomotion_anim_speed() -> void:
 	if anim_player == null or not is_instance_valid(anim_player):
 		return
-	if state in [State.ATTACK, State.STAGGER, State.DEAD, State.ALERT_CALL]:
+	if state == State.ATTACK:
+		anim_player.speed_scale = 1.18 if (is_boss and boss_phase >= 3) else 1.0
+		return
+	if state in [State.STAGGER, State.DEAD, State.ALERT_CALL]:
 		anim_player.speed_scale = 1.0
 		return
 	var flat_spd: float = Vector2(velocity.x, velocity.z).length()
@@ -1115,6 +1196,81 @@ func _is_pos_inside_boss_arena(pos: Vector3, exit_margin: float = 6.5) -> bool:
 	var proj: float = _boss_cave_exit_proj(pos)
 	var d_origin: float = Vector2(pos.x - boss_cave_origin.x, pos.z - boss_cave_origin.z).length()
 	return (proj <= exit_margin) and (d_origin <= 220.0)
+
+
+func _corridor_envelope_info(pos: Vector3) -> Dictionary:
+	if boss_corridor_waypoints.size() < 2:
+		return {"active": false}
+	var exit_proj: float = _boss_cave_exit_proj(pos)
+	if exit_proj > 1.5:
+		return {"active": false, "exit_proj": exit_proj}
+	var p2 := Vector2(pos.x, pos.z)
+	var best_pt := boss_corridor_waypoints[0]
+	var best_d2: float = 1e18
+	var best_seg_t: float = 0.0
+	var seg_count: int = boss_corridor_waypoints.size() - 1
+	for i in range(seg_count):
+		var a3: Vector3 = boss_corridor_waypoints[i]
+		var b3: Vector3 = boss_corridor_waypoints[i + 1]
+		var a := Vector2(a3.x, a3.z)
+		var b := Vector2(b3.x, b3.z)
+		var ab := b - a
+		var t: float = clampf((p2 - a).dot(ab) / maxf(ab.length_squared(), 0.001), 0.0, 1.0)
+		var proj2: Vector2 = a + ab * t
+		var d2: float = p2.distance_squared_to(proj2)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_pt = a3.lerp(b3, t)
+			best_seg_t = float(i) + t
+	# Safe inner half-width strictly inside the flat-ground Layer-1 BossCaveCollisionSeal walls!
+	var safe_hw: float = 4.6
+	if boss_corridor_waypoints.size() >= 9:
+		if best_seg_t < 2.0:
+			safe_hw = 4.6
+		elif best_seg_t < 3.0:
+			safe_hw = lerpf(4.8, 6.8, best_seg_t - 2.0)
+		elif best_seg_t < 4.0:
+			safe_hw = lerpf(6.8, 5.2, best_seg_t - 3.0)
+		elif best_seg_t < 5.0:
+			safe_hw = lerpf(5.2, 4.6, best_seg_t - 4.0)
+		elif best_seg_t < 7.0:
+			safe_hw = 4.6
+		else:
+			safe_hw = lerpf(4.4, 4.0, clampf(best_seg_t - 7.0, 0.0, 1.0))
+	return {
+		"active": true,
+		"center": best_pt,
+		"dist": sqrt(best_d2),
+		"safe_hw": safe_hw,
+		"exit_proj": exit_proj,
+	}
+
+
+func _enforce_corridor_safe_bounds() -> void:
+	if boss_corridor_waypoints.size() < 2:
+		return
+	var env: Dictionary = _corridor_envelope_info(global_position)
+	if not bool(env.get("active", false)):
+		return
+	var dist: float = float(env["dist"])
+	var safe_hw: float = float(env["safe_hw"])
+	var center: Vector3 = env["center"]
+	if dist > safe_hw + 0.12:
+		var off := Vector2(global_position.x - center.x, global_position.z - center.z)
+		if off.length_squared() >= 0.0001:
+			var out_n := off.normalized()
+			var clamped: Vector2 = Vector2(center.x, center.z) + out_n * safe_hw
+			global_position.x = clamped.x
+			global_position.z = clamped.y
+			var v_out: float = velocity.x * out_n.x + velocity.z * out_n.y
+			if v_out > 0.0:
+				velocity.x -= out_n.x * v_out
+				velocity.z -= out_n.y * v_out
+	# Anti-trench safety guard: if any physics knockback ever drops Boss/Juggernaut > 1.8m below
+	# the snow corridor floor level, smoothly lift back onto the flat snow corridor!
+	if global_position.y < center.y - 1.80:
+		global_position.y = center.y + 0.12
+		velocity.y = maxf(velocity.y, 0.0)
 
 
 func _nearest_corridor_center_point() -> Vector3:
@@ -1237,11 +1393,20 @@ func _handle_death() -> void:
 		night_torch_light.visible = false
 	if boss_aura_light != null:
 		boss_aura_light.visible = false
+	_clear_boss_shockwaves()
+	boss_charge_stage = 0
+	boss_rage_guard_timer = 0.0
+	boss_vulnerable_timer = 0.0
+	boss_alert_banner = ""
+	boss_alert_banner_timer = 0.0
 	is_night_torch_lit = false
 	AudioManager.play_sfx_3d("enemies/udam_death", global_position, 0.0 if not is_boss else 2.0, 0.10, 50.0, 0.22)
 	_play_anim("Death", true, 0.10)
-	if is_boss and main != null and main.has_method("show_toast"):
-		main.call("show_toast", "WARLORD KRAVN DEFEATED — PRESS E AT ICE CAVE BONFIRE", Color(1.0, 0.90, 0.42))
+	if is_boss and main != null:
+		if main.has_method("show_toast"):
+			main.call("show_toast", "WARLORD KRAVN DEFEATED", Color(1.0, 0.90, 0.42))
+		if main.has_method("on_boss_defeated"):
+			main.call("on_boss_defeated", global_position)
 	# Disable body collision so dead bodies never block Glacier Cave doorways;
 	# stuck spears/knives are picked up via proximity check so they remain lootable!
 	collision_layer = 0
@@ -1667,10 +1832,15 @@ func _update_alert_indicator() -> void:
 
 func _face_direction(dir: Vector3, turn_rate: float, delta: float) -> void:
 	var flat := Vector3(dir.x, 0.0, dir.z)
-	if flat.length_squared() < 0.0004:
+	if flat.length_squared() < 0.01:
 		return
 	var target_yaw: float = atan2(flat.x, flat.z)
-	rotation.y = lerp_angle(rotation.y, target_yaw, clampf(turn_rate * delta, 0.0, 1.0))
+	var diff: float = angle_difference(rotation.y, target_yaw)
+	# Cap angular velocity so heavy Tankers & Boss never snap/spin violently when player hugs their face!
+	var max_deg_s: float = turn_rate * (26.0 if (enemy_class == "tanker" or is_boss) else 34.0)
+	var max_step: float = deg_to_rad(max_deg_s) * delta
+	var smooth_step: float = diff * clampf(turn_rate * delta, 0.0, 1.0)
+	rotation.y += clampf(smooth_step, -max_step, max_step)
 
 
 func _compute_hut_avoidance_bias(desired_dir: Vector3) -> Vector3:
@@ -1704,9 +1874,13 @@ func _compute_hut_avoidance_bias(desired_dir: Vector3) -> Vector3:
 
 
 func _compute_steered_dir(desired_flat: Vector3) -> Vector3:
-	if desired_flat.length_squared() < 0.0004:
+	var d_len: float = desired_flat.length()
+	if d_len < 0.02:
 		return Vector3.ZERO
-	var base_dir: Vector3 = desired_flat.normalized()
+	var base_dir: Vector3 = desired_flat / d_len
+	# Very close to goal/player -> skip ray-feeler thrashing that makes Tankers spin in circles!
+	if d_len < 1.85:
+		return base_dir
 	# Apply smooth hut/tent/pyre circle avoidance before feeler scoring!
 	var hut_bias: Vector3 = _compute_hut_avoidance_bias(base_dir)
 	if hut_bias.length_squared() > 0.001:
@@ -1720,6 +1894,9 @@ func _compute_steered_dir(desired_flat: Vector3) -> Vector3:
 	var excl: Array[RID] = [get_rid()]
 	if player != null and is_instance_valid(player):
 		excl.append(player.get_rid())
+	for sib in get_tree().get_nodes_in_group("demo_enemies"):
+		if sib != self and sib is CollisionObject3D:
+			excl.append((sib as CollisionObject3D).get_rid())
 
 	var angles_deg := [0.0, 28.0, -28.0, 56.0, -56.0, 88.0, -88.0, 118.0, -118.0]
 	var best_dir: Vector3 = base_dir
@@ -1729,10 +1906,11 @@ func _compute_steered_dir(desired_flat: Vector3) -> Vector3:
 	for deg in angles_deg:
 		var cand: Vector3 = base_dir.rotated(Vector3.UP, deg_to_rad(float(deg)))
 		# Hysteresis bonus toward previous steering direction prevents rapid left/right twitching!
-		var score: float = cand.dot(base_dir) * 2.0 + cand.dot(prev_steer) * 0.32
+		var score: float = cand.dot(base_dir) * 2.0 + cand.dot(prev_steer) * 0.35
 		# Slight upward ray tilt (+0.28m over 2.5m) prevents uphill canyon slopes from tripping obstacle avoidance!
 		var ray_end: Vector3 = origin + cand * 2.50 + Vector3(0.0, 0.28, 0.0)
 		var q := PhysicsRayQueryParameters3D.create(origin, ray_end)
+		q.collision_mask = 1  # Match enemy physics layer (ignore Layer 2 overhangs that caused phantom spins!)
 		q.exclude = excl
 		var hit := space.intersect_ray(q)
 		if not hit.is_empty():
@@ -1768,9 +1946,9 @@ func _move_toward_point(goal_pos: Vector3, speed: float, delta: float, turn_rate
 	var to_g: Vector3 = goal_pos - global_position
 	var flat := Vector3(to_g.x, 0.0, to_g.z)
 	var dist: float = flat.length()
-	if dist < 0.15:
-		velocity.x = move_toward(velocity.x, 0.0, 18.0 * delta)
-		velocity.z = move_toward(velocity.z, 0.0, 18.0 * delta)
+	if dist < 0.58:
+		velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
 		return dist
 
 	if wall_slide_timer > 0.0:
@@ -1820,24 +1998,34 @@ func _start_attack_sequence() -> void:
 		dist = Vector2(target_node.global_position.x - global_position.x, target_node.global_position.z - global_position.z).length()
 
 	if is_boss:
-		if boss_mode == 1:
+		var spd_mult: float = 1.18 if boss_phase >= 3 else 1.0
+		if boss_force_smash:
+			boss_force_smash = false
+			boss_combo_followup = false
+			attack_kind = "Club_Smash"
+			attack_hit_time = 0.64 / spd_mult
+			attack_duration = 1.24 / spd_mult
+			_set_boss_banner("SHOCKWAVE — JUMP!", 1.35)
+		elif boss_mode == 1:
 			if dist >= 5.5 and throw_cooldown <= 0.0:
 				attack_kind = "Spear_Throw"
-				attack_hit_time = 0.44
-				attack_duration = 0.96
+				attack_hit_time = 0.42 / spd_mult
+				attack_duration = 0.92 / spd_mult
 			else:
 				attack_kind = "Spear_Thrust"
-				attack_hit_time = 0.36
-				attack_duration = 0.84
+				attack_hit_time = 0.34 / spd_mult
+				attack_duration = 0.80 / spd_mult
 		else:
 			if attack_counter % 2 == 0:
 				attack_kind = "Club_Smash"
-				attack_hit_time = 0.68
-				attack_duration = 1.32
+				attack_hit_time = 0.66 / spd_mult
+				attack_duration = 1.28 / spd_mult
+				_set_boss_banner("SHOCKWAVE — JUMP!", 1.35)
 			else:
 				attack_kind = "Club_Swing"
-				attack_hit_time = 0.45
-				attack_duration = 1.06
+				attack_hit_time = 0.43 / spd_mult
+				attack_duration = 1.00 / spd_mult
+				boss_combo_followup = (boss_phase >= 3)
 	elif enemy_class == "tanker":
 		# Every 2nd Tanker strike is the heavy telegraphed overhead Club_Smash!
 		if attack_counter % 2 == 0:
@@ -1870,24 +2058,36 @@ func _execute_attack_hit() -> void:
 	if target_node == null or not is_instance_valid(target_node):
 		return
 
-	# Ranged Spear Throw (Boss has INFINITE fast heavy Warlord Spears!)
+	# Ranged Spear Throw (Boss fires shattering Warlord Spears; Phase II+ fires a Triple Spear Fan Volley!)
 	if attack_kind == "Spear_Throw":
 		if is_boss:
-			throw_cooldown = 1.45 if boss_enraged else 2.05
+			throw_cooldown = 1.25 if boss_phase >= 3 else (1.55 if boss_phase >= 2 else 1.85)
 		else:
 			throw_cooldown = 4.2
-		var proj := Node3D.new()
-		proj.set_script(EnemyProjectileScript)
-		get_parent().add_child(proj)
 		var hand_origin: Vector3 = global_position + Vector3(0.0, 1.52 * visual_scale, 0.0) + global_transform.basis.z * (0.62 if is_boss else 0.48)
 		var aim_tgt: Vector3 = target_node.global_position + Vector3(0.0, 1.12, 0.0)
+		var proj_spd: float = (38.0 if boss_phase >= 3 else (35.5 if boss_phase >= 2 else 33.0)) if is_boss else 22.5
 		if target_node == player:
 			var st: int = int(player.get("stance"))
 			aim_tgt.y = target_node.global_position.y + (0.38 if st == 2 else (0.82 if st == 1 else 1.24))
-		var proj_spd: float = (29.5 if boss_enraged else 26.5) if is_boss else 22.5
-		var proj_dmg: float = (28.0 if boss_enraged else 24.0) if is_boss else 18.0
-		proj.call("launch", hand_origin, aim_tgt, proj_spd, proj_dmg, self, player, display_name)
-		AudioManager.play_sfx_3d("combat/throw_whoosh", hand_origin, -0.5, 0.10, 44.0, 0.15)
+			# Smart Boss Kravn leads moving/strafing players accurately so ranged kiting is dangerous!
+			if is_boss:
+				var pvel_xz := Vector3(player.velocity.x, 0.0, player.velocity.z)
+				var d_shot: float = Vector2(aim_tgt.x - hand_origin.x, aim_tgt.z - hand_origin.z).length()
+				var t_fl: float = clampf(d_shot / maxf(proj_spd, 1.0), 0.08, 1.15)
+				var lead_factor: float = 0.82 if boss_phase >= 3 else (0.74 if boss_phase >= 2 else 0.62)
+				var lead_v: Vector3 = pvel_xz * t_fl * lead_factor
+				if lead_v.length() > 5.2:
+					lead_v = lead_v.normalized() * 5.2
+				aim_tgt += lead_v
+		var proj_dmg: float = (44.0 if boss_phase >= 3 else (40.0 if boss_phase >= 2 else 34.0)) if is_boss else 18.0
+		var volley_angles: Array = [0.0, -7.5, 7.5] if (is_boss and boss_phase >= 2) else [0.0]
+		for yaw_off in volley_angles:
+			var proj := Node3D.new()
+			proj.set_script(EnemyProjectileScript)
+			get_parent().add_child(proj)
+			proj.call("launch", hand_origin, aim_tgt, proj_spd, proj_dmg, self, player, display_name, false, float(yaw_off), is_boss)
+		AudioManager.play_sfx_3d("combat/throw_whoosh", hand_origin, 0.8 if is_boss else -0.5, 0.10, 48.0, 0.15)
 		if game_flow != null and game_flow.has_method("emit_noise"):
 			game_flow.call("emit_noise", global_position, 12.0, self, "combat_impact")
 		return
@@ -1897,24 +2097,26 @@ func _execute_attack_hit() -> void:
 	var dmg: float = 14.0
 	var min_dot: float = 0.35
 	if attack_kind == "Spear_Thrust":
-		reach = 3.65 if is_boss else 3.05
-		dmg = 24.0 if is_boss else 16.0
+		reach = 3.80 if is_boss else 3.05
+		dmg = (44.0 if boss_phase >= 3 else (40.0 if boss_phase >= 2 else 36.0)) if is_boss else 16.0
 		min_dot = 0.45
 	elif attack_kind == "Club_Swing":
-		reach = 4.10 if is_boss else (3.60 if is_elite_tanker else 3.35)
-		dmg = 30.0 if is_boss else (28.0 if is_elite_tanker else 24.0)
-		min_dot = 0.12
+		reach = 4.25 if is_boss else (3.60 if is_elite_tanker else 3.35)
+		dmg = (56.0 if boss_phase >= 3 else (50.0 if boss_phase >= 2 else 44.0)) if is_boss else (28.0 if is_elite_tanker else 24.0)
+		min_dot = 0.10
 	elif attack_kind == "Club_Smash":
-		reach = 4.45 if is_boss else (3.90 if is_elite_tanker else 3.60)
-		dmg = 44.0 if is_boss else (42.0 if is_elite_tanker else 36.0)
-		min_dot = 0.16
-		# Ground slam dust burst + impact tremor!
+		reach = 4.55 if is_boss else (3.90 if is_elite_tanker else 3.60)
+		dmg = (82.0 if boss_phase >= 3 else (74.0 if boss_phase >= 2 else 68.0)) if is_boss else (42.0 if is_elite_tanker else 36.0)
+		min_dot = 0.14
+		# Ground slam dust burst + Frost-Quake Shockwave for Boss Kravn!
 		var slam_pos: Vector3 = global_position + global_transform.basis.z * 1.45
-		AudioManager.play_sfx_3d("enemies/udam_club_smash", slam_pos, 2.0 if is_boss else 0.5, 0.08, 58.0, 0.20)
+		AudioManager.play_sfx_3d("enemies/udam_club_smash", slam_pos, 2.5 if is_boss else 0.5, 0.08, 64.0, 0.20)
 		if player != null and is_instance_valid(player) and player.has_method("_spawn_env_impact_fx"):
 			player.call("_spawn_env_impact_fx", slam_pos, Vector3.UP, null)
+		if is_boss:
+			_spawn_boss_shockwave(slam_pos)
 		if game_flow != null and game_flow.has_method("emit_noise"):
-			game_flow.call("emit_noise", slam_pos, 16.0, self, "combat_impact")
+			game_flow.call("emit_noise", slam_pos, 18.0, self, "combat_impact")
 
 	var to_t: Vector3 = target_node.global_position - global_position
 	var flat_dist: float = Vector2(to_t.x, to_t.z).length()
@@ -1956,7 +2158,8 @@ func _physics_process(delta: float) -> void:
 
 	# True Distance LOD + Animation/Visibility Sleep Culling:
 	# Stops Skeleton3D skinning, AnimationPlayer & shadow draw calls for distant camps!
-	if state in [State.GUARD, State.PATROL] and target_node == null and (not boss_returning_to_cave) and player != null and is_instance_valid(player):
+	# (Keep injured Boss awake while regenerating back to full HP after player disengages!)
+	if state in [State.GUARD, State.PATROL] and target_node == null and (not boss_returning_to_cave) and (not (is_boss and hp < max_hp)) and player != null and is_instance_valid(player):
 		if is_lod_culled:
 			if d2_player <= AI_VIS_WAKE_DIST * AI_VIS_WAKE_DIST:
 				_set_lod_culled(false)
@@ -1993,8 +2196,69 @@ func _physics_process(delta: float) -> void:
 	throw_cooldown = maxf(0.0, throw_cooldown - delta)
 	if boss_stagger_cd > 0.0:
 		boss_stagger_cd = maxf(0.0, boss_stagger_cd - delta)
+	if boss_switch_cd > 0.0:
+		boss_switch_cd = maxf(0.0, boss_switch_cd - delta)
+	if boss_dodge_cd > 0.0:
+		boss_dodge_cd = maxf(0.0, boss_dodge_cd - delta)
+	if is_boss:
+		if boss_rage_guard_timer > 0.0:
+			boss_rage_guard_timer = maxf(0.0, boss_rage_guard_timer - delta)
+		if boss_vulnerable_timer > 0.0:
+			boss_vulnerable_timer = maxf(0.0, boss_vulnerable_timer - delta)
+		if boss_charge_cd > 0.0 and boss_charge_stage == 0:
+			boss_charge_cd = maxf(0.0, boss_charge_cd - delta)
+		if boss_alert_banner_timer > 0.0:
+			boss_alert_banner_timer = maxf(0.0, boss_alert_banner_timer - delta)
+			if boss_alert_banner_timer <= 0.0:
+				boss_alert_banner = ""
+		_update_boss_shockwaves(delta)
 	if boss_aura_light != null:
-		boss_aura_light.visible = (not is_lod_culled) and (d2_player <= 46.0 * 46.0)
+		boss_aura_light.visible = (not is_lod_culled) and (d2_player <= 54.0 * 54.0)
+		if boss_aura_light.visible:
+			if boss_charge_stage == 1 or boss_charge_stage == 2:
+				boss_aura_light.light_color = Color(1.0, 0.18, 0.08)
+				boss_aura_light.light_energy = 4.2
+			elif boss_rage_guard_timer > 0.0:
+				boss_aura_light.light_color = Color(0.36, 0.85, 1.0)
+				boss_aura_light.light_energy = 3.4
+			elif boss_phase >= 3:
+				boss_aura_light.light_color = Color(1.0, 0.22, 0.10)
+				boss_aura_light.light_energy = 2.6 + 0.6 * sin(state_timer * 8.0)
+			elif boss_phase >= 2:
+				boss_aura_light.light_color = Color(1.0, 0.34, 0.12)
+				boss_aura_light.light_energy = 2.1
+			else:
+				boss_aura_light.light_color = Color(1.0, 0.42, 0.18)
+				boss_aura_light.light_energy = 1.5
+
+	# Boss Bull-Rush Charge Slam execution (Phase II & III anti-kiting gap closer!)
+	if is_boss and boss_charge_stage > 0:
+		if _process_boss_charge_slam(delta):
+			return
+
+	# Smart Boss Kravn actively detects & sidestep-dodges incoming player thrown spears/knives!
+	if is_boss and boss_dodge_timer <= 0.0:
+		_try_trigger_boss_dodge()
+	if is_boss and boss_dodge_timer > 0.0:
+		boss_dodge_timer = maxf(0.0, boss_dodge_timer - delta)
+		if not is_on_floor():
+			velocity.y -= GRAVITY * delta
+		else:
+			velocity.y = minf(velocity.y, 0.0)
+		var dodge_spd: float = lerpf(4.8, 9.2 if boss_enraged else 8.4, clampf(boss_dodge_timer / 0.36, 0.0, 1.0))
+		velocity.x = boss_dodge_dir.x * dodge_spd
+		velocity.z = boss_dodge_dir.z * dodge_spd
+		if player != null and is_instance_valid(player):
+			_face_direction(player.global_position - global_position, 8.0, delta)
+		if model_holder != null:
+			model_holder.rotation.z = lerpf(model_holder.rotation.z, deg_to_rad(14.0 * boss_dodge_sign), clampf(14.0 * delta, 0.0, 1.0))
+		_play_anim(_run_anim(), false, 0.08)
+		move_and_slide()
+		_enforce_corridor_safe_bounds()
+		set_meta("base_y", global_position.y)
+		return
+	elif is_boss and model_holder != null and absf(model_holder.rotation.z) > 0.002:
+		model_holder.rotation.z = lerpf(model_holder.rotation.z, 0.0, clampf(12.0 * delta, 0.0, 1.0))
 
 	_update_perception(delta)
 	_update_alert_indicator()
@@ -2010,6 +2274,12 @@ func _physics_process(delta: float) -> void:
 		knockback_vel = knockback_vel.move_toward(Vector3.ZERO, 16.0 * delta)
 	else:
 		knockback_vel = Vector3.ZERO
+
+	# Anti-cheese Warlord Resolve: if player flees outside the Glacier Arch Gate, Boss recovers HP!
+	if is_boss and hp < max_hp and target_node == null and state in [State.GUARD, State.PATROL]:
+		var p_outside: bool = (player == null or not is_instance_valid(player)) or (not _is_pos_inside_boss_arena(player.global_position, 6.5))
+		if boss_returning_to_cave or p_outside:
+			_tick_boss_disengage_regen(delta)
 
 	match state:
 		State.GUARD:
@@ -2141,6 +2411,9 @@ func _physics_process(delta: float) -> void:
 					time_since_seen = 99.0
 					boss_outside_cave_timer = 0.0
 					boss_returning_to_cave = true
+					boss_regen_delay = 3.5
+					boss_regen_announced = false
+					boss_charge_stage = 0
 					_enter_state(State.PATROL)
 				elif (not is_boss) and home_d > leash_radius:
 					# Clean leash disengagement: walk smoothly back to patrol route with ZERO ?? / ! stutter!
@@ -2153,24 +2426,36 @@ func _physics_process(delta: float) -> void:
 				else:
 					var goal: Vector3 = target_node.global_position if (can_see_target or is_boss) else last_known_pos
 					var dist_t: float = Vector2(goal.x - global_position.x, goal.z - global_position.z).length()
-					# Final Boss cycles smoothly between Heavy Club (melee) and Infinite War Spears (ranged)!
+					# Smart Boss Kravn weapon choice:
+					#   - Far (>= 9.0m) -> pull out Infinite War Spears & throw!
+					#   - Close (<= 6.2m) -> switch back to Heavy Club & smash!
 					if is_boss:
 						boss_switch_timer -= delta
-						if boss_mode == 0 and (dist_t >= 14.5 or boss_hold_mouth):
-							boss_range_pressure += delta * (1.8 if boss_hold_mouth else 1.0)
-						elif boss_mode == 1 and dist_t <= 3.4:
-							boss_range_pressure += delta
-						else:
-							boss_range_pressure = maxf(0.0, boss_range_pressure - delta * 0.5)
-						if boss_switch_timer <= 0.0 or boss_range_pressure >= 3.0:
-							_set_boss_mode(1 - boss_mode, true)
+						if boss_mode == 0 and boss_switch_cd <= 0.0 and (dist_t >= 9.0 or boss_hold_mouth):
+							_set_boss_mode(1, true)
+							throw_cooldown = minf(throw_cooldown, 0.35)
+						elif boss_mode == 1 and boss_switch_cd <= 0.0 and dist_t <= 6.2 and not boss_hold_mouth:
+							_set_boss_mode(0, true)
+						elif boss_switch_timer <= 0.0 and not boss_hold_mouth:
+							if dist_t >= 7.5 and boss_mode == 0:
+								_set_boss_mode(1, true)
+							elif dist_t < 7.5 and boss_mode == 1:
+								_set_boss_mode(0, true)
+							else:
+								boss_switch_timer = 4.0
 
 					var melee_r: float = (3.85 if boss_mode == 0 else 3.35) if is_boss else (3.30 if is_elite_tanker else (3.05 if enemy_class == "tanker" else (2.75 if weapon_kind == WeaponKind.SPEAR else 2.25)))
+					var standoff_r: float = melee_r * (0.86 if is_boss else 0.90)
+
+					# Phase II+ Bull-Rush Charge Slam punishes mid-range kiting inside the Glacier Corridor!
+					if is_boss and boss_phase >= 2 and boss_charge_cd <= 0.0 and boss_charge_stage == 0 and not boss_hold_mouth and can_see_target and dist_t >= 9.2 and dist_t <= 19.5:
+						_start_boss_charge_slam(goal)
+						return
 
 					# Spear Raider / Boss Spear-Phase infinite javelin throw!
 					var can_spear_throw: bool = (is_boss and boss_mode == 1) or (not is_boss and weapon_kind == WeaponKind.SPEAR)
-					var throw_min_r: float = 5.6 if is_boss else 7.2
-					var throw_max_r: float = 32.0 if is_boss else 16.5
+					var throw_min_r: float = 6.2 if is_boss else 7.2
+					var throw_max_r: float = 36.0 if is_boss else 16.5
 					if can_spear_throw and can_see_target and dist_t >= throw_min_r and dist_t <= throw_max_r and throw_cooldown <= 0.0 and attack_cooldown <= 0.0:
 						_enter_state(State.ATTACK)
 					elif dist_t <= melee_r and attack_cooldown <= 0.0 and can_see_target:
@@ -2182,15 +2467,29 @@ func _physics_process(delta: float) -> void:
 							_enter_state(State.ATTACK)
 						else:
 							_enter_state(State.FLANK_CIRCLE)
+					elif dist_t <= standoff_r and can_see_target:
+						# Hold ground cleanly in front of player during attack_cooldown (ZERO Tanker spinning!)
+						if dist_t < 1.48:
+							var back_v := Vector3(global_position.x - goal.x, 0.0, global_position.z - goal.z)
+							if back_v.length_squared() > 0.01:
+								back_v = back_v.normalized()
+								velocity.x = lerpf(velocity.x, back_v.x * _walk_speed() * 0.72, clampf(10.0 * delta, 0.0, 1.0))
+								velocity.z = lerpf(velocity.z, back_v.z * _walk_speed() * 0.72, clampf(10.0 * delta, 0.0, 1.0))
+						else:
+							velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
+							velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
+						if dist_t >= 0.78:
+							_face_direction(goal - global_position, 5.2, delta)
+						_play_anim(_idle_anim(), false, 0.16)
 					elif boss_hold_mouth:
 						# Boss reached the Ice Cave entrance threshold; glare menacingly at fleeing player!
 						velocity.x = move_toward(velocity.x, 0.0, 18.0 * delta)
 						velocity.z = move_toward(velocity.z, 0.0, 18.0 * delta)
-						_face_direction(goal - global_position, 9.0, delta)
+						_face_direction(goal - global_position, 7.0, delta)
 						_play_anim(_idle_anim(), false, 0.16)
-					elif is_boss and boss_mode == 1 and can_see_target and dist_t >= 8.5 and dist_t <= 16.0:
+					elif is_boss and boss_mode == 1 and can_see_target and dist_t >= 8.5 and dist_t <= 17.5:
 						# Boss circles menacingly while lining up his next Infinite War Spear throw!
-						_face_direction(goal - global_position, 9.0, delta)
+						_face_direction(goal - global_position, 6.5, delta)
 						var rad_v := Vector3(goal.x - global_position.x, 0.0, goal.z - global_position.z).normalized()
 						var tang_v := Vector3(-rad_v.z, 0.0, rad_v.x) * flank_dir
 						var st_v: Vector3 = _compute_steered_dir(tang_v)
@@ -2199,7 +2498,7 @@ func _physics_process(delta: float) -> void:
 						_play_anim(_walk_anim(), false, 0.14)
 					else:
 						var move_goal: Vector3 = _boss_guided_goal(goal) if (is_boss or not boss_corridor_waypoints.is_empty()) else goal
-						_move_toward_point(move_goal, _run_speed(), delta, 9.5)
+						_move_toward_point(move_goal, _run_speed(), delta, 6.8 if (enemy_class == "tanker" or is_boss) else 8.8)
 						_play_anim(_run_anim(), false, 0.14)
 
 		State.FLANK_CIRCLE:
@@ -2232,20 +2531,36 @@ func _physics_process(delta: float) -> void:
 			attack_timer += delta
 			velocity.x = move_toward(velocity.x, 0.0, 22.0 * delta)
 			velocity.z = move_toward(velocity.z, 0.0, 22.0 * delta)
-			# Track target during early wind-up, then lock strike direction so player can dodge!
-			if attack_timer < attack_hit_time * 0.65 and target_node != null and is_instance_valid(target_node):
-				_face_direction(target_node.global_position - global_position, 10.5, delta)
-			# Small forward lunge right before melee impact
-			if attack_kind != "Spear_Throw" and attack_timer >= attack_hit_time - 0.16 and attack_timer <= attack_hit_time + 0.04:
+			var cur_atk_dist: float = 99.0
+			if target_node != null and is_instance_valid(target_node):
+				cur_atk_dist = Vector2(target_node.global_position.x - global_position.x, target_node.global_position.z - global_position.z).length()
+			# Track target smoothly during early wind-up, then lock strike direction so player can dodge!
+			if attack_timer < attack_hit_time * 0.55 and target_node != null and is_instance_valid(target_node) and cur_atk_dist >= 0.78:
+				_face_direction(target_node.global_position - global_position, 5.8 if (enemy_class == "tanker" or is_boss) else 7.5, delta)
+			# Small forward lunge right before melee impact ONLY if not already hugging player!
+			if attack_kind != "Spear_Throw" and attack_timer >= attack_hit_time - 0.16 and attack_timer <= attack_hit_time + 0.04 and cur_atk_dist > (1.95 if is_boss else 1.55):
 				var fwd_lunge: Vector3 = global_transform.basis.z.normalized()
-				velocity.x = fwd_lunge.x * (2.6 if enemy_class == "tanker" else 3.2)
-				velocity.z = fwd_lunge.z * (2.6 if enemy_class == "tanker" else 3.2)
+				velocity.x = fwd_lunge.x * (2.4 if enemy_class == "tanker" else 3.0)
+				velocity.z = fwd_lunge.z * (2.4 if enemy_class == "tanker" else 3.0)
 			if not attack_did_hit and attack_timer >= attack_hit_time:
 				attack_did_hit = true
 				_execute_attack_hit()
 			if attack_timer >= attack_duration:
+				if is_boss and boss_combo_followup and attack_kind == "Club_Swing" and target_node != null and is_instance_valid(target_node):
+					var c_dist: float = Vector2(target_node.global_position.x - global_position.x, target_node.global_position.z - global_position.z).length()
+					if c_dist <= 6.2:
+						boss_combo_followup = false
+						boss_force_smash = true
+						_start_attack_sequence()
+						return
+				boss_combo_followup = false
 				if is_boss:
-					attack_cooldown = (0.58 if boss_enraged else 0.85) if boss_mode == 1 else (0.72 if boss_enraged else 1.02)
+					if boss_phase >= 3:
+						attack_cooldown = 0.42 if boss_mode == 1 else 0.52
+					elif boss_phase >= 2:
+						attack_cooldown = 0.54 if boss_mode == 1 else 0.66
+					else:
+						attack_cooldown = 0.66 if boss_mode == 1 else 0.78
 				else:
 					attack_cooldown = 1.15 if enemy_class == "tanker" else (0.95 if weapon_kind == WeaponKind.SPEAR else 0.75)
 				_release_token()
@@ -2254,7 +2569,9 @@ func _physics_process(delta: float) -> void:
 		State.STAGGER:
 			velocity.x = knockback_vel.x
 			velocity.z = knockback_vel.z
-			if state_timer >= 0.56:
+			var stag_limit: float = boss_stagger_dur if is_boss else 0.56
+			if state_timer >= stag_limit:
+				boss_stagger_dur = 0.56
 				_enter_state(State.CHASE)
 
 	# Blend residual knockback smoothly on non-stagger states
@@ -2263,6 +2580,7 @@ func _physics_process(delta: float) -> void:
 		velocity.z += knockback_vel.z * 0.35
 
 	move_and_slide()
+	_enforce_corridor_safe_bounds()
 	_sync_locomotion_anim_speed()
 	# Anti-void safety net: if any enemy ever slips underneath terrain, snap cleanly back to ground!
 	if global_position.y < minf(home_pos.y - 16.0, 4.0) and main != null:
@@ -2272,3 +2590,343 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector3.ZERO
 		reset_physics_interpolation()
 	set_meta("base_y", global_position.y)
+
+
+func _try_trigger_boss_dodge() -> bool:
+	if not is_boss or player == null or not is_instance_valid(player):
+		return false
+	# Only dodge in Phase 2-3 (never in Phase 1!)
+	if boss_phase < 2:
+		return false
+	if boss_dodge_cd > 0.0 or boss_dodge_timer > 0.0:
+		return false
+	# Allow dodging in mobile states or very early attack wind-up (NOT mid-swing or stagger!)
+	if state == State.STAGGER or state == State.DEAD or boss_charge_stage > 0:
+		return false
+	if state == State.ATTACK and attack_timer >= 0.16:
+		return false
+	var projs: Variant = player.get("projectiles")
+	if not (projs is Array):
+		return false
+	var boss_center: Vector3 = global_position + Vector3(0.0, 1.35 * visual_scale, 0.0)
+	var space := get_world_3d().direct_space_state
+	for pv in (projs as Array):
+		if not (pv is Node3D) or not is_instance_valid(pv):
+			continue
+		var p := pv as Node3D
+		if bool(p.get_meta("stuck", false)):
+			continue
+		var pkind: int = int(p.get_meta("kind", 0))
+		if pkind != 1 and pkind != 2:  # KNIFE=1, SPEAR=2
+			continue
+		# Close-range throws (<= 12m) cannot be dodged!
+		var throw_origin: Vector3 = p.get_meta("launch_pos", player.global_position)
+		var throw_dist: float = Vector2(throw_origin.x - global_position.x, throw_origin.z - global_position.z).length()
+		if throw_dist <= 12.0:
+			continue
+		var pvel: Vector3 = p.get_meta("vel", Vector3.ZERO)
+		var spd: float = pvel.length()
+		if spd < 10.0:
+			continue
+		var vdir: Vector3 = pvel / spd
+		var to_b: Vector3 = boss_center - p.global_position
+		var fwd_d: float = to_b.dot(vdir)
+		if fwd_d < 1.1 or fwd_d > 20.0:
+			continue
+		var tti: float = fwd_d / spd
+		if tti > 0.65:
+			continue
+		var perp_v: Vector3 = to_b - vdir * fwd_d
+		if perp_v.length() > 1.85:
+			continue
+		# Incoming spear/knife detected! Pick clearest lateral dodge side (left vs right of flight vector)
+		var flat_v := Vector3(vdir.x, 0.0, vdir.z)
+		if flat_v.length_squared() < 0.001:
+			continue
+		flat_v = flat_v.normalized()
+		var side_r := Vector3(-flat_v.z, 0.0, flat_v.x)
+		var side_l: Vector3 = -side_r
+		var excl: Array[RID] = [get_rid()]
+		var orig_ray: Vector3 = global_position + Vector3(0.0, 1.1, 0.0)
+		var qr := PhysicsRayQueryParameters3D.create(orig_ray, orig_ray + side_r * 3.6)
+		qr.collision_mask = 1
+		qr.exclude = excl
+		var ql := PhysicsRayQueryParameters3D.create(orig_ray, orig_ray + side_l * 3.6)
+		ql.collision_mask = 1
+		ql.exclude = excl
+		var hr := space.intersect_ray(qr)
+		var hl := space.intersect_ray(ql)
+		var dr: float = 3.6 if hr.is_empty() else orig_ray.distance_to(hr["position"])
+		var dl: float = 3.6 if hl.is_empty() else orig_ray.distance_to(hl["position"])
+		# Also reject any lateral dodge direction that would push Boss outside the Glacier Corridor safe envelope!
+		if not boss_corridor_waypoints.is_empty():
+			var env_r: Dictionary = _corridor_envelope_info(global_position + side_r * 2.8)
+			if bool(env_r.get("active", false)) and float(env_r["dist"]) > float(env_r["safe_hw"]) - 0.15:
+				dr = minf(dr, 0.9)
+			var env_l: Dictionary = _corridor_envelope_info(global_position + side_l * 2.8)
+			if bool(env_l.get("active", false)) and float(env_l["dist"]) > float(env_l["safe_hw"]) - 0.15:
+				dl = minf(dl, 0.9)
+		var chosen_dir: Vector3
+		if dr >= dl + 0.35:
+			chosen_dir = side_r
+			boss_dodge_sign = 1.0
+		elif dl >= dr + 0.35:
+			chosen_dir = side_l
+			boss_dodge_sign = -1.0
+		else:
+			if perp_v.dot(side_r) >= 0.0:
+				chosen_dir = side_r
+				boss_dodge_sign = 1.0
+			else:
+				chosen_dir = side_l
+				boss_dodge_sign = -1.0
+		if maxf(dr, dl) < 1.35:
+			return false
+		boss_dodge_dir = chosen_dir.normalized()
+		boss_dodge_timer = 0.40
+		boss_dodge_cd = 5.0
+		target_node = player
+		can_see_target = true
+		time_since_seen = 0.0
+		if state != State.CHASE:
+			_enter_state(State.CHASE)
+		if player.has_method("_spawn_env_impact_fx"):
+			player.call("_spawn_env_impact_fx", global_position + Vector3(0.0, 0.15, 0.0), Vector3.UP, null)
+		AudioManager.play_sfx_3d("combat/throw_whoosh", global_position, 1.5, 0.10, 46.0, 0.15)
+		if main != null and main.has_method("show_toast"):
+			main.call("show_toast", "KRAVN DODGED!", Color(1.0, 0.72, 0.30))
+		return true
+	return false
+
+
+# ==============================================================================
+# BOSS KRAVN — ENDGAME WARLORD MECHANICS (SHOCKWAVE, CHARGE SLAM, REGEN)
+# ==============================================================================
+
+func _reset_boss_combat_state() -> void:
+	boss_phase = 1
+	boss_enraged = false
+	boss_stagger_dur = 0.56
+	boss_rage_guard_timer = 0.0
+	boss_vulnerable_timer = 0.0
+	boss_charge_cd = 5.5
+	boss_charge_stage = 0
+	boss_charge_timer = 0.0
+	boss_force_smash = false
+	boss_combo_followup = false
+	boss_summoned_p2 = false
+	boss_regen_delay = 0.0
+	boss_regen_announced = false
+	boss_alert_banner = ""
+	boss_alert_banner_timer = 0.0
+	_clear_boss_shockwaves()
+
+
+func _set_boss_banner(msg: String, duration: float = 2.0) -> void:
+	boss_alert_banner = msg
+	boss_alert_banner_timer = duration
+
+
+func _boss_roar_knockback(radius: float, impulse: float) -> void:
+	if player == null or not is_instance_valid(player) or bool(player.get("is_dead")):
+		return
+	var diff: Vector3 = player.global_position - global_position
+	var flat := Vector3(diff.x, 0.0, diff.z)
+	var dist: float = flat.length()
+	if dist <= radius and absf(diff.y) <= 3.0:
+		var push_n: Vector3 = flat.normalized() if dist > 0.01 else global_transform.basis.z.normalized()
+		player.velocity += push_n * impulse + Vector3(0.0, 2.2, 0.0)
+		player.set("cam_punch_pitch", 0.065)
+
+
+func _tick_boss_disengage_regen(delta: float) -> void:
+	if not is_boss or hp >= max_hp:
+		return
+	if boss_regen_delay > 0.0:
+		boss_regen_delay = maxf(0.0, boss_regen_delay - delta)
+		return
+	if not boss_regen_announced:
+		boss_regen_announced = true
+		if main != null and main.has_method("show_toast"):
+			main.call("show_toast", "KRAVN RECOVERS HIS STRENGTH IN THE ICE CAVE!", Color(1.0, 0.58, 0.30))
+	hp = minf(max_hp, hp + max_hp * 0.05 * delta)
+	set_meta("hp", hp)
+	# Sync phase state cleanly if Boss recovers above phase thresholds
+	if hp > max_hp * 0.70 and boss_phase > 1:
+		boss_phase = 1
+		boss_enraged = false
+		boss_rage_guard_timer = 0.0
+	elif hp > max_hp * 0.35 and boss_phase > 2:
+		boss_phase = 2
+		boss_rage_guard_timer = 0.0
+
+
+func _start_boss_charge_slam(goal: Vector3) -> void:
+	if boss_mode != 0:
+		_set_boss_mode(0, false)
+	boss_charge_stage = 1
+	boss_charge_timer = 0.55
+	boss_charge_cd = 7.2 if boss_phase >= 3 else 9.5
+	var to_g := Vector3(goal.x - global_position.x, 0.0, goal.z - global_position.z)
+	boss_charge_dir = to_g.normalized() if to_g.length_squared() > 0.001 else global_transform.basis.z.normalized()
+	_set_boss_banner("CHARGE SLAM INCOMING!", 1.8)
+	AudioManager.play_sfx_3d("enemies/boss_enrage_roar", global_position, 2.2, 0.08, 75.0, 0.35)
+	_play_anim("Hit_React", true, 0.06)
+	if main != null and main.has_method("show_toast"):
+		main.call("show_toast", "KRAVN CHARGES — DODGE SIDEWAYS!", Color(1.0, 0.32, 0.18))
+
+
+func _process_boss_charge_slam(delta: float) -> bool:
+	if target_node == null or not is_instance_valid(target_node) or bool(target_node.get("is_dead")):
+		boss_charge_stage = 0
+		return false
+	if not is_on_floor():
+		velocity.y -= GRAVITY * delta
+	else:
+		velocity.y = minf(velocity.y, 0.0)
+
+	if boss_charge_stage == 1:
+		# Telegraph wind-up: lock eyes on player & crouch/glow before sprinting!
+		boss_charge_timer -= delta
+		velocity.x = move_toward(velocity.x, 0.0, 24.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 24.0 * delta)
+		var to_t := Vector3(target_node.global_position.x - global_position.x, 0.0, target_node.global_position.z - global_position.z)
+		if to_t.length_squared() > 0.01:
+			boss_charge_dir = to_t.normalized()
+			_face_direction(boss_charge_dir, 10.0, delta)
+		if boss_charge_timer <= 0.0:
+			boss_charge_stage = 2
+			boss_charge_timer = 1.35
+			AudioManager.play_sfx_3d("enemies/udam_attack_shout", global_position, 2.2, 0.08, 65.0, 0.25)
+		move_and_slide()
+		_enforce_corridor_safe_bounds()
+		set_meta("base_y", global_position.y)
+		return true
+
+	if boss_charge_stage == 2:
+		# Bull-Rush Sprint guided smoothly along the Glacier Corridor!
+		boss_charge_timer -= delta
+		var rush_goal: Vector3 = _boss_guided_goal(target_node.global_position)
+		var to_g := Vector3(rush_goal.x - global_position.x, 0.0, rush_goal.z - global_position.z)
+		if to_g.length_squared() > 0.04:
+			boss_charge_dir = boss_charge_dir.lerp(to_g.normalized(), clampf(4.2 * delta, 0.0, 1.0)).normalized()
+		var rush_spd: float = 11.4 if boss_phase >= 3 else 10.6
+		velocity.x = boss_charge_dir.x * rush_spd
+		velocity.z = boss_charge_dir.z * rush_spd
+		_face_direction(boss_charge_dir, 9.0, delta)
+		_play_anim("Club_Run", false, 0.06)
+		if anim_player != null:
+			anim_player.speed_scale = 1.48
+		move_and_slide()
+		_enforce_corridor_safe_bounds()
+		set_meta("base_y", global_position.y)
+
+		var dist_now: float = Vector2(target_node.global_position.x - global_position.x, target_node.global_position.z - global_position.z).length()
+		if dist_now <= 4.35:
+			boss_charge_stage = 0
+			boss_force_smash = true
+			_enter_state(State.ATTACK)
+			return true
+		if boss_charge_timer <= 0.0:
+			# Whiff recovery window if player sidestepped the Bull-Rush!
+			boss_charge_stage = 3
+			boss_charge_timer = 0.78
+			boss_vulnerable_timer = maxf(boss_vulnerable_timer, 1.15)
+			_set_boss_banner("CHARGE MISSED — HEADSHOT NOW!", 1.2)
+			_play_anim("Club_Idle", false, 0.10)
+		return true
+
+	if boss_charge_stage == 3:
+		boss_charge_timer -= delta
+		velocity.x = move_toward(velocity.x, 0.0, 18.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 18.0 * delta)
+		move_and_slide()
+		_enforce_corridor_safe_bounds()
+		set_meta("base_y", global_position.y)
+		if boss_charge_timer <= 0.0:
+			boss_charge_stage = 0
+			_enter_state(State.CHASE)
+		return true
+
+	boss_charge_stage = 0
+	return false
+
+
+func _spawn_boss_shockwave(origin: Vector3) -> void:
+	var ring := MeshInstance3D.new()
+	ring.name = "BossFrostShockwave"
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.84
+	torus.outer_radius = 1.00
+	torus.rings = 18
+	torus.ring_segments = 8
+	ring.mesh = torus
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_color = Color(1.0, 0.38, 0.20, 0.90) if boss_phase >= 3 else Color(0.76, 0.94, 1.0, 0.88)
+	ring.material_override = mat
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var parent_n: Node = get_parent() if get_parent() != null else self
+	parent_n.add_child(ring)
+	ring.global_position = Vector3(origin.x, global_position.y + 0.16, origin.z)
+	ring.scale = Vector3(1.2, 0.45, 1.2)
+
+	var sw_dmg: float = 38.0 if boss_phase >= 3 else (34.0 if boss_phase >= 2 else 28.0)
+	boss_shockwaves.append({
+		"mesh": ring,
+		"mat": mat,
+		"origin": Vector3(origin.x, global_position.y, origin.z),
+		"radius": 1.2,
+		"max_radius": 8.2,
+		"elapsed": 0.0,
+		"duration": 0.58,
+		"damage": sw_dmg,
+		"hit_player": false,
+	})
+
+
+func _update_boss_shockwaves(delta: float) -> void:
+	if boss_shockwaves.is_empty():
+		return
+	var i: int = boss_shockwaves.size() - 1
+	while i >= 0:
+		var sw: Dictionary = boss_shockwaves[i]
+		sw["elapsed"] = float(sw["elapsed"]) + delta
+		var t: float = clampf(float(sw["elapsed"]) / maxf(float(sw["duration"]), 0.05), 0.0, 1.0)
+		var r: float = lerpf(1.2, float(sw["max_radius"]), t)
+		sw["radius"] = r
+		var ring: MeshInstance3D = sw.get("mesh", null)
+		var mat: StandardMaterial3D = sw.get("mat", null)
+		if ring != null and is_instance_valid(ring):
+			ring.scale = Vector3(r, lerpf(0.50, 0.22, t), r)
+		if mat != null:
+			mat.albedo_color.a = (1.0 - t) * 0.88
+
+		# Check player ring intersection: jumping cleanly (>0.58m above floor) dodges the shockwave!
+		if not bool(sw["hit_player"]) and player != null and is_instance_valid(player) and not bool(player.get("is_dead")):
+			var orig: Vector3 = sw["origin"]
+			var ppos: Vector3 = player.global_position
+			var d_flat: float = Vector2(ppos.x - orig.x, ppos.z - orig.z).length()
+			if d_flat >= maxf(0.5, r - 1.25) and d_flat <= r + 0.45:
+				var height_over: float = ppos.y - orig.y
+				var jumped_over: bool = (not player.is_on_floor()) and (height_over > 0.58)
+				if not jumped_over and absf(height_over) <= 2.4:
+					sw["hit_player"] = true
+					player.call("take_damage", float(sw["damage"]), orig, "%s Shockwave" % display_name)
+					player.set("cam_punch_pitch", 0.085)
+
+		if t >= 1.0:
+			if ring != null and is_instance_valid(ring):
+				ring.queue_free()
+			boss_shockwaves.remove_at(i)
+		i -= 1
+
+
+func _clear_boss_shockwaves() -> void:
+	for sw in boss_shockwaves:
+		var ring: Variant = sw.get("mesh", null)
+		if ring is Node and is_instance_valid(ring):
+			(ring as Node).queue_free()
+	boss_shockwaves.clear()

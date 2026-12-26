@@ -143,9 +143,9 @@ def build_layout():
         nx_l, ny_l = -ty, tx
         nx_r, ny_r = ty, -tx
 
-        # Keep floor 11m..15m clear, narrow slightly in the middle cathedral (s ~ 0.50..0.68) for maximum awe!
-        narrow_squeeze = 1.0 - 0.16 * math.sin(((s - 0.25) / 0.61) * math.pi)
-        wall_off = max(9.6, (half_w + 1.8) * narrow_squeeze)
+        # Keep floor 14.5m..18m clear so overhanging walls & hanging icicles stay cleanly outside the walkway!
+        narrow_squeeze = 1.0 - 0.08 * math.sin(((s - 0.25) / 0.61) * math.pi)
+        wall_off = max(12.2, (half_w + 3.4) * narrow_squeeze)
 
         for side_idx, (snx, sny, tag) in enumerate(((nx_l, ny_l, "West"), (nx_r, ny_r, "East"))):
             wbx = cx + snx * wall_off
@@ -166,13 +166,16 @@ def build_layout():
             sx = rng.uniform(1.06, 1.24)
             sy = rng.uniform(1.02, 1.26)
             sz = rng.uniform(1.00, 1.18)
-            add("CorridorWalls", f"CanyonWall_{tag}_{i:02d}", kit_key, wbx, wby, -1.2, yaw_in, pitch_in, roll_j, (sx, sy, sz))
+            # Anchor wall base to corridor centerline floor height (never bury hanging icicles into snow!)
+            floor_z = gmap.get_height(cx, cy)
+            wall_z_off = (floor_z - 1.4) - gmap.get_height(wbx, wby)
+            add("CorridorWalls", f"CanyonWall_{tag}_{i:02d}", kit_key, wbx, wby, wall_z_off, yaw_in, pitch_in, roll_j, (sx, sy, sz))
 
-            # Tuck crystal spires & fallen ice boulders into wall joints to hide seams & ground bases!
+            # Tuck crystal spires & fallen ice boulders behind wall edge so corridor stays snag-free!
             if i % 2 == side_idx:
-                sp_off = wall_off - 2.4
+                sp_off = wall_off - 0.6
                 add("Details", f"Corridor_Spire_{tag}_{i:02d}", "pillar",
-                    cx + snx * sp_off, cy + sny * sp_off, -0.8,
+                    cx + snx * sp_off, cy + sny * sp_off, -1.0,
                     rng.uniform(0.0, math.tau), rng.uniform(-0.06, 0.06), rng.uniform(-0.06, 0.06),
                     rng.uniform(0.72, 1.05))
             if (i + side_idx) % 2 == 0:

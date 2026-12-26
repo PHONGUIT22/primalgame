@@ -27,6 +27,7 @@ var rewards: Dictionary = {"stone": 2, "branch": 2, "meat": 1}
 
 var state: int = State.HOSTILE
 var enemies: Array[Node] = []
+var summoned_reinforcements: Array[Node] = []
 var total_enemies: int = 0
 var alive_enemies: int = 0
 var alert_calm_timer: float = 0.0
@@ -346,9 +347,112 @@ func respawn_at_dawn_if_uncaptured(player_pos: Vector3) -> int:
 	return revived_n
 
 
+func spawn_boss_reinforcements(boss_node: Node3D, target_node: Node3D) -> Array[Node]:
+	var spawned: Array[Node] = []
+	if main == null or not is_instance_valid(main) or boss_node == null:
+		return spawned
+	var anchor: Vector3 = boss_node.get("boss_cave_origin") if boss_node.get("boss_cave_origin") is Vector3 else campfire_pos
+	var specs := [
+		{
+			"weapon_kind": 0,
+			"display_name": "Krok Frost Spear Raider",
+			"weapon_path": "res://assets/weapons/weapon_stone_spear.glb",
+			"max_hp": 115.0,
+			"offset": Vector2(-2.2, -1.6),
+		},
+		{
+			"weapon_kind": 1,
+			"display_name": "Krok Frost Knife Raider",
+			"weapon_path": "res://assets/weapons/weapon_stone_knife.glb",
+			"max_hp": 105.0,
+			"offset": Vector2(2.2, -1.4),
+		},
+	]
+	var ray_excl: Variant = main.get("ground_ray_exclude")
+	var cw3: Array[Vector3] = []
+	var boss_cw: Variant = boss_node.get("boss_corridor_waypoints")
+	if boss_cw is Array:
+		for wp in boss_cw:
+			if wp is Vector3:
+				cw3.append(wp as Vector3)
+
+	for i in range(specs.size()):
+		var sp: Dictionary = specs[i]
+		var off: Vector2 = sp["offset"]
+		var sx: float = anchor.x + off.x
+		var sz: float = anchor.z + off.y
+		var sgy: float = float(main.call("_mob_ground_height_at", sx, sz, anchor.y))
+		var home_v := Vector3(sx, sgy + 0.08, sz)
+		var raider := CharacterBody3D.new()
+		raider.set_script(UdamEnemyAIScript)
+		raider.name = "Udam_%s_WarHorn_%d_%d" % [outpost_id, i, Time.get_ticks_msec() % 10000]
+		main.add_child(raider)
+		var cfg_d := {
+			"main": main,
+			"player": player,
+			"game_flow": game_flow,
+			"outpost": self,
+			"enemy_class": "warrior",
+			"weapon_kind": int(sp["weapon_kind"]),
+			"display_name": String(sp["display_name"]),
+			"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+			"weapon_path": String(sp["weapon_path"]),
+			"visual_scale": 1.04,
+			"max_hp": float(sp["max_hp"]),
+			"is_cave_guard": true,
+			"can_carry_torch": false,
+			"home_pos": home_v,
+			"home_yaw": boss_node.rotation.y,
+			"patrol_points": [home_v, boss_node.global_position],
+			"boss_cave_mouth": outpost_corridor_mouth,
+			"boss_cave_exit_dir": outpost_corridor_exit_dir,
+			"boss_corridor_waypoints": cw3,
+		}
+		raider.call("configure", cfg_d)
+		raider.set_meta("is_boss_summon", true)
+		if ray_excl is Array:
+			(ray_excl as Array).append(raider.get_rid())
+		# Collision exceptions with all outpost enemies so narrow Ice Cave never jams!
+		for existing in enemies:
+			if is_instance_valid(existing) and existing is PhysicsBody3D:
+				raider.add_collision_exception_with(existing as PhysicsBody3D)
+		for prev_s in spawned:
+			if is_instance_valid(prev_s) and prev_s is PhysicsBody3D:
+				raider.add_collision_exception_with(prev_s as PhysicsBody3D)
+		raider.connect("enemy_died", _on_enemy_died)
+		raider.connect("enemy_alerted", _on_enemy_alerted)
+		enemies.append(raider)
+		summoned_reinforcements.append(raider)
+		total_enemies += 1
+		alive_enemies += 1
+		if target_node != null and is_instance_valid(target_node) and raider.has_method("force_alert_on"):
+			raider.call("force_alert_on", target_node)
+		spawned.append(raider)
+	return spawned
+
+
+func clear_boss_reinforcements() -> void:
+	if summoned_reinforcements.is_empty():
+		return
+	for r in summoned_reinforcements:
+		if is_instance_valid(r):
+			enemies.erase(r)
+			total_enemies = maxi(0, total_enemies - 1)
+			if game_flow != null and game_flow.has_method("unregister_enemy"):
+				game_flow.call("unregister_enemy", r)
+			r.queue_free()
+	summoned_reinforcements.clear()
+	var alive: int = 0
+	for e in enemies:
+		if is_instance_valid(e) and not bool(e.get_meta("is_dead", false)):
+			alive += 1
+	alive_enemies = alive
+
+
 func reset_if_uncaptured() -> void:
 	if state == State.CAPTURED or state == State.CLEARED_UNLIT:
 		return
+	clear_boss_reinforcements()
 	var count_alive: int = 0
 	for e in enemies:
 		if not is_instance_valid(e):

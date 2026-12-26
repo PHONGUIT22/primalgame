@@ -155,16 +155,16 @@ func _stream_wildlife_budget(ppos: Vector3) -> void:
 		var d2: float = dx * dx + dz * dz
 
 		if bool(n.get_meta("is_dead", false)):
-			var dead_vis: bool = (d2 <= r1_sh)
+			# Match WildlifeDirector.WILDLIFE_VIS_SLEEP_DIST (92m) so long-range kills never flicker!
+			var dead_vis: bool = (d2 <= 92.0 * 92.0)
 			if n.visible != dead_vis:
 				n.visible = dead_vis
-			# Keep AnimationPlayer active while Death collapse is still playing; once posed, sleep AP to save CPU!
+			# Always keep AnimationPlayer active until Death collapse finishes posing, then sleep AP!
 			var ap_d: AnimationPlayer = e.get("ap", null)
 			if ap_d != null and is_instance_valid(ap_d):
-				var playing_death: bool = float(e.get("death_anim_timer", 0.0)) > 0.0 or (not bool(e.get("death_posed", false)))
-				var want_ap: bool = dead_vis and playing_death
-				if ap_d.active != want_ap:
-					ap_d.active = want_ap
+				var playing_death: bool = (not bool(e.get("death_posed", false)))
+				if ap_d.active != playing_death:
+					ap_d.active = playing_death
 			e["sector_active"] = false
 			continue
 

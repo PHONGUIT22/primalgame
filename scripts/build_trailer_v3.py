@@ -1,5 +1,6 @@
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 FFMPEG = r"D:\ffmpeg\ffmpeg-8.1-full_build\bin\ffmpeg.exe"
 FFPROBE = r"D:\ffmpeg\ffmpeg-8.1-full_build\bin\ffprobe.exe"
@@ -8,34 +9,43 @@ ROOT = r"d:\UIT\NamBonUIT\primalps1"
 SCRATCH = r"C:\Users\HP\.gemini\antigravity\brain\c99350e9-1f6c-42f7-9202-cf5626d4b240\scratch"
 PLATE_MP4 = os.path.join(SCRATCH, "_story_title_plate.mp4")
 MY_GP_AVI = os.path.join(ROOT, "renders", "my_gameplay_20261226_122947.avi")
-OLD_GP_WEBM = os.path.join(ROOT, "renders", "gameplay.webm")
+BOSS_WEBM = os.path.join(ROOT, "renders", "bossbattle.webm")
 AUDIO_DIR = os.path.join(ROOT, "demo_godot", "assets", "audio")
 
-# IMPORTANT: Brand-new Trailer #3 — NEVER overwrites trailer v1 or v2!
+# IMPORTANT: Trailer #3 (60 FPS smooth) — NEVER overwrites trailer v1 or v2!
 OUT_MP4 = os.path.join(ROOT, "renders", "primal_slacker_trailer_v3.mp4")
-WORK_DIR = os.path.join(SCRATCH, "trailer_v3_build")
+WORK_DIR = os.path.join(SCRATCH, "trailer_v3_build_60fps")
 
-VF_CLEAN = "scale=1280:720:flags=lanczos,fps=30,format=yuv420p,setsar=1"
-VF_NATIVE_GP = "scale=1280:720:flags=lanczos,eq=contrast=1.03:saturation=1.05,fps=30,format=yuv420p,setsar=1"
-# Exact borderless 16:9 crop for old gameplay.webm (removes Windows titlebar & pillarboxes)
-VF_OLD_WEBM = "crop=1760:990:79:30,scale=1280:720:flags=lanczos,eq=contrast=1.04:saturation=1.06,fps=30,format=yuv420p,setsar=1"
+TARGET_FPS = 60
+# Optical-flow 60fps interpolation with scene-change detection (zero ghosting across camera cuts!)
+MINTERP_60 = "minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1:scd=fdiff:scd_threshold=10"
+
+VF_STORY_60 = f"scale=1280:720:flags=lanczos,{MINTERP_60},format=yuv420p,setsar=1"
+VF_TITLE_60 = "scale=1280:720:flags=lanczos,fps=60,format=yuv420p,setsar=1"
+VF_NATIVE_GP_60 = f"scale=1280:720:flags=lanczos,eq=contrast=1.03:saturation=1.05,{MINTERP_60},format=yuv420p,setsar=1"
+# Exact borderless 16:9 crop for bossbattle.webm (1920x1020 -> 1760x990) + smooth 60fps motion!
+VF_BOSS_WEBM_60 = f"crop=1760:990:80:30,scale=1280:720:flags=lanczos,eq=brightness=0.05:contrast=1.07:saturation=1.10,{MINTERP_60},format=yuv420p,setsar=1"
+VF_MAMMOTH_60 = f"scale=1280:720:flags=lanczos,{MINTERP_60},format=yuv420p,setsar=1"
 
 STORY_DUR = 17.95
 TITLE_START = 42.40
 TITLE_DUR = 3.68
 
-# User's REAL combat highlights from my_gameplay_20261226_122947.avi (1280x720@30 + native stereo audio)
+# User's REAL combat highlights from my_gameplay_20261226_122947.avi (native stereo audio)
 MY_FIGHT_CLIPS = [
     (  8.10, 2.05, "m1_cave_takedown"),      # Real cave exit -> F TAKEDOWN crimson stab
     ( 52.35, 4.25, "m2_village_ambush"),     # Burst from tall grass -> Village Takedown & Krok alarm brawl
     (108.05, 2.15, "m3_night_spear_snipe"),  # Night outpost spear throw at torch-lit Krok warrior
-    (119.90, 5.75, "m4_night_campfire_4v1"), # Intense 4v1 Spear brawl vs torch-wielding Krok raiders (3 blood splashes!)
+    (119.90, 5.75, "m4_night_campfire_4v1"), # Intense 4v1 Spear brawl vs torch-wielding Krok raiders
     ( 60.85, 1.65, "m5_ice_cave_sprint"),    # Sprint toward towering Glacial Ice Cave Citadel arch
-    ( 89.95, 2.65, "m6_boss_kravn_horde1"),  # Boss Kravn 1200 HP & Heavy Juggernauts charging + knife throw
-    ( 93.40, 2.85, "m7_boss_kravn_horde2"),  # KRAVN DRAWS HIS WAR SPEAR + Juggernaut army club smash!
 ]
 
-# Pre-extracted borderless 1280x720@30fps Mammoth climax clips from old gameplay.webm!
+# User's NEW Ice Cave Boss Battle from renders/bossbattle.webm (clean borderless 1v1 spear duel vs Kravn!)
+NEW_BOSS_CLIPS = [
+    ( 14.55, 5.40, "b6_boss_kravn_duel"),
+]
+
+# Pre-extracted borderless 1280x720 Mammoth climax clips
 CACHED_MAMMOTH_DIR = os.path.join(SCRATCH, "trailer_build")
 OLD_MAMMOTH_FILES = [
     (os.path.join(CACHED_MAMMOTH_DIR, "08_c8_mammoth_herd.mp4"),     "o8_mammoth_herd"),
@@ -44,10 +54,10 @@ OLD_MAMMOTH_FILES = [
 
 
 def run(cmd, desc):
-    print(f"[RUN] {desc}")
+    print(f"[RUN] {desc}", flush=True)
     res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if res.returncode != 0:
-        print(res.stderr[-2500:])
+        print(res.stderr[-2500:], flush=True)
         raise RuntimeError(f"Failed ({res.returncode}): {desc}")
     return res
 
@@ -64,107 +74,132 @@ def probe_dur(path):
 
 def main():
     os.makedirs(WORK_DIR, exist_ok=True)
-    seg_files = []
-    timeline = {}
-    t_cursor = 0.0
+
+    # Pre-convert VFR bossbattle.webm to seekable 60fps CFR first (preserves every frame above 30fps!)
+    boss_cfr = os.path.join(WORK_DIR, "_bossbattle_cfr60.mp4")
+    run([
+        FFMPEG, "-y", "-v", "warning",
+        "-i", BOSS_WEBM,
+        "-r", "60",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p",
+        boss_cfr
+    ], "Convert bossbattle.webm to seekable 60fps CFR")
+
+    # Build ordered list of independent 60fps clip jobs and execute in parallel across 4 CPU workers!
+    jobs = []
 
     # 1. Story Hook (0.00 - 17.95s)
     p1 = os.path.join(WORK_DIR, "00_story.mp4")
-    run([
+    jobs.append(("story", p1, [
         FFMPEG, "-y", "-v", "warning",
         "-ss", "0.00", "-t", f"{STORY_DUR:.3f}", "-i", PLATE_MP4,
-        "-vf", VF_CLEAN,
+        "-vf", VF_STORY_60,
         "-af", "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p", "-r", str(TARGET_FPS),
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
         p1
-    ], "Extract Story Hook (0.00-17.95s)")
-    d_p1 = probe_dur(p1)
-    seg_files.append(p1)
-    timeline["story"] = (t_cursor, d_p1)
-    t_cursor += d_p1
+    ], "60fps Story Hook (0.00-17.95s)"))
 
-    # 2. User's REAL Combat Clips from my_gameplay_20261226_122947.avi (keep native stereo Godot SFX!)
+    # 2. User's REAL Combat Clips from my_gameplay_20261226_122947.avi
     idx = 1
     for ss, dur, label in MY_FIGHT_CLIPS:
         out_c = os.path.join(WORK_DIR, f"{idx:02d}_{label}.mp4")
-        run([
+        jobs.append((label, out_c, [
             FFMPEG, "-y", "-v", "warning",
             "-ss", f"{ss:.3f}", "-t", f"{dur:.3f}", "-i", MY_GP_AVI,
-            "-vf", VF_NATIVE_GP,
+            "-vf", VF_NATIVE_GP_60,
             "-af", f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.05, dur-0.04):.3f}:d=0.04",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p", "-r", str(TARGET_FPS),
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             out_c
-        ], f"Extract user fight clip {label} ({ss:.2f}s +{dur:.2f}s)")
-        d_c = probe_dur(out_c)
-        seg_files.append(out_c)
-        timeline[label] = (t_cursor, d_c)
-        t_cursor += d_c
+        ], f"60fps fight clip {label} ({ss:.2f}s +{dur:.2f}s)"))
         idx += 1
 
-    # 3. Mammoth Climax from old video (pre-extracted borderless 1280x720@30 + silent stereo placeholder track)
+    # 2b. User's NEW Boss Kravn Ice Cave Duel from bossbattle.webm
+    for ss, dur, label in NEW_BOSS_CLIPS:
+        out_c = os.path.join(WORK_DIR, f"{idx:02d}_{label}.mp4")
+        jobs.append((label, out_c, [
+            FFMPEG, "-y", "-v", "warning",
+            "-ss", f"{ss:.3f}", "-t", f"{dur:.3f}", "-i", boss_cfr,
+            "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-vf", VF_BOSS_WEBM_60,
+            "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p", "-r", str(TARGET_FPS),
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-shortest",
+            out_c
+        ], f"60fps boss duel clip {label} ({ss:.2f}s +{dur:.2f}s)"))
+        idx += 1
+
+    # 3. Mammoth Climax clips
     for src_mp4, label in OLD_MAMMOTH_FILES:
         out_c = os.path.join(WORK_DIR, f"{idx:02d}_{label}.mp4")
         d_src = probe_dur(src_mp4)
-        run([
+        jobs.append((label, out_c, [
             FFMPEG, "-y", "-v", "warning",
             "-i", src_mp4,
             "-f", "lavfi", "-t", f"{d_src:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
             "-map", "0:v:0", "-map", "1:a:0",
-            "-vf", VF_CLEAN,
-            "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p",
+            "-vf", VF_MAMMOTH_60,
+            "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p", "-r", str(TARGET_FPS),
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             "-shortest",
             out_c
-        ], f"Add old mammoth clip {label} ({d_src:.2f}s)")
-        d_c = probe_dur(out_c)
-        seg_files.append(out_c)
-        timeline[label] = (t_cursor, d_c)
-        t_cursor += d_c
+        ], f"60fps mammoth clip {label} ({d_src:.2f}s)"))
         idx += 1
 
-    # 4. Finale Title Card (42.40 - 46.08s)
+    # 4. Finale Title Card (42.40 - 46.08s — crisp text fade at 60fps)
     p3 = os.path.join(WORK_DIR, "99_title.mp4")
-    run([
+    jobs.append(("title", p3, [
         FFMPEG, "-y", "-v", "warning",
         "-ss", f"{TITLE_START:.3f}", "-t", f"{TITLE_DUR:.3f}", "-i", PLATE_MP4,
-        "-vf", VF_CLEAN,
+        "-vf", VF_TITLE_60,
         "-af", "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.08",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p", "-r", str(TARGET_FPS),
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
         p3
-    ], "Extract Title Card (42.40-46.08s)")
-    d_p3 = probe_dur(p3)
-    seg_files.append(p3)
-    timeline["title"] = (t_cursor, d_p3)
-    total_dur = t_cursor + d_p3
+    ], "60fps Title Card (42.40-46.08s)"))
 
-    print("\n=== V3 TIMELINE MAP ===")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(run, cmd, desc) for (_, _, cmd, desc) in jobs]
+        for fut in futs:
+            fut.result()
+
+    seg_files = []
+    timeline = {}
+    t_cursor = 0.0
+    for label, out_path, _, _ in jobs:
+        d_c = probe_dur(out_path)
+        seg_files.append(out_path)
+        timeline[label] = (t_cursor, d_c)
+        t_cursor += d_c
+    total_dur = t_cursor
+
+    print("\n=== V3 60FPS TIMELINE MAP ===", flush=True)
     for k, (st, d) in timeline.items():
         print(f"  {k:24s}: {st:6.2f}s -> {st+d:6.2f}s (dur {d:.2f}s)")
-    print(f"  TOTAL DURATION          : {total_dur:.2f}s\n")
+    print(f"  TOTAL DURATION          : {total_dur:.2f}s\n", flush=True)
 
-    concat_txt = os.path.join(WORK_DIR, "concat_v3.txt")
+    concat_txt = os.path.join(WORK_DIR, "concat_v3_60.txt")
     with open(concat_txt, "w", encoding="utf-8") as f:
         for sf in seg_files:
             f.write(f"file '{sf.replace(chr(92), '/')}'\n")
 
-    master_base = os.path.join(WORK_DIR, "master_v3_base.mp4")
+    master_base = os.path.join(WORK_DIR, "master_v3_60_base.mp4")
     run([
         FFMPEG, "-y", "-v", "warning",
         "-f", "concat", "-safe", "0", "-i", concat_txt,
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-r", "30",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p", "-r", str(TARGET_FPS),
         "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
         master_base
-    ], "Concat master v3 video + native audio")
+    ], "Concat master v3 60fps video + native audio")
 
-    # Layer driving tribal war drums (mus_combat -> mus_boss_ull) + exact Mammoth SFX -> DEAD STOP ON YOU DIED!
+    # Layer driving tribal war drums (mus_combat -> mus_boss_ull) + synced Boss Duel SFX + Mammoth SFX -> DEAD STOP ON YOU DIED!
     t_m1 = timeline["m1_cave_takedown"][0]
     t_m5 = timeline["m5_ice_cave_sprint"][0]
+    t_b6, d_b6 = timeline["b6_boss_kravn_duel"]
     t_o8 = timeline["o8_mammoth_herd"][0]
     t_o9 = timeline["o9_mammoth_you_died"][0]
-    # Exact frame Elder Mammoth kills player & YOU DIED flashes in o9: +3.42s after o9 start!
     t_died = t_o9 + 3.42
 
     def a(rel):
@@ -174,17 +209,24 @@ def main():
     d_boss = t_died - t_m5
 
     extra_tracks = [
-        # Driving tribal combat drums during M1..M4
-        (a("music/mus_combat.ogg"),     0.0, d_combat, t_m1,          0.86, 0.12, 0.75),
-        # Epic Boss Kravn drums during M5..O9 -> DEAD CUT RIGHT AT YOU DIED!
-        (a("music/mus_boss_ull.ogg"),   2.0, d_boss,   t_m5,          0.98, 0.55, 0.06),
-        # Authentic Mammoth SFX for silent old gameplay.webm clips O8 & O9
-        (a("wildlife/mammoth_trumpet.wav"), 0.0, 1.8,  t_o8 + 0.10,   1.02, 0.05, 0.20),
-        (a("combat/throw_whoosh.wav"),      0.0, 0.8,  t_o9 + 0.65,   1.05, 0.00, 0.00),
-        (a("combat/hit_headshot.wav"),      0.0, 1.0,  t_o9 + 1.15,   1.22, 0.00, 0.00),
-        (a("wildlife/mammoth_trumpet.wav"), 0.0, 1.8,  t_o9 + 1.45,   1.15, 0.00, 0.15),
-        (a("enemies/udam_club_smash.wav"),  0.0, 1.5,  t_died - 0.15, 1.32, 0.00, 0.10),
-        (a("player/player_hurt.wav"),       0.0, 1.2,  t_died - 0.08, 1.18, 0.00, 0.05),
+        (a("music/mus_combat.ogg"),          0.0, d_combat, t_m1,          0.86, 0.12, 0.75),
+        (a("music/mus_boss_ull.ogg"),        2.0, d_boss,   t_m5,          0.98, 0.55, 0.06),
+        (a("ambience/amb_glacier_wind.ogg"), 0.0, d_b6,     t_b6,          0.34, 0.15, 0.25),
+        (a("combat/throw_whoosh.wav"),       0.0, 0.7,      t_b6 + 0.40,   1.05, 0.00, 0.00),
+        (a("combat/hit_flesh.wav"),          0.0, 0.8,      t_b6 + 0.82,   1.12, 0.00, 0.00),
+        (a("combat/throw_whoosh.wav"),       0.0, 0.7,      t_b6 + 2.55,   1.05, 0.00, 0.00),
+        (a("combat/hit_flesh.wav"),          0.0, 0.8,      t_b6 + 2.85,   1.12, 0.00, 0.00),
+        (a("enemies/udam_alert_call.wav"),   0.0, 1.0,      t_b6 + 3.20,   0.62, 0.04, 0.18),
+        (a("combat/throw_whoosh.wav"),       0.0, 0.7,      t_b6 + 3.45,   1.15, 0.00, 0.00),
+        (a("player/player_hurt.wav"),        0.0, 0.9,      t_b6 + 3.80,   1.18, 0.00, 0.05),
+        (a("combat/throw_whoosh.wav"),       0.0, 0.7,      t_b6 + 4.65,   1.08, 0.00, 0.00),
+        (a("combat/hit_headshot.wav"),       0.0, 0.9,      t_b6 + 5.02,   1.15, 0.00, 0.05),
+        (a("wildlife/mammoth_trumpet.wav"),  0.0, 1.8,      t_o8 + 0.10,   1.02, 0.05, 0.20),
+        (a("combat/throw_whoosh.wav"),       0.0, 0.8,      t_o9 + 0.65,   1.05, 0.00, 0.00),
+        (a("combat/hit_headshot.wav"),       0.0, 1.0,      t_o9 + 1.15,   1.22, 0.00, 0.00),
+        (a("wildlife/mammoth_trumpet.wav"),  0.0, 1.8,      t_o9 + 1.45,   1.15, 0.00, 0.15),
+        (a("enemies/udam_club_smash.wav"),   0.0, 1.5,      t_died - 0.15, 1.32, 0.00, 0.10),
+        (a("player/player_hurt.wav"),        0.0, 1.2,      t_died - 0.08, 1.18, 0.00, 0.05),
     ]
 
     cmd = [FFMPEG, "-y", "-v", "warning", "-i", master_base]
@@ -228,16 +270,16 @@ def main():
         OUT_MP4
     ]
 
-    run(cmd, "Mix final primal_slacker_trailer_v3.mp4")
+    run(cmd, "Mix final 60fps primal_slacker_trailer_v3.mp4")
 
     probe = run([
         FFPROBE, "-v", "error",
-        "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
+        "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,sample_rate,channels",
         "-of", "default=noprint_wrappers=1",
         OUT_MP4
-    ], "Probe primal_slacker_trailer_v3.mp4")
-    print("=== FINAL V3 TRAILER PROBE ===")
-    print(probe.stdout)
+    ], "Probe 60fps primal_slacker_trailer_v3.mp4")
+    print("=== FINAL V3 60FPS PROBE ===", flush=True)
+    print(probe.stdout, flush=True)
 
 
 if __name__ == "__main__":

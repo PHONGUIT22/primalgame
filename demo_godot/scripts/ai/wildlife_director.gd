@@ -107,6 +107,7 @@ func revive_dead_mobs_in_area(center_pos: Vector3, radius: float, min_player_dis
 		node.set_meta("skinned", false)
 		node.set_meta("being_mounted", false)
 		e["death_anim_timer"] = 0.0
+		e["death_started"] = false
 		e["death_posed"] = false
 		node.set_meta("base_y", gy)
 		node.global_position = Vector3(spawn_xz.x, gy, spawn_xz.y)
@@ -213,15 +214,22 @@ func on_mob_attacked(mob: Node3D, attacker: Node3D, died: bool) -> void:
 				e["state"] = "dead"
 				e["cur_anim"] = "Death"
 				e["target"] = null
-				e["death_anim_timer"] = 1.45
+				e["death_started"] = true
 				e["death_posed"] = false
 				var ap_d: AnimationPlayer = e.get("ap", null)
 				if ap_d != null and is_instance_valid(ap_d) and ap_d.has_animation("Death"):
+					var da: Animation = ap_d.get_animation("Death")
+					da.loop_mode = Animation.LOOP_NONE
 					ap_d.active = true
 					ap_d.speed_scale = 1.0
-					ap_d.get_animation("Death").loop_mode = Animation.LOOP_NONE
-					ap_d.stop()
-					ap_d.play("Death", 0.08)
+					# Smooth crossfade from live pose (Graze/Walk/Run/Idle) directly into the
+					# trimmed collapse Death clip — NO stop(), NO custom_blend=0 snap, NO seek()!
+					if ap_d.current_animation != "Death":
+						ap_d.play("Death", 0.10)
+					e["death_anim_timer"] = da.length
+				else:
+					e["death_anim_timer"] = 0.0
+					e["death_posed"] = true
 				return
 			_play_beast_sfx("wildlife/beast_hurt", mpos, -1.5, 0.12, 46.0, 0.22)
 			if String(e.get("state", "")) in ["pounce_neck", "mount_bite"]:
@@ -796,25 +804,37 @@ func update_wildlife(delta: float) -> void:
 				_release_mount_if_active(e, true)
 			e["state"] = "dead"
 			var ap_dead: AnimationPlayer = e.get("ap", null)
-			var dt_rem: float = float(e.get("death_anim_timer", 0.0))
-			if dt_rem > 0.0:
-				dt_rem = maxf(0.0, dt_rem - delta)
-				e["death_anim_timer"] = dt_rem
+			if not bool(e.get("death_posed", false)):
 				if ap_dead != null and is_instance_valid(ap_dead) and ap_dead.has_animation("Death"):
-					ap_dead.active = true
-					ap_dead.speed_scale = 1.0
-					if ap_dead.current_animation != "Death":
-						ap_dead.get_animation("Death").loop_mode = Animation.LOOP_NONE
-						ap_dead.play("Death", 0.06)
-					if dt_rem <= 0.0:
-						ap_dead.seek(ap_dead.get_animation("Death").length, true)
+					var d_anim: Animation = ap_dead.get_animation("Death")
+					d_anim.loop_mode = Animation.LOOP_NONE
+					if bool(e.get("death_started", false)):
+						var dt_rem: float = maxf(0.0, float(e.get("death_anim_timer", 0.0)) - delta)
+						e["death_anim_timer"] = dt_rem
+						ap_dead.active = true
+						ap_dead.speed_scale = 1.0
+						# CRITICAL: NEVER re-call ap_dead.play("Death") once finished!
+						# When one-shot Death finishes, Godot sets current_animation = "";
+						# lock directly at the final collapsed frame and pause() cleanly!
+						if dt_rem <= 0.0 or not ap_dead.is_playing() or ap_dead.current_animation != "Death":
+							ap_dead.assigned_animation = "Death"
+							ap_dead.seek(d_anim.length, true)
+							ap_dead.pause()
+							e["death_anim_timer"] = 0.0
+							e["death_posed"] = true
+					else:
+						# Dead externally (e.g. save restore): pose flat immediately without replaying!
+						ap_dead.active = true
+						ap_dead.assigned_animation = "Death"
+						ap_dead.seek(d_anim.length, true)
+						ap_dead.pause()
+						e["death_started"] = true
+						e["death_anim_timer"] = 0.0
 						e["death_posed"] = true
-			elif not bool(e.get("death_posed", false)) and ap_dead != null and is_instance_valid(ap_dead) and ap_dead.has_animation("Death"):
-				ap_dead.active = true
-				ap_dead.get_animation("Death").loop_mode = Animation.LOOP_NONE
-				ap_dead.play("Death", 0.0)
-				ap_dead.seek(ap_dead.get_animation("Death").length, true)
-				e["death_posed"] = true
+				else:
+					e["death_started"] = true
+					e["death_anim_timer"] = 0.0
+					e["death_posed"] = true
 			var dead_vis: bool = (Vector2(node.global_position.x - player_pos.x, node.global_position.z - player_pos.z).length_squared() <= sleep_d2)
 			if node.visible != dead_vis:
 				node.visible = dead_vis

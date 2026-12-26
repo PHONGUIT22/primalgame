@@ -45,6 +45,7 @@ var beacon_ctrl: Control = null
 var active_waypoint: Dictionary = {}   # {pos: Vector3, name: String, outpost_id: String, outpost: Node, is_boss_site: bool}
 var hovered_marker: Dictionary = {}
 var mouse_pos_vp: Vector2 = Vector2(-9999.0, -9999.0)
+var soft_shadow_tex: ImageTexture = null
 
 
 func _ready() -> void:
@@ -91,6 +92,26 @@ func _build_ui() -> void:
 	map_canvas.draw.connect(_draw_full_map)
 	map_canvas.gui_input.connect(_on_map_gui_input)
 	map_root.add_child(map_canvas)
+	_build_soft_shadow_tex()
+
+
+func _build_soft_shadow_tex() -> void:
+	const SZ := 64
+	var buf := PackedByteArray()
+	buf.resize(SZ * SZ * 4)
+	for y in range(SZ):
+		var dy: float = (float(y) / float(SZ - 1)) * 2.0 - 1.0
+		for x in range(SZ):
+			var dx: float = (float(x) / float(SZ - 1)) * 2.0 - 1.0
+			var d2: float = dx * dx + dy * dy
+			var a: float = clampf(exp(-d2 * 3.8) * (1.0 - smoothstep(0.55, 1.0, sqrt(d2))), 0.0, 1.0)
+			var idx: int = (y * SZ + x) * 4
+			buf[idx] = 8
+			buf[idx + 1] = 6
+			buf[idx + 2] = 4
+			buf[idx + 3] = int(a * 218.0)
+	var img := Image.create_from_data(SZ, SZ, false, Image.FORMAT_RGBA8, buf)
+	soft_shadow_tex = ImageTexture.create_from_image(img)
 
 
 func is_map_open() -> bool:
@@ -189,6 +210,9 @@ func _process(delta: float) -> void:
 		if main != null:
 			var td: Variant = main.get("trailer_director")
 			if td is Node and bool(td.call("is_playing")):
+				show_b = false
+			var ed: Variant = main.get("ending_director")
+			if ed is Node and bool(ed.call("is_playing")):
 				show_b = false
 			if bool(main.get("wheel_open")):
 				show_b = false
@@ -467,14 +491,23 @@ func _draw_full_map() -> void:
 			map_canvas.draw_circle(pt, 5.8, Color(0.30, 0.56, 0.62, 0.96) if kind == "village" else Color(0.54, 0.48, 0.36, 0.96))
 			_draw_map_diamond(pt, 3.0, Color(0.98, 0.96, 0.88, 1.0))
 		elif is_boss_site:
-			# Crowned crimson-gold Boss Citadel icon!
+			# Iconic horned Warlord Skull marker for Final Boss Citadel!
 			var bp: float = 0.5 + 0.5 * sin(anim_t * 5.0)
-			var bcol: Color = Color(0.20, 0.70, 0.50, 1.0) if ost == 3 else Color(0.92, 0.16, 0.12, 1.0)
-			map_canvas.draw_circle(pt, 11.5 + bp * 1.5, Color(bcol.r, bcol.g, bcol.b, 0.28))
-			map_canvas.draw_circle(pt, 9.6, Color(0.04, 0.02, 0.02, 0.96))
-			map_canvas.draw_circle(pt, 7.8, bcol)
-			_draw_map_diamond(pt, 4.4, Color(1.0, 0.88, 0.30, 1.0))
-			_draw_text_shadow(map_canvas, pt + Vector2(13.0, 5.0), "ICE CAVE CITADEL", 12, Color(1.0, 0.84, 0.46, 0.96))
+			var bcol: Color = Color(0.20, 0.72, 0.56, 1.0) if ost == 3 else Color(0.92, 0.16, 0.12, 1.0)
+			var bone_c: Color = Color(0.76, 0.94, 0.88, 0.96) if ost == 3 else Color(0.98, 0.95, 0.86, 1.0)
+			var eye_c: Color = Color(0.06, 0.14, 0.12, 0.98) if ost == 3 else Color(0.98, 0.28, 0.12, 0.95)
+			var skull_sc: float = 1.24 if (is_hov or is_sel) else 1.08
+			map_canvas.draw_circle(pt, 15.0 + bp * 2.5, Color(bcol.r, bcol.g, bcol.b, 0.22 + 0.10 * bp))
+			map_canvas.draw_circle(pt, 11.4 * skull_sc * 0.92, Color(0.05, 0.025, 0.02, 0.92))
+			_draw_warlord_skull(pt, skull_sc, bcol, bone_c, eye_c)
+			# Hide permanent label while hovering nearby so hover tooltip NEVER overlaps it!
+			var hide_perm_lbl: bool = false
+			if not hovered_marker.is_empty():
+				var hpt_chk: Vector2 = _world_to_map_px(hovered_marker["pos"], map_rect_px)
+				if hpt_chk.distance_to(pt) < 165.0:
+					hide_perm_lbl = true
+			if not hide_perm_lbl:
+				_draw_text_shadow(map_canvas, pt + Vector2(18.0, 5.0), "ICE CAVE CITADEL", 12, Color(1.0, 0.84, 0.46, 0.96))
 		else:
 			var r_ic: float = 7.4 if (is_hov or is_sel) else 6.4
 			map_canvas.draw_circle(pt, r_ic + 1.5, Color(0.04, 0.02, 0.02, 0.94))
@@ -541,23 +574,143 @@ func _draw_full_map() -> void:
 			hstatus = "HOSTILE OUTPOST · %dM" % hdist
 			hcol = Color(1.0, 0.44, 0.36, 1.0)
 
-		var tip_x: float = clampf(hpt.x + 16.0, map_rect_px.position.x + 8.0, map_rect_px.end.x - 220.0)
-		var tip_y: float = clampf(hpt.y - 16.0, map_rect_px.position.y + 24.0, map_rect_px.end.y - 36.0)
+		var tip_w: float = 216.0
+		var tip_x: float = hpt.x + 24.0
+		if tip_x + tip_w > map_rect_px.end.x - 8.0:
+			tip_x = hpt.x - tip_w - 16.0
+		tip_x = clampf(tip_x, map_rect_px.position.x + 8.0, map_rect_px.end.x - tip_w)
+		var tip_y: float = clampf(hpt.y - 20.0, map_rect_px.position.y + 30.0, map_rect_px.end.y - 44.0)
+		# Silky borderless feathered dark smoke halo (zero stepped rings, zero square box!)
+		if soft_shadow_tex != null:
+			var sc_rect := Rect2(Vector2(tip_x - 36.0, tip_y - 34.0), Vector2(276.0, 102.0))
+			map_canvas.draw_texture_rect(soft_shadow_tex, sc_rect, false, Color(1.0, 1.0, 1.0, 0.96))
 		_draw_text_shadow(map_canvas, Vector2(tip_x, tip_y), hname, 16, Color(1.0, 0.96, 0.84, 1.0))
 		_draw_text_shadow(map_canvas, Vector2(tip_x, tip_y + 17.0), hstatus, 13, hcol)
 		var act_hint: String = "RIGHT CLICK CLEAR WAYPOINT" if (hover_id == active_id and active_id != "") else "RIGHT CLICK SET WAYPOINT"
 		_draw_text_shadow(map_canvas, Vector2(tip_x, tip_y + 32.0), act_hint, 11, Color(0.96, 0.88, 0.58, 0.92))
 
-	# Footer guidance bar & active target readout
+	# Footer guidance bar & cleanly spaced icon legend (zero overlap!)
 	var foot_y: float = map_rect_px.end.y + 24.0
+	var hint_y: float = foot_y
 	if not active_waypoint.is_empty():
 		var wpos_f: Vector3 = active_waypoint["pos"]
 		var wdist_f: int = int(roundf(Vector2(wpos_f.x - ppos.x, wpos_f.z - ppos.z).length()))
-		var wp_txt: String = "ACTIVE WAYPOINT · %s · %dM" % [String(active_waypoint["name"]).to_upper(), wdist_f]
-		_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, foot_y), wp_txt, 15, Color(1.0, 0.88, 0.34, 1.0))
-		foot_y += 20.0
-	var hint_txt: String = "RIGHT CLICK OUTPOST TO SET WAYPOINT · RIGHT CLICK AGAIN TO CLEAR · M OR ESC CLOSE"
-	_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, foot_y), hint_txt, 13, Color(0.84, 0.80, 0.70, 0.90))
+		var wp_txt: String = "WAYPOINT · %s · %dM" % [String(active_waypoint["name"]).to_upper(), wdist_f]
+		_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, foot_y), wp_txt, 14, Color(1.0, 0.88, 0.34, 1.0))
+		hint_y += 19.0
+	var hint_txt: String = "RIGHT CLICK OUTPOST TO GUIDE · M OR ESC CLOSE"
+	_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, hint_y), hint_txt, 12, Color(0.84, 0.80, 0.70, 0.90))
+
+	# Tiny right-aligned icon legend (Boss Skull / Hostile / Claimed)
+	var leg_y: float = foot_y - 3.0
+	var lx_clm: float = map_rect_px.end.x - 68.0
+	var lx_host: float = lx_clm - 82.0
+	var lx_boss: float = lx_host - 66.0
+	_draw_warlord_skull(Vector2(lx_boss, leg_y - 2.0), 0.72, Color(0.92, 0.16, 0.12, 1.0), Color(0.98, 0.95, 0.86, 1.0), Color(0.98, 0.28, 0.12, 0.95))
+	_draw_text_shadow(map_canvas, Vector2(lx_boss + 13.0, leg_y + 3.0), "BOSS", 12, Color(1.0, 0.82, 0.46, 0.94))
+	map_canvas.draw_circle(Vector2(lx_host, leg_y - 1.0), 5.0, Color(0.78, 0.16, 0.13, 0.98))
+	_draw_map_diamond(Vector2(lx_host, leg_y - 1.0), 2.3, Color(0.99, 0.94, 0.88, 1.0))
+	_draw_text_shadow(map_canvas, Vector2(lx_host + 11.0, leg_y + 3.0), "HOSTILE", 12, Color(0.94, 0.68, 0.62, 0.92))
+	map_canvas.draw_circle(Vector2(lx_clm, leg_y - 1.0), 5.0, Color(0.20, 0.58, 0.52, 0.98))
+	_draw_map_diamond(Vector2(lx_clm, leg_y - 1.0), 2.3, Color(0.90, 1.0, 0.96, 1.0))
+	_draw_text_shadow(map_canvas, Vector2(lx_clm + 11.0, leg_y + 3.0), "CLAIMED", 12, Color(0.68, 0.94, 0.86, 0.92))
+
+
+func _draw_soft_oval(center: Vector2, radii: Vector2, col: Color) -> void:
+	var pts := PackedVector2Array()
+	var segs: int = 20
+	for i in range(segs):
+		var a: float = TAU * float(i) / float(segs)
+		pts.append(center + Vector2(cos(a) * radii.x, sin(a) * radii.y))
+	map_canvas.draw_colored_polygon(pts, col)
+
+
+func _draw_warlord_skull(pt: Vector2, sc: float, accent_col: Color, bone_col: Color, eye_col: Color) -> void:
+	var dark := Color(0.04, 0.02, 0.015, 0.98)
+	# Curved Kravn warlord horns flaring left & right above cranium
+	var horn_l := PackedVector2Array([
+		pt + Vector2(-4.4 * sc, -4.6 * sc),
+		pt + Vector2(-9.8 * sc, -8.2 * sc),
+		pt + Vector2(-11.4 * sc, -12.4 * sc),
+		pt + Vector2(-7.8 * sc, -9.2 * sc),
+		pt + Vector2(-3.2 * sc, -6.2 * sc),
+	])
+	var horn_r := PackedVector2Array([
+		pt + Vector2(4.4 * sc, -4.6 * sc),
+		pt + Vector2(9.8 * sc, -8.2 * sc),
+		pt + Vector2(11.4 * sc, -12.4 * sc),
+		pt + Vector2(7.8 * sc, -9.2 * sc),
+		pt + Vector2(3.2 * sc, -6.2 * sc),
+	])
+	map_canvas.draw_colored_polygon(horn_l, dark)
+	map_canvas.draw_colored_polygon(horn_r, dark)
+	map_canvas.draw_polyline(PackedVector2Array([pt + Vector2(-4.4 * sc, -5.2 * sc), pt + Vector2(-8.8 * sc, -8.2 * sc), pt + Vector2(-10.4 * sc, -11.4 * sc)]), accent_col, 2.0 * sc, true)
+	map_canvas.draw_polyline(PackedVector2Array([pt + Vector2(4.4 * sc, -5.2 * sc), pt + Vector2(8.8 * sc, -8.2 * sc), pt + Vector2(10.4 * sc, -11.4 * sc)]), accent_col, 2.0 * sc, true)
+
+	# Heavy dark skull silhouette backing
+	var bg_pts := PackedVector2Array([
+		pt + Vector2(-5.4 * sc, -7.2 * sc),
+		pt + Vector2(0.0, -9.2 * sc),
+		pt + Vector2(5.4 * sc, -7.2 * sc),
+		pt + Vector2(8.0 * sc, -1.8 * sc),
+		pt + Vector2(7.4 * sc, 3.0 * sc),
+		pt + Vector2(4.8 * sc, 5.2 * sc),
+		pt + Vector2(4.6 * sc, 9.2 * sc),
+		pt + Vector2(-4.6 * sc, 9.2 * sc),
+		pt + Vector2(-4.8 * sc, 5.2 * sc),
+		pt + Vector2(-7.4 * sc, 3.0 * sc),
+		pt + Vector2(-8.0 * sc, -1.8 * sc),
+	])
+	map_canvas.draw_colored_polygon(bg_pts, dark)
+
+	# Bone-ivory cranium + sharp cheekbones + jaw
+	var skull_pts := PackedVector2Array([
+		pt + Vector2(-4.4 * sc, -6.0 * sc),
+		pt + Vector2(0.0, -7.8 * sc),
+		pt + Vector2(4.4 * sc, -6.0 * sc),
+		pt + Vector2(6.6 * sc, -1.4 * sc),
+		pt + Vector2(5.9 * sc, 2.2 * sc),
+		pt + Vector2(3.5 * sc, 3.8 * sc),
+		pt + Vector2(3.4 * sc, 7.6 * sc),
+		pt + Vector2(-3.4 * sc, 7.6 * sc),
+		pt + Vector2(-3.5 * sc, 3.8 * sc),
+		pt + Vector2(-5.9 * sc, 2.2 * sc),
+		pt + Vector2(-6.6 * sc, -1.4 * sc),
+	])
+	map_canvas.draw_colored_polygon(skull_pts, bone_col)
+
+	# Fierce eye sockets + optional glowing ember pupil
+	map_canvas.draw_colored_polygon(PackedVector2Array([
+		pt + Vector2(-4.8 * sc, -1.8 * sc),
+		pt + Vector2(-1.4 * sc, -0.8 * sc),
+		pt + Vector2(-1.9 * sc, 1.8 * sc),
+		pt + Vector2(-4.6 * sc, 1.4 * sc),
+	]), dark)
+	map_canvas.draw_colored_polygon(PackedVector2Array([
+		pt + Vector2(4.8 * sc, -1.8 * sc),
+		pt + Vector2(1.4 * sc, -0.8 * sc),
+		pt + Vector2(1.9 * sc, 1.8 * sc),
+		pt + Vector2(4.6 * sc, 1.4 * sc),
+	]), dark)
+	map_canvas.draw_circle(pt + Vector2(-3.2 * sc, 0.2 * sc), 1.05 * sc, eye_col)
+	map_canvas.draw_circle(pt + Vector2(3.2 * sc, 0.2 * sc), 1.05 * sc, eye_col)
+
+	# Nasal cavity triangle
+	map_canvas.draw_colored_polygon(PackedVector2Array([
+		pt + Vector2(0.0, 1.0 * sc),
+		pt + Vector2(1.25 * sc, 3.5 * sc),
+		pt + Vector2(-1.25 * sc, 3.5 * sc),
+	]), dark)
+
+	# Teeth divider notches on lower jaw
+	for tx in [-1.6, 0.0, 1.6]:
+		map_canvas.draw_line(
+			pt + Vector2(tx * sc, 4.9 * sc),
+			pt + Vector2(tx * sc, 7.6 * sc),
+			dark,
+			maxf(1.1, 1.25 * sc),
+			false
+		)
 
 
 func _draw_map_diamond(pt: Vector2, r: float, col: Color) -> void:

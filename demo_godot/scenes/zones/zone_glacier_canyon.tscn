@@ -96,202 +96,202 @@ rotation = Vector3(0.0400, 2.3500, 0.0500)
 scale = Vector3(0.980, 1.080, 0.980)
 
 [node name="CanyonWall_West_00" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-3.992, 30.775, -275.463)
+position = Vector3(-5.712, 30.075, -274.321)
 rotation = Vector3(0.1056, 2.1377, 0.0229)
 scale = Vector3(1.177, 1.139, 1.147)
 
 [node name="Corridor_Spire_West_00" parent="Details" instance=ExtResource("4")]
-position = Vector3(-2.060, 26.103, -276.887)
+position = Vector3(-2.622, 29.603, -276.514)
 rotation = Vector3(0.0454, 2.8426, 0.0140)
 scale = Vector3(0.880, 0.880, 0.880)
 
 [node name="Corridor_Boulder_West_00" parent="Details" instance=ExtResource("5")]
-position = Vector3(-2.448, 26.542, -277.281)
+position = Vector3(-2.675, 27.502, -277.130)
 rotation = Vector3(-0.0013, 2.5832, 0.0415)
 scale = Vector3(0.783, 0.783, 0.783)
 
 [node name="CanyonWall_East_00" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(13.429, 27.817, -288.300)
+position = Vector3(15.434, 30.113, -289.630)
 rotation = Vector3(0.0909, -0.8365, 0.0056)
 scale = Vector3(1.143, 1.246, 1.134)
 
 [node name="CanyonWall_West_01" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-12.783, 30.532, -287.391)
+position = Vector3(-13.483, 31.680, -286.926)
 rotation = Vector3(0.0804, 2.1541, 0.0047)
 scale = Vector3(1.078, 1.170, 1.086)
 
 [node name="CanyonWall_East_01" parent="CorridorWalls" instance=ExtResource("2")]
-position = Vector3(4.641, 28.012, -300.230)
+position = Vector3(3.153, 31.766, -299.242)
 rotation = Vector3(0.0014, -0.8920, 0.0043)
 scale = Vector3(1.147, 1.125, 1.101)
 
 [node name="Corridor_Spire_East_01" parent="Details" instance=ExtResource("4")]
-position = Vector3(2.709, 28.345, -298.806)
+position = Vector3(5.451, 31.691, -300.626)
 rotation = Vector3(-0.0153, 2.5856, 0.0103)
 scale = Vector3(0.761, 0.761, 0.761)
 
 [node name="Corridor_Boulder_East_01" parent="Details" instance=ExtResource("5")]
-position = Vector3(3.335, 27.903, -298.737)
+position = Vector3(6.931, 33.469, -301.124)
 rotation = Vector3(-0.0443, 0.0658, -0.0091)
 scale = Vector3(1.017, 1.017, 1.017)
 
 [node name="CanyonWall_West_02" parent="CorridorWalls" instance=ExtResource("2")]
-position = Vector3(-21.583, 29.496, -299.313)
+position = Vector3(-20.016, 33.417, -300.738)
 rotation = Vector3(0.0071, 2.1305, 0.0247)
 scale = Vector3(1.111, 1.230, 1.041)
 
 [node name="Corridor_Spire_West_02" parent="Details" instance=ExtResource("4")]
-position = Vector3(-19.650, 30.718, -300.737)
+position = Vector3(-21.816, 30.886, -298.768)
 rotation = Vector3(0.0234, 1.3554, -0.0440)
 scale = Vector3(0.954, 0.954, 0.954)
 
 [node name="Corridor_Boulder_West_02" parent="Details" instance=ExtResource("5")]
-position = Vector3(-19.449, 29.773, -299.205)
+position = Vector3(-20.656, 32.567, -298.108)
 rotation = Vector3(0.0290, 5.9345, 0.0045)
 scale = Vector3(0.966, 0.966, 0.966)
 
 [node name="CanyonWall_East_02" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-4.139, 27.438, -312.166)
+position = Vector3(-2.421, 33.279, -313.728)
 rotation = Vector3(0.0720, -0.8903, 0.0188)
 scale = Vector3(1.225, 1.213, 1.101)
 
 [node name="CanyonWall_West_03" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-30.107, 29.500, -309.364)
+position = Vector3(-32.586, 34.981, -307.394)
 rotation = Vector3(0.0853, 2.2916, -0.0278)
 scale = Vector3(1.113, 1.222, 1.114)
 
 [node name="CanyonWall_East_03" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-15.364, 28.821, -324.107)
+position = Vector3(-13.230, 35.021, -326.082)
 rotation = Vector3(0.0834, -0.8484, -0.0184)
 scale = Vector3(1.108, 1.153, 1.107)
 
 [node name="Corridor_Spire_East_03" parent="Details" instance=ExtResource("4")]
-position = Vector3(-17.061, 33.274, -322.410)
+position = Vector3(-15.198, 30.408, -324.104)
 rotation = Vector3(-0.0256, 4.3440, -0.0364)
 scale = Vector3(0.731, 0.731, 0.731)
 
 [node name="Corridor_Boulder_East_03" parent="Details" instance=ExtResource("5")]
-position = Vector3(-15.500, 36.156, -323.000)
+position = Vector3(-13.552, 32.234, -324.771)
 rotation = Vector3(-0.0419, 1.4873, 0.0331)
 scale = Vector3(1.100, 1.100, 1.100)
 
 [node name="CanyonWall_West_04" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-40.238, 29.229, -320.187)
+position = Vector3(-42.593, 36.420, -317.832)
 rotation = Vector3(0.0736, 2.2762, 0.0214)
 scale = Vector3(1.211, 1.043, 1.081)
 
 [node name="Corridor_Spire_West_04" parent="Details" instance=ExtResource("4")]
-position = Vector3(-38.541, 34.392, -321.884)
+position = Vector3(-41.848, 32.049, -318.577)
 rotation = Vector3(0.0442, 3.6757, -0.0314)
 scale = Vector3(0.989, 0.989, 0.989)
 
 [node name="Corridor_Boulder_West_04" parent="Details" instance=ExtResource("5")]
-position = Vector3(-36.656, 37.007, -322.435)
+position = Vector3(-40.864, 31.300, -318.227)
 rotation = Vector3(0.0436, 4.0005, -0.0367)
 scale = Vector3(0.830, 0.830, 0.830)
 
 [node name="CanyonWall_East_04" parent="CorridorWalls" instance=ExtResource("2")]
-position = Vector3(-26.187, 29.095, -334.238)
+position = Vector3(-26.936, 36.420, -333.489)
 rotation = Vector3(0.0365, -0.7327, 0.0346)
 scale = Vector3(1.090, 1.101, 1.131)
 
 [node name="CanyonWall_West_05" parent="CorridorWalls" instance=ExtResource("2")]
-position = Vector3(-50.532, 29.395, -330.848)
+position = Vector3(-50.225, 37.779, -331.155)
 rotation = Vector3(0.0434, 2.4389, 0.0218)
 scale = Vector3(1.196, 1.029, 1.040)
 
 [node name="CanyonWall_East_05" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-34.600, 28.479, -346.800)
+position = Vector3(-33.894, 37.780, -347.506)
 rotation = Vector3(0.0996, -0.8166, 0.0233)
 scale = Vector3(1.196, 1.098, 1.161)
 
 [node name="Corridor_Spire_East_05" parent="Details" instance=ExtResource("4")]
-position = Vector3(-38.545, 35.905, -342.835)
+position = Vector3(-35.558, 29.924, -345.822)
 rotation = Vector3(0.0103, 1.5116, -0.0101)
 scale = Vector3(0.851, 0.851, 0.851)
 
 [node name="Corridor_Boulder_East_05" parent="Details" instance=ExtResource("5")]
-position = Vector3(-37.000, 39.059, -344.000)
+position = Vector3(-35.426, 30.165, -345.574)
 rotation = Vector3(0.0749, 6.2068, 0.0236)
 scale = Vector3(1.126, 1.126, 1.126)
 
 [node name="CanyonWall_West_06" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-63.400, 30.252, -338.000)
+position = Vector3(-63.613, 39.294, -337.767)
 rotation = Vector3(0.1099, 2.3697, -0.0115)
 scale = Vector3(1.223, 1.196, 1.115)
 
 [node name="Corridor_Spire_West_06" parent="Details" instance=ExtResource("4")]
-position = Vector3(-59.605, 36.572, -342.022)
+position = Vector3(-61.511, 30.677, -339.943)
 rotation = Vector3(-0.0518, 6.1700, -0.0281)
 scale = Vector3(0.921, 0.921, 0.921)
 
 [node name="Corridor_Boulder_West_06" parent="Details" instance=ExtResource("5")]
-position = Vector3(-59.391, 39.416, -343.259)
+position = Vector3(-63.753, 33.934, -338.501)
 rotation = Vector3(-0.0086, 3.9193, -0.0047)
 scale = Vector3(1.128, 1.128, 1.128)
 
 [node name="CanyonWall_East_06" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-47.646, 29.178, -355.576)
+position = Vector3(-45.768, 39.362, -357.625)
 rotation = Vector3(0.0564, -0.7503, 0.0352)
 scale = Vector3(1.089, 1.191, 1.039)
 
 [node name="CanyonWall_West_07" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-73.458, 30.888, -348.718)
+position = Vector3(-74.716, 40.748, -347.345)
 rotation = Vector3(0.1098, 2.4535, 0.0193)
 scale = Vector3(1.064, 1.101, 1.105)
 
 [node name="CanyonWall_East_07" parent="CorridorWalls" instance=ExtResource("2")]
-position = Vector3(-55.485, 35.763, -369.087)
+position = Vector3(-59.449, 40.868, -364.763)
 rotation = Vector3(0.0118, -0.6948, 0.0356)
 scale = Vector3(1.217, 1.255, 1.085)
 
 [node name="Corridor_Spire_East_07" parent="Details" instance=ExtResource("4")]
-position = Vector3(-59.190, 36.715, -364.888)
+position = Vector3(-57.086, 32.747, -367.183)
 rotation = Vector3(-0.0047, 3.9503, -0.0562)
 scale = Vector3(0.916, 0.916, 0.916)
 
 [node name="Corridor_Boulder_East_07" parent="Details" instance=ExtResource("5")]
-position = Vector3(-60.296, 41.833, -362.462)
+position = Vector3(-56.354, 32.455, -366.762)
 rotation = Vector3(-0.0281, 0.4495, -0.0415)
 scale = Vector3(0.884, 0.884, 0.884)
 
 [node name="CanyonWall_West_08" parent="CorridorWalls" instance=ExtResource("2")]
-position = Vector3(-85.913, 31.133, -356.998)
+position = Vector3(-82.480, 42.438, -361.118)
 rotation = Vector3(0.0091, 2.4295, -0.0050)
 scale = Vector3(1.209, 1.188, 1.041)
 
 [node name="Corridor_Spire_West_08" parent="Details" instance=ExtResource("4")]
-position = Vector3(-84.325, 35.518, -358.797)
+position = Vector3(-84.325, 35.642, -358.797)
 rotation = Vector3(0.0450, 2.8849, 0.0145)
 scale = Vector3(0.903, 0.903, 0.903)
 
 [node name="Corridor_Boulder_West_08" parent="Details" instance=ExtResource("5")]
-position = Vector3(-83.934, 35.988, -358.536)
+position = Vector3(-85.504, 33.629, -356.651)
 rotation = Vector3(0.0331, 4.3035, -0.0421)
 scale = Vector3(1.194, 1.194, 1.194)
 
 [node name="CanyonWall_East_08" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-67.368, 33.357, -378.015)
+position = Vector3(-66.729, 42.270, -378.781)
 rotation = Vector3(0.0659, -0.7080, -0.0186)
 scale = Vector3(1.108, 1.105, 1.165)
 
 [node name="CanyonWall_West_09" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-97.912, 31.174, -364.391)
+position = Vector3(-97.797, 43.921, -364.528)
 rotation = Vector3(0.1188, 2.5050, 0.0012)
 scale = Vector3(1.199, 1.103, 1.176)
 
 [node name="CanyonWall_East_09" parent="CorridorWalls" instance=ExtResource("1")]
-position = Vector3(-77.955, 35.942, -389.791)
+position = Vector3(-78.519, 44.072, -389.115)
 rotation = Vector3(0.0567, -0.7089, -0.0004)
 scale = Vector3(1.233, 1.228, 1.120)
 
 [node name="Corridor_Spire_East_09" parent="Details" instance=ExtResource("4")]
-position = Vector3(-79.438, 36.780, -387.904)
+position = Vector3(-79.197, 37.616, -388.194)
 rotation = Vector3(0.0192, 2.3047, -0.0160)
 scale = Vector3(0.882, 0.882, 0.882)
 
 [node name="Corridor_Boulder_East_09" parent="Details" instance=ExtResource("5")]
-position = Vector3(-79.365, 38.787, -386.393)
+position = Vector3(-78.196, 36.866, -387.796)
 rotation = Vector3(-0.0334, 3.4267, -0.0631)
 scale = Vector3(1.190, 1.190, 1.190)
 
@@ -306,19 +306,39 @@ rotation = Vector3(0.0629, -1.5708, -0.0006)
 scale = Vector3(1.278, 1.297, 1.055)
 
 [node name="Basin_Wall_01" parent="Basin" instance=ExtResource("1")]
-position = Vector3(-73.751, 59.934, -400.000)
+position = Vector3(-73.751, 55.000, -400.000)
 rotation = Vector3(0.0703, -1.0472, -0.0278)
-scale = Vector3(1.288, 1.331, 1.090)
+scale = Vector3(1.288, 1.380, 1.090)
 
 [node name="Basin_Wall_02" parent="Basin" instance=ExtResource("2")]
-position = Vector3(-84.000, 64.889, -410.249)
+position = Vector3(-84.000, 55.000, -410.249)
 rotation = Vector3(0.0364, -0.5236, 0.0172)
-scale = Vector3(1.133, 1.150, 1.124)
+scale = Vector3(1.180, 1.350, 1.150)
 
 [node name="Basin_Wall_03" parent="Basin" instance=ExtResource("1")]
-position = Vector3(-98.000, 53.446, -414.000)
+position = Vector3(-98.000, 51.101, -414.000)
 rotation = Vector3(0.0333, -0.0000, 0.0054)
-scale = Vector3(1.124, 1.100, 1.077)
+scale = Vector3(1.220, 1.240, 1.140)
+
+[node name="Basin_SeamPlug_SW" parent="Basin" instance=ExtResource("2")]
+position = Vector3(-103.116, 46.146, -373.026)
+rotation = Vector3(0.0200, 2.3800, 0.0100)
+scale = Vector3(1.420, 1.280, 1.180)
+
+[node name="Basin_SeamPlug_NE" parent="Basin" instance=ExtResource("2")]
+position = Vector3(-88.276, 46.288, -394.439)
+rotation = Vector3(0.0200, -0.7800, -0.0100)
+scale = Vector3(1.420, 1.280, 1.180)
+
+[node name="Basin_Wall_04_Plug" parent="Basin" instance=ExtResource("2")]
+position = Vector3(-111.500, 46.500, -414.500)
+rotation = Vector3(0.0200, 0.4200, 0.0100)
+scale = Vector3(1.360, 1.280, 1.180)
+
+[node name="Basin_Wall_05_Plug" parent="Basin" instance=ExtResource("2")]
+position = Vector3(-124.500, 46.000, -402.000)
+rotation = Vector3(0.0200, 1.0500, -0.0100)
+scale = Vector3(1.320, 1.280, 1.180)
 
 [node name="Basin_Wall_06" parent="Basin" instance=ExtResource("2")]
 position = Vector3(-125.500, 47.053, -386.000)
@@ -361,7 +381,7 @@ rotation = Vector3(0.0000, 0.4548, 0.0000)
 scale = Vector3(1.120, 1.120, 1.120)
 
 [node name="Hero_Stag_Remains_Vista" parent="HeroProps" instance=ExtResource("7")]
-position = Vector3(-73.800, 44.276, -378.500)
+position = Vector3(-77.500, 44.402, -377.500)
 rotation = Vector3(0.0200, 1.1771, -0.0300)
 scale = Vector3(1.350, 1.350, 1.350)
 
@@ -441,17 +461,17 @@ rotation = Vector3(0.0427, 5.8626, -0.0439)
 scale = Vector3(1.050, 1.050, 1.050)
 
 [node name="Transition_IceBoulder_05" parent="Details" instance=ExtResource("5")]
-position = Vector3(-4.500, 31.753, -286.000)
+position = Vector3(-8.587, 28.044, -283.287)
 rotation = Vector3(-0.0326, 4.7857, 0.0268)
 scale = Vector3(0.920, 0.920, 0.920)
 
 [node name="Transition_IceBoulder_06" parent="Details" instance=ExtResource("5")]
-position = Vector3(-77.500, 42.454, -354.500)
+position = Vector3(-77.646, 37.203, -354.341)
 rotation = Vector3(-0.0009, 2.4979, -0.0050)
 scale = Vector3(0.880, 0.880, 0.880)
 
 [node name="Transition_IceBoulder_07" parent="Details" instance=ExtResource("5")]
-position = Vector3(-90.500, 45.451, -388.000)
+position = Vector3(-86.920, 44.371, -392.900)
 rotation = Vector3(-0.0707, 5.9111, 0.0447)
 scale = Vector3(0.940, 0.940, 0.940)
 

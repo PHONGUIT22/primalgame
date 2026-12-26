@@ -722,12 +722,10 @@ func _draw_icons() -> void:
 		var is_tanker: bool = String(en.get_meta("enemy_class", "")) == "tanker"
 		var is_elite: bool = bool(en.get_meta("is_elite_tanker", false))
 		if is_boss_e:
-			# Distinct crowned gold-crimson Final Boss icon!
+			# Iconic horned Warlord Skull marker for Final Boss Kravn!
 			var bp: float = 0.5 + 0.5 * sin(anim_time * 7.0)
-			icon_layer.draw_circle(pt, 9.2 + bp * 1.6, Color(1.0, 0.20, 0.12, 0.34))
-			icon_layer.draw_circle(pt, 7.2, Color(0.05, 0.02, 0.02, 0.96))
-			icon_layer.draw_circle(pt, 5.8, Color(0.92, 0.16, 0.12, 1.0))
-			_draw_diamond(pt, 3.6, Color(1.0, 0.86, 0.30, 1.0))
+			icon_layer.draw_circle(pt, 10.6 + bp * 1.8, Color(0.96, 0.16, 0.12, 0.32))
+			_draw_minimap_skull(pt, 0.92, Color(0.96, 0.22, 0.14, 1.0), Color(0.98, 0.95, 0.86, 1.0), Color(1.0, 0.34, 0.12, 1.0))
 			continue
 		var arrow_sz: float = 7.0 if is_elite else (6.2 if is_tanker else 4.9)
 		var fill_col: Color
@@ -776,10 +774,15 @@ func _draw_icons() -> void:
 
 				if rel.length() <= clip_r:
 					var pt: Vector2 = center + rel
+					var is_boss_camp: bool = (String(op.get("outpost_id")) == "glacier_canyon")
 					if op_state == 3: # CAPTURED
 						_draw_friendly_campfire_icon(pt, false)
 					elif op_state == 2: # CLEARED_UNLIT -> Golden flame + 4 target brackets [ 🔥 ]
 						_draw_cleared_unlit_icon(pt)
+					elif is_boss_camp: # Boss Citadel outpost -> Warlord Skull icon!
+						var bp_c: float = 0.5 + 0.5 * sin(anim_time * 6.0)
+						icon_layer.draw_circle(pt, 10.2 + bp_c * 1.6, Color(0.94, 0.16, 0.12, 0.28))
+						_draw_minimap_skull(pt, 0.88, Color(0.94, 0.18, 0.12, 1.0), Color(0.98, 0.95, 0.86, 1.0), Color(1.0, 0.32, 0.12, 1.0))
 					else: # HOSTILE (0) or ALERTED (1)
 						_draw_hostile_camp_icon(pt, op_state == 1, 1.0)
 				elif op_state != 3:
@@ -799,6 +802,8 @@ func _draw_icons() -> void:
 		last_clamped_outpost_id = String(nearest_uncap.get("outpost_id"))
 		if nearest_uncap_state == 2:
 			_draw_cleared_unlit_icon(edge_pt, 0.85)
+		elif last_clamped_outpost_id == "glacier_canyon":
+			_draw_minimap_skull(edge_pt, 0.78, Color(0.94, 0.18, 0.12, 1.0), Color(0.98, 0.95, 0.86, 1.0), Color(1.0, 0.32, 0.12, 1.0))
 		else:
 			_draw_hostile_camp_icon(edge_pt, nearest_uncap_state == 1, 0.82)
 		# Outward directional bracket chevron pointing toward the camp!
@@ -971,3 +976,30 @@ func _draw_friendly_campfire_icon(pt: Vector2, is_village: bool) -> void:
 	icon_layer.draw_circle(pt, r, ring_col)
 	var flame_col: Color = Color(0.98, 0.96, 0.88, 1.0) if is_village else Color(0.76, 0.94, 1.0, 0.98)
 	_draw_flame_glyph(pt, 0.92 if is_village else 0.84, flame_col)
+
+
+func _draw_minimap_skull(pt: Vector2, sc: float, accent_col: Color, bone_col: Color, eye_col: Color) -> void:
+	var dark := Color(0.04, 0.02, 0.015, 0.98)
+	icon_layer.draw_polyline(PackedVector2Array([pt + Vector2(-4.2 * sc, -5.0 * sc), pt + Vector2(-8.6 * sc, -8.2 * sc), pt + Vector2(-10.2 * sc, -11.4 * sc)]), dark, 3.4 * sc, true)
+	icon_layer.draw_polyline(PackedVector2Array([pt + Vector2(4.2 * sc, -5.0 * sc), pt + Vector2(8.6 * sc, -8.2 * sc), pt + Vector2(10.2 * sc, -11.4 * sc)]), dark, 3.4 * sc, true)
+	icon_layer.draw_polyline(PackedVector2Array([pt + Vector2(-4.2 * sc, -5.0 * sc), pt + Vector2(-8.6 * sc, -8.2 * sc), pt + Vector2(-10.2 * sc, -11.4 * sc)]), accent_col, 1.8 * sc, true)
+	icon_layer.draw_polyline(PackedVector2Array([pt + Vector2(4.2 * sc, -5.0 * sc), pt + Vector2(8.6 * sc, -8.2 * sc), pt + Vector2(10.2 * sc, -11.4 * sc)]), accent_col, 1.8 * sc, true)
+	icon_layer.draw_colored_polygon(PackedVector2Array([
+		pt + Vector2(-5.4 * sc, -7.2 * sc), pt + Vector2(0.0, -9.2 * sc), pt + Vector2(5.4 * sc, -7.2 * sc),
+		pt + Vector2(8.0 * sc, -1.6 * sc), pt + Vector2(7.0 * sc, 3.2 * sc), pt + Vector2(4.6 * sc, 5.2 * sc),
+		pt + Vector2(4.4 * sc, 9.0 * sc), pt + Vector2(-4.4 * sc, 9.0 * sc), pt + Vector2(-4.6 * sc, 5.2 * sc),
+		pt + Vector2(-7.0 * sc, 3.2 * sc), pt + Vector2(-8.0 * sc, -1.6 * sc),
+	]), dark)
+	icon_layer.draw_colored_polygon(PackedVector2Array([
+		pt + Vector2(-4.4 * sc, -6.0 * sc), pt + Vector2(0.0, -7.6 * sc), pt + Vector2(4.4 * sc, -6.0 * sc),
+		pt + Vector2(6.5 * sc, -1.3 * sc), pt + Vector2(5.7 * sc, 2.2 * sc), pt + Vector2(3.4 * sc, 3.8 * sc),
+		pt + Vector2(3.2 * sc, 7.3 * sc), pt + Vector2(-3.2 * sc, 7.3 * sc), pt + Vector2(-3.4 * sc, 3.8 * sc),
+		pt + Vector2(-5.7 * sc, 2.2 * sc), pt + Vector2(-6.5 * sc, -1.3 * sc),
+	]), bone_col)
+	icon_layer.draw_circle(pt + Vector2(-2.9 * sc, 0.2 * sc), 1.9 * sc, dark)
+	icon_layer.draw_circle(pt + Vector2(2.9 * sc, 0.2 * sc), 1.9 * sc, dark)
+	icon_layer.draw_circle(pt + Vector2(-2.9 * sc, 0.2 * sc), 0.9 * sc, eye_col)
+	icon_layer.draw_circle(pt + Vector2(2.9 * sc, 0.2 * sc), 0.9 * sc, eye_col)
+	icon_layer.draw_colored_polygon(PackedVector2Array([pt + Vector2(0.0, 1.2 * sc), pt + Vector2(1.1 * sc, 3.4 * sc), pt + Vector2(-1.1 * sc, 3.4 * sc)]), dark)
+	for tx in [-1.5, 0.0, 1.5]:
+		icon_layer.draw_line(pt + Vector2(tx * sc, 4.9 * sc), pt + Vector2(tx * sc, 7.3 * sc), dark, maxf(1.0, 1.15 * sc), false)

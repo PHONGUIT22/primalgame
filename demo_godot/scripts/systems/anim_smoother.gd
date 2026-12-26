@@ -12,7 +12,89 @@ extends RefCounted
 # ==============================================================================
 
 const SMOOTH_META_KEY := "_primal_anim_smoothed_v1"
+const DEATH_TRIM_META_KEY := "_primal_death_trimmed_v1"
 const SAMPLE_HZ := 30.0
+
+
+static func prepare_death_animation(ap: AnimationPlayer, trim_start_sec: float = 0.24) -> void:
+	# Trims upright recoil lead-in frames from exported one-shot Death animations once per shared
+	# Animation resource and guarantees a clean t=0.0 keyframe so grazing/running animals collapse
+	# smoothly downward on frame 0 with ZERO upright stand-up pop!
+	if ap == null or not is_instance_valid(ap) or not ap.has_animation("Death"):
+		return
+	var anim: Animation = ap.get_animation("Death")
+	if anim == null:
+		return
+	anim.loop_mode = Animation.LOOP_NONE
+	if anim.has_meta(DEATH_TRIM_META_KEY):
+		return
+	anim.set_meta(DEATH_TRIM_META_KEY, true)
+
+	var orig_len: float = anim.length
+	if trim_start_sec <= 0.001 or orig_len <= trim_start_sec + 0.25:
+		return
+	var new_len: float = orig_len - trim_start_sec
+	var track_count: int = anim.get_track_count()
+
+	for ti in range(track_count):
+		var ttype := anim.track_get_type(ti)
+		if ttype != Animation.TYPE_POSITION_3D and ttype != Animation.TYPE_ROTATION_3D and ttype != Animation.TYPE_SCALE_3D:
+			continue
+		var kc: int = anim.track_get_key_count(ti)
+		if kc == 0:
+			continue
+		var times: Array[float] = [0.0]
+		var vals: Array = []
+		if ttype == Animation.TYPE_POSITION_3D:
+			vals.append(anim.position_track_interpolate(ti, trim_start_sec))
+		elif ttype == Animation.TYPE_ROTATION_3D:
+			vals.append(anim.rotation_track_interpolate(ti, trim_start_sec).normalized())
+		else:
+			vals.append(anim.scale_track_interpolate(ti, trim_start_sec))
+
+		for ki in range(kc):
+			var kt: float = anim.track_get_key_time(ti, ki)
+			if kt <= trim_start_sec + 0.004:
+				continue
+			var nt: float = clampf(kt - trim_start_sec, 0.004, new_len)
+			if nt - times[times.size() - 1] < 0.003:
+				continue
+			times.append(nt)
+			var kv: Variant = anim.track_get_key_value(ti, ki)
+			if ttype == Animation.TYPE_ROTATION_3D and kv is Quaternion:
+				var q: Quaternion = (kv as Quaternion).normalized()
+				var prev_q: Quaternion = vals[vals.size() - 1]
+				if prev_q.dot(q) < 0.0:
+					q = -q
+				vals.append(q)
+			else:
+				vals.append(kv)
+
+		if new_len - times[times.size() - 1] > 0.004:
+			times.append(new_len)
+			if ttype == Animation.TYPE_POSITION_3D:
+				vals.append(anim.position_track_interpolate(ti, orig_len))
+			elif ttype == Animation.TYPE_ROTATION_3D:
+				var q_end: Quaternion = anim.rotation_track_interpolate(ti, orig_len).normalized()
+				var prev_q2: Quaternion = vals[vals.size() - 1]
+				if prev_q2.dot(q_end) < 0.0:
+					q_end = -q_end
+				vals.append(q_end)
+			else:
+				vals.append(anim.scale_track_interpolate(ti, orig_len))
+
+		for ki in range(kc - 1, -1, -1):
+			anim.track_remove_key(ti, ki)
+		for k in range(times.size()):
+			if ttype == Animation.TYPE_POSITION_3D:
+				anim.position_track_insert_key(ti, times[k], vals[k])
+			elif ttype == Animation.TYPE_ROTATION_3D:
+				anim.rotation_track_insert_key(ti, times[k], vals[k])
+			else:
+				anim.scale_track_insert_key(ti, times[k], vals[k])
+		anim.track_set_interpolation_loop_wrap(ti, false)
+
+	anim.length = new_len
 
 
 static func smooth_looping_animations(ap: AnimationPlayer, anim_names: Array[String], passes: int = 2) -> void:

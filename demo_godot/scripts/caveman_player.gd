@@ -221,6 +221,8 @@ var player_max_armor: float = 0.0
 var armor_tier: int = 0
 var player_hp: float = 100.0
 var player_max_hp: float = 100.0
+var meat_heal_cd: float = 0.0
+const BOSS_MEAT_HEAL_CD := 3.5
 var is_wheel_open: bool = false
 var is_resting: bool = false
 var hit_marker_timer: float = 0.0
@@ -284,10 +286,11 @@ func _setup_collision() -> void:
 	col_shape_node.shape = capsule_shape
 	col_shape_node.position = Vector3(0.0, STAND_COL_H * 0.5, 0.0)
 	add_child(col_shape_node)
-	# Collide solidly with Layer 1 (terrain, walls, huts, enemies) AND Layer 2 (decorative Ice Cave boulders/spires/stag)
+	# Collide solidly with Layer 1 (terrain, walls, huts, enemies) AND Layer 2 (decorative props)
 	collision_mask = 3
 	floor_max_angle = deg_to_rad(58.0)
 	floor_snap_length = 0.45
+	wall_min_slide_angle = 0.0
 
 
 func _setup_camera() -> void:
@@ -1608,6 +1611,22 @@ func craft_item(item_id: String) -> bool:
 	return true
 
 
+func _is_in_active_boss_fight() -> bool:
+	var tree := get_tree()
+	if tree == null:
+		return false
+	for b in tree.get_nodes_in_group("demo_bosses"):
+		if not (b is Node3D) or not is_instance_valid(b):
+			continue
+		if bool((b as Node3D).get_meta("is_dead", false)):
+			continue
+		var tgt: Variant = b.get("target_node")
+		var engaged: bool = (tgt == self) or (b.has_method("get_threat_level") and int(b.call("get_threat_level")) >= 2)
+		if engaged:
+			return true
+	return false
+
+
 func eat_meat() -> bool:
 	if int(inv.get("meat", 0)) <= 0:
 		_notify_toast("NO MEAT — HUNT & SKIN WILDLIFE", Color(1.0, 0.56, 0.38))
@@ -2136,14 +2155,17 @@ func _damage_mob(mob: Node3D, damage: float, attacker: Node3D = null, hit_info: 
 		hit_marker_headshot = is_hs
 	_update_mob_hp_bar(mob)
 	if died:
-		var ap := _find_first(mob, "AnimationPlayer") as AnimationPlayer
-		if ap != null and ap.has_animation("Death"):
-			ap.active = true
-			ap.speed_scale = 1.0
-			ap.get_animation("Death").loop_mode = Animation.LOOP_NONE
-			ap.stop()
-			ap.play("Death", 0.08)
-			ap.advance(0.01)
+		# WildlifeDirector.on_mob_attacked() already starts Death without resetting to rest pose;
+		# only fallback-play here if no director handled it (and NEVER call ap.stop()!).
+		var director_handled: bool = (parent_n != null and parent_n.has_method("on_mob_attacked"))
+		if not director_handled:
+			var ap := _find_first(mob, "AnimationPlayer") as AnimationPlayer
+			if ap != null and ap.has_animation("Death"):
+				ap.active = true
+				ap.speed_scale = 1.0
+				ap.get_animation("Death").loop_mode = Animation.LOOP_NONE
+				if ap.current_animation != "Death":
+					ap.play("Death", 0.09)
 		# Shrink legs/head colliders so player walks comfortably beside the fallen carcass
 		var body_node := mob.get_node_or_null("MobBody")
 		if body_node == null:
@@ -2298,6 +2320,7 @@ func _launch_projectile(kind: int) -> void:
 	_orient_projectile_to_dir(proj, dir)
 
 	proj.set_meta("vel", vel)
+	proj.set_meta("launch_pos", launch_pos)
 	proj.set_meta("grav_mult", g_mult)
 	proj.set_meta("kind", kind)
 	proj.set_meta("bounces", 0)
@@ -3300,6 +3323,8 @@ func _finish_takedown() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if meat_heal_cd > 0.0:
+		meat_heal_cd = maxf(0.0, meat_heal_cd - delta)
 	# Hitstop pulse (classic Far Cry Primal impact weight!)
 	if hitstop_timer > 0.0:
 		hitstop_timer -= delta

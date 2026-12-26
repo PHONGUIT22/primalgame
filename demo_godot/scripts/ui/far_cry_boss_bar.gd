@@ -16,22 +16,26 @@ var boss_node: Node3D = null
 var player_node: CharacterBody3D = null
 var ui_font: Font = null
 
-var cur_hp: float = 1200.0
-var max_hp: float = 1200.0
-var display_hp: float = 1200.0
-var lag_hp: float = 1200.0
+var cur_hp: float = 1900.0
+var max_hp: float = 1900.0
+var display_hp: float = 1900.0
+var lag_hp: float = 1900.0
 var hurt_flash: float = 0.0
 var fade_alpha: float = 0.0
 var pulse_time: float = 0.0
 var boss_title: String = "KRAVN — ICE CAVE WARLORD"
-var stance_text: String = "HEAVY CLUB"
+var stance_text: String = "PHASE I · ICE WARLORD  ·  HEAVY CLUB"
+var alert_banner: String = ""
+var boss_phase: int = 1
 var is_enraged: bool = false
+var is_rage_guard: bool = false
+var is_vulnerable: bool = false
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	custom_minimum_size = Vector2(540.0, 96.0)
-	size = Vector2(540.0, 96.0)
+	custom_minimum_size = Vector2(560.0, 118.0)
+	size = Vector2(560.0, 118.0)
 	visible = false
 
 	if ResourceLoader.exists("res://assets/ui/fonts/SpecialElite-Regular.ttf"):
@@ -69,15 +73,20 @@ func _process(delta: float) -> void:
 			var engaged: bool = boss_node.has_method("get_threat_level") and int(boss_node.call("get_threat_level")) >= 2
 			should_show = (dist <= SHOW_RANGE) or engaged
 
-			max_hp = maxf(1.0, float(boss_node.get_meta("max_hp", 1200.0)))
+			max_hp = maxf(1.0, float(boss_node.get_meta("max_hp", 1900.0)))
 			var new_hp: float = clampf(float(boss_node.get_meta("hp", max_hp)), 0.0, max_hp)
 			if new_hp < cur_hp - 0.5:
 				hurt_flash = 1.0
 			cur_hp = new_hp
-			is_enraged = bool(boss_node.get("boss_enraged"))
+			boss_phase = maxi(1, int(boss_node.get("boss_phase")))
+			is_enraged = bool(boss_node.get("boss_enraged")) or boss_phase >= 2
+			is_rage_guard = float(boss_node.get("boss_rage_guard_timer")) > 0.01
+			is_vulnerable = float(boss_node.get("boss_vulnerable_timer")) > 0.01
+			alert_banner = String(boss_node.get("boss_alert_banner")) if float(boss_node.get("boss_alert_banner_timer")) > 0.01 else ""
 			var bmode: int = int(boss_node.get("boss_mode"))
-			var phase_prefix: String = "ENRAGED" if is_enraged else "WARLORD"
-			stance_text = "%s  ·  %s" % [phase_prefix, "INFINITE SPEARS" if bmode == 1 else "HEAVY CLUB"]
+			var w_lbl: String = "WAR SPEAR VOLLEY" if (bmode == 1 and boss_phase >= 2) else ("WAR SPEARS" if bmode == 1 else "HEAVY CLUB")
+			var phase_prefix: String = "PHASE III · BERSERKER" if boss_phase >= 3 else ("PHASE II · BLOODIED WARLORD" if boss_phase >= 2 else "PHASE I · ICE WARLORD")
+			stance_text = "%s  ·  %s" % [phase_prefix, w_lbl]
 		else:
 			cur_hp = 0.0
 
@@ -128,14 +137,15 @@ func _draw() -> void:
 	var bx: float = (size.x - BAR_W) * 0.5
 	var by: float = 44.0
 
-	# 1. Floating Special Elite Boss Title & Live Weapon Mode (zero boxes!)
-	var title_col := Color(1.0, 0.34, 0.24) if is_enraged else Color(0.98, 0.90, 0.74)
+	# 1. Floating Special Elite Boss Title & Live Phase / Weapon Mode (zero boxes!)
+	var title_col := Color(1.0, 0.24, 0.18) if boss_phase >= 3 else (Color(1.0, 0.44, 0.24) if boss_phase >= 2 else Color(0.98, 0.90, 0.74))
 	_draw_outlined_centered(22.0, boss_title, 21, title_col)
-	var sub_col := Color(1.0, 0.62, 0.24) if is_enraged else Color(0.94, 0.78, 0.46)
+	var sub_col := Color(0.56, 0.94, 1.0) if is_rage_guard else (Color(1.0, 0.54, 0.22) if is_enraged else Color(0.94, 0.78, 0.46))
 	_draw_outlined_centered(39.0, stance_text, 13, sub_col)
 
-	# 2. Weathered tapered dark bar slot
-	draw_colored_polygon(_make_tapered(bx - 3.0, by - 3.0, BAR_W + 6.0, BAR_H + 6.0, 4.5), Color(0.02, 0.01, 0.01, 0.86 * a))
+	# 2. Weathered tapered dark bar slot (+ frost-cyan rim when Phase III Rage Guard is active!)
+	var rim_col := Color(0.28, 0.82, 1.0, 0.92 * a) if is_rage_guard else Color(0.02, 0.01, 0.01, 0.86 * a)
+	draw_colored_polygon(_make_tapered(bx - 3.0, by - 3.0, BAR_W + 6.0, BAR_H + 6.0, 4.5), rim_col)
 	draw_colored_polygon(_make_tapered(bx, by, BAR_W, BAR_H, 3.6), Color(0.14, 0.08, 0.07, 0.80 * a))
 
 	var disp_frac: float = clampf(display_hp / max_hp, 0.0, 1.0)
@@ -145,21 +155,34 @@ func _draw() -> void:
 	if lag_frac > disp_frac + 0.002:
 		draw_colored_polygon(_make_tapered(bx, by, BAR_W * lag_frac, BAR_H, 3.6), Color(1.0, 0.84, 0.52, 0.82 * a))
 
-	# 4. Crimson Warlord HP fill (pulses fiery orange-red when Enraged!)
+	# 4. Crimson Warlord HP fill (pulses fiery orange-red in Phase II-III; frost-sheen during Rage Guard!)
 	if disp_frac > 0.002:
 		var fill_col := Color(0.84, 0.14, 0.10, 0.96 * a)
-		if is_enraged:
-			var pw: float = 0.5 + 0.5 * sin(pulse_time * 8.0)
-			fill_col = fill_col.lerp(Color(1.0, 0.40, 0.12, 0.98 * a), pw * 0.55)
+		if is_rage_guard:
+			var pw_g: float = 0.5 + 0.5 * sin(pulse_time * 9.0)
+			fill_col = fill_col.lerp(Color(0.32, 0.78, 0.98, 0.98 * a), 0.35 + pw_g * 0.25)
+		elif boss_phase >= 3:
+			var pw3: float = 0.5 + 0.5 * sin(pulse_time * 10.0)
+			fill_col = fill_col.lerp(Color(1.0, 0.34, 0.08, 0.98 * a), pw3 * 0.65)
+		elif boss_phase >= 2:
+			var pw2: float = 0.5 + 0.5 * sin(pulse_time * 7.0)
+			fill_col = fill_col.lerp(Color(1.0, 0.44, 0.14, 0.98 * a), pw2 * 0.42)
 		if hurt_flash > 0.01:
 			fill_col = fill_col.lerp(Color(1.0, 0.76, 0.56, 1.0 * a), hurt_flash * 0.55)
 		draw_colored_polygon(_make_tapered(bx, by, BAR_W * disp_frac, BAR_H, 3.6), fill_col)
 		# Crisp upper highlight glint
 		draw_colored_polygon(_make_tapered(bx + 2.0, by + 1.0, maxf(0.0, BAR_W * disp_frac - 4.0), 3.0, 1.2), Color(1.0, 0.72, 0.62, 0.36 * a))
 
-	# 5. 50% Enrage Phase Divider Notch
-	var mid_x: float = bx + BAR_W * 0.5
-	draw_line(Vector2(mid_x + 1.5, by - 2.0), Vector2(mid_x - 1.5, by + BAR_H + 2.0), Color(0.98, 0.86, 0.58, 0.80 * a), 2.0)
+	# 5. Dual Phase Divider Notches at 35% (Phase III) and 70% (Phase II)
+	for frac in [0.35, 0.70]:
+		var nx: float = bx + BAR_W * float(frac)
+		draw_line(Vector2(nx + 1.5, by - 2.0), Vector2(nx - 1.5, by + BAR_H + 2.0), Color(0.98, 0.86, 0.58, 0.86 * a), 2.0)
 
 	# 6. Clean floating numeric HP counter right under the bar
 	_draw_outlined_centered(by + BAR_H + 17.0, "%d / %d" % [int(ceil(cur_hp)), int(round(max_hp))], 13, Color(0.96, 0.92, 0.84, 0.92))
+
+	# 7. Live Boss Telegraph / Status Alert Cue (Shockwave, Charge Slam, Rage Guard, Armor Break)
+	if alert_banner != "":
+		var pw_b: float = 0.65 + 0.35 * sin(pulse_time * 12.0)
+		var bcol := Color(0.54, 0.96, 1.0, pw_b) if (is_rage_guard or is_vulnerable) else Color(1.0, 0.42, 0.18, pw_b)
+		_draw_outlined_centered(by + BAR_H + 37.0, alert_banner, 14, bcol)

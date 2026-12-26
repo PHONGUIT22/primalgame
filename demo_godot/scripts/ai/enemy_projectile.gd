@@ -19,15 +19,18 @@ var player_ref: CharacterBody3D = null
 var exclude_rids: Array[RID] = []
 var flight_life: float = 8.0
 var is_stuck: bool = false
+var shatter_on_impact: bool = false
 
 
-func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_shooter: Node3D, p_player: CharacterBody3D, p_label: String = "Krok Spear Raider") -> void:
+func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_shooter: Node3D, p_player: CharacterBody3D, p_label: String = "Krok Spear Raider", p_shatter: bool = false, p_yaw_offset_deg: float = 0.0, p_boss_style: bool = false) -> void:
 	damage = dmg
 	shooter = p_shooter
 	shooter_pos = p_shooter.global_position if p_shooter != null else origin
 	player_ref = p_player
 	attacker_label = p_label
-	name = "EnemyThrownSpear"
+	shatter_on_impact = p_shatter
+	var is_boss_spear: bool = p_boss_style or shatter_on_impact
+	name = "BossWarSpear" if is_boss_spear else "EnemyThrownSpear"
 
 	if ResourceLoader.exists(SPEAR_GLB_PATH):
 		var ps := load(SPEAR_GLB_PATH) as PackedScene
@@ -35,6 +38,9 @@ func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_sh
 			var mesh_inst := ps.instantiate() as Node3D
 			add_child(mesh_inst)
 			_apply_nearest_filter(mesh_inst)
+			if is_boss_spear:
+				mesh_inst.scale = Vector3.ONE * 1.14
+				_apply_warlord_spear_tint(mesh_inst)
 
 	global_position = origin
 	exclude_rids.clear()
@@ -47,15 +53,39 @@ func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_sh
 	var t_flight: float = clampf(to_tgt.length() / maxf(speed, 1.0), 0.05, 1.45)
 	var aim_vec: Vector3 = to_tgt + Vector3(0.0, 0.5 * g * t_flight * t_flight, 0.0)
 	var dir: Vector3 = aim_vec.normalized() if aim_vec.length_squared() > 0.001 else Vector3.FORWARD
-	# Small random spread (~1.6 deg)
-	dir = (dir + Vector3(randf_range(-0.026, 0.026), randf_range(-0.014, 0.020), randf_range(-0.026, 0.026))).normalized()
+	if absf(p_yaw_offset_deg) > 0.01:
+		dir = dir.rotated(Vector3.UP, deg_to_rad(p_yaw_offset_deg)).normalized()
+	# Tighter spread for Warlord Spears; natural spread (~1.6 deg) for regular raiders
+	var sp: float = 0.012 if is_boss_spear else 0.026
+	var sp_y: float = 0.009 if is_boss_spear else 0.018
+	dir = (dir + Vector3(randf_range(-sp, sp), randf_range(-sp_y, sp_y), randf_range(-sp, sp))).normalized()
 
 	vel = dir * speed
 	set_meta("base_scale", Vector3.ONE)
 	set_meta("stuck", false)
-	set_meta("pickup_id", "spear")
+	set_meta("is_boss_spear", is_boss_spear)
+	if not shatter_on_impact:
+		set_meta("pickup_id", "spear")
 	set_meta("life", 45.0)
 	_orient_to_dir(dir)
+
+
+func _apply_warlord_spear_tint(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		var sc: int = mi.mesh.get_surface_count() if mi.mesh != null else 0
+		for i in range(sc):
+			var mat := mi.get_active_material(i)
+			if mat is StandardMaterial3D:
+				var sm := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				sm.albedo_color = sm.albedo_color * Color(1.15, 0.56, 0.44)
+				sm.emission_enabled = true
+				sm.emission = Color(0.95, 0.28, 0.12)
+				sm.emission_energy_multiplier = 0.72
+				sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+				mi.set_surface_override_material(i, sm)
+	for ch in node.get_children():
+		_apply_warlord_spear_tint(ch)
 
 
 func _apply_nearest_filter(node: Node) -> void:
@@ -131,7 +161,15 @@ func _physics_process(delta: float) -> void:
 		queue_free()
 		return
 
-	# 3. Embed cleanly into terrain/rock/ice/wood as a lootable Stone Spear!
+	# 3. Warlord Boss Spears shatter into frost/bone splinters on impact (no infinite free ammo farming!)
+	if shatter_on_impact:
+		if player_ref != null and is_instance_valid(player_ref) and player_ref.has_method("_spawn_env_impact_fx"):
+			player_ref.call("_spawn_env_impact_fx", hpos, hnorm, col)
+		AudioManager.play_sfx_3d("combat/armor_shatter", hpos, -4.5, 0.14, 34.0, 0.14)
+		queue_free()
+		return
+
+	# 4. Regular Raider spears embed cleanly into terrain/rock/ice/wood as a lootable Stone Spear!
 	var hit_dir: Vector3 = vel.normalized() if vel.length_squared() > 0.0025 else -hnorm
 	var embed_dir: Vector3 = hit_dir
 	if embed_dir.dot(-hnorm) < 0.30:
