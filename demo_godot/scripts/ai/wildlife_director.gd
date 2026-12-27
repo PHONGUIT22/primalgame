@@ -95,8 +95,8 @@ func revive_dead_mobs_in_area(center_pos: Vector3, radius: float, min_player_dis
 				clampf(ppos.z + push_v.y * (min_player_dist + randf_range(4.0, 14.0)), -375.0, 375.0)
 			)
 		var gy: float = float(main.call("_mob_ground_height_at", spawn_xz.x, spawn_xz.y, home.y))
-		var wi: Dictionary = main.call("get_water_info", Vector3(spawn_xz.x, 0.0, spawn_xz.y))
-		if float(wi["y"]) > -900.0:
+		var w_dep_sp: float = float(main.call("get_water_depth_at", spawn_xz.x, spawn_xz.y, gy))
+		if w_dep_sp > 0.55:
 			spawn_xz = Vector2(home.x, home.z)
 			gy = home.y
 
@@ -155,16 +155,27 @@ func _on_noise_emitted(pos: Vector3, radius: float, _source: Node3D, kind: Strin
 		var state: String = String(e["state"])
 		var d: float = node.global_position.distance_to(pos)
 
-		# 1. PEBBLE LURE -> Predators prowl toward the stone landing spot!
-		if kind == "pebble" and role == "predator":
-			var eff_r: float = maxf(radius, PEBBLE_LURE_RADIUS)
-			if d <= eff_r and not (state in ["pounce", "pounce_neck", "mount_bite", "retaliate"]):
-				var cur_tgt: Variant = e.get("target", null)
-				if cur_tgt == null or not is_instance_valid(cur_tgt):
-					e["state"] = "prowl_noise"
-					e["noise_pos"] = pos
-					e["noise_timer"] = 7.5
-					e["player_alert"] = 0.0
+		# 1. PEBBLE LURE / MEAT BAIT -> Predators prowl toward landing spot & maul nearby Krok raiders!
+		if (kind == "pebble" or kind == "meat_bait") and role == "predator":
+			var is_bait: bool = (kind == "meat_bait")
+			var eff_r: float = maxf(radius, 52.0 if is_bait else PEBBLE_LURE_RADIUS)
+			if d <= eff_r and not (state in ["pounce", "pounce_neck", "mount_bite"]):
+				if is_bait or state != "retaliate":
+					var cur_tgt: Variant = e.get("target", null)
+					if is_bait or cur_tgt == null or not is_instance_valid(cur_tgt):
+						e["sector_active"] = true
+						node.visible = true
+						var ap_l: AnimationPlayer = e.get("ap", null)
+						if ap_l != null and is_instance_valid(ap_l):
+							ap_l.active = true
+						e["state"] = "prowl_noise"
+						e["noise_pos"] = pos
+						e["noise_timer"] = 18.0 if is_bait else 7.5
+						e["bait_lured"] = is_bait
+						e["player_alert"] = 0.0
+						if is_bait and not bool(e.get("provoked_by_player", false)):
+							e["hostile_to_player"] = false
+							e["target"] = null
 
 		# 2. Loud combat or alarm scares nearby Mountain Goats!
 		elif kind in ["combat_impact", "alarm_call"] and role == "prey":
@@ -207,6 +218,9 @@ func on_mob_attacked(mob: Node3D, attacker: Node3D, died: bool) -> void:
 			var mpos: Vector3 = mob.global_position
 			if died:
 				_play_beast_sfx("wildlife/beast_death", mpos, 0.0, 0.10, 50.0, 0.18)
+				if attacker == player and bool(e.get("is_elder", false)) and game_flow != null and game_flow.has_method("add_totem_points"):
+					game_flow.set("elder_kills_count", int(game_flow.get("elder_kills_count")) + 1)
+					game_flow.call("add_totem_points", 1, "ELDER BEAST SLAIN")
 				_release_mount_if_active(e, true)
 				mob.set_meta("being_mounted", false)
 				e["pinned_timer"] = 0.0
@@ -258,6 +272,8 @@ func on_mob_attacked(mob: Node3D, attacker: Node3D, died: bool) -> void:
 			if role == "neutral" or role == "predator":
 				e["state"] = "retaliate"
 				e["avoid_timer"] = 0.0
+				e["stuck_t"] = 0.0
+				e["stuck_escape_t"] = 0.0
 				e["atk_cd"] = minf(float(e["atk_cd"]), 0.35)
 				if role == "neutral":
 					_play_beast_sfx(_roar_id_for_species(sp_hit), mpos, 1.0, 0.08, 65.0, 0.90)
@@ -313,119 +329,206 @@ func _align_mob_to_slope(node: Node3D, yaw: float, ground_normal: Vector3, delta
 	node.basis = Basis(next_q).scaled(scl)
 
 
+func _mob_max_wade_depth(sp: String) -> float:
+	if sp == "mammoth" or sp == "rhino":
+		return 1.15
+	if sp == "bear" or sp == "sabertooth" or sp == "lion":
+		return 0.65
+	return 0.45
+
+
+func _eval_mob_step(from_x: float, from_z: float, cur_base_y: float, step_dir: Vector3, step_len: float,
+		body_r: float, min_ny: float, climb_cap: float, max_wade: float, cur_wdepth: float, use_exact: bool) -> Dictionary:
+	var raw_x: float = clampf(from_x + step_dir.x * step_len, -425.0, 425.0)
+	var raw_z: float = clampf(from_z + step_dir.z * step_len, -425.0, 425.0)
+	var obs_res: Dictionary = main.call("resolve_world_obstacle_xz", Vector2(raw_x, raw_z), body_r)
+	var hit_obs: bool = bool(obs_res["hit"])
+	var px: float = clampf((obs_res["pos"] as Vector2).x, -425.0, 425.0) if hit_obs else raw_x
+	var pz: float = clampf((obs_res["pos"] as Vector2).y, -425.0, 425.0) if hit_obs else raw_z
+	var progress: float = (px - from_x) * step_dir.x + (pz - from_z) * step_dir.z
+	var sg: Dictionary = main.call("sample_mob_ground", px, pz, cur_base_y, use_exact)
+	var gy: float = float(sg["y"]) if bool(sg["valid"]) else cur_base_y
+	var g_norm: Vector3 = (sg["normal"] as Vector3) if bool(sg["valid"]) else Vector3.UP
+	var w_depth: float = float(main.call("get_water_depth_at", px, pz, gy))
+	# Only block stepping INTO deeper water beyond max_wade; ALWAYS allow walking out of water onto dry riverbanks!
+	var blocked_water: bool = (w_depth > max_wade and w_depth >= cur_wdepth - 0.05)
+	var dy: float = gy - cur_base_y
+	var blocked_slope: bool = (g_norm.y < min_ny and dy > 0.06) or (dy > climb_cap)
+	var blocked_obs: bool = hit_obs and (progress < step_len * 0.35)
+	return {
+		"ok": (not blocked_water) and (not blocked_slope) and (not blocked_obs),
+		"blocked_water": blocked_water,
+		"blocked_slope": blocked_slope,
+		"hit_obs": hit_obs,
+		"blocked_obs": blocked_obs,
+		"obs_normal": obs_res["normal"] as Vector2,
+		"x": px,
+		"z": pz,
+		"y": gy,
+		"normal": g_norm,
+		"progress": progress,
+		"dy": dy,
+	}
+
+
 func _move_mob_ground(e: Dictionary, dir: Vector3, speed: float, delta: float, turn_rate: float = 7.0, dist2_p: float = 0.0, in_combat: bool = false) -> void:
 	var node: Node3D = e["node"]
 	var flat := Vector3(dir.x, 0.0, dir.z)
 	if flat.length_squared() < 0.0001:
 		return
-	flat = flat.normalized()
+	var desired_dir: Vector3 = flat.normalized()
+	var want_uphill: bool = in_combat and (dir.y > 0.35)
 
-	# Smoothly blend recent obstacle-bypass tangent during combat chases so giant Mammoths swerve past trees/rocks!
-	var av_t: float = float(e.get("avoid_timer", 0.0))
-	if av_t > 0.0:
-		av_t = maxf(0.0, av_t - delta)
-		e["avoid_timer"] = av_t
-		if in_combat:
-			var av_d: Vector3 = e.get("avoid_dir", Vector3.ZERO)
-			if av_d.length_squared() > 0.01:
-				flat = (flat * 0.35 + av_d.normalized() * 0.65).normalized()
-
-	var cur_yaw: float = _mob_yaw(node)
-	var target_yaw: float = atan2(flat.x, flat.z)
-	var next_yaw: float = lerp_angle(cur_yaw, target_yaw, clampf(turn_rate * delta, 0.0, 1.0))
-
-	var nx: float = clampf(node.position.x + flat.x * speed * delta, -425.0, 425.0)
-	var nz: float = clampf(node.position.z + flat.z * speed * delta, -425.0, 425.0)
-	var wi: Dictionary = main.call("get_water_info", Vector3(nx, 0.0, nz))
-	if float(wi["y"]) > -900.0:
-		var side_w := Vector3(-flat.z, 0.0, flat.x)
-		e["wander_dir"] = side_w
-		if in_combat:
-			e["avoid_dir"] = side_w
-			e["avoid_timer"] = 0.45
-		_align_mob_to_slope(node, next_yaw, e.get("ground_normal", Vector3.UP) as Vector3, delta)
-		return
-
-	# 1. O(1) Boulder / Rock / Tree / Hut obstacle avoidance so wildlife NEVER clips into boulders
-	#    AND charging Mammoths/Rhinos actively slide around tree trunks instead of pinning in place!
 	var sp: String = String(e.get("species", ""))
 	var is_giant: bool = (sp == "mammoth" or sp == "rhino")
-	var body_r: float = _mob_body_radius(e) * (0.62 if (in_combat and is_giant) else 0.88)
-	var obs_res: Dictionary = main.call("resolve_world_obstacle_xz", Vector2(nx, nz), body_r)
-	if bool(obs_res["hit"]):
-		var onorm: Vector2 = obs_res["normal"]
-		var t1 := Vector2(-onorm.y, onorm.x)
-		var t2 := Vector2(onorm.y, -onorm.x)
-		var chosen_t: Vector2 = t1 if (t1.x * flat.x + t1.y * flat.z) >= (t2.x * flat.x + t2.y * flat.z) else t2
-		var steer_v := Vector3(chosen_t.x * 0.86 + onorm.x * 0.28, 0.0, chosen_t.y * 0.86 + onorm.y * 0.28).normalized()
-		e["wander_dir"] = steer_v
-		if in_combat:
-			e["avoid_dir"] = steer_v
-			e["avoid_timer"] = 0.55
-			# Step smoothly along the obstacle tangent right on this frame so charging giants keep full momentum!
-			var slide_nx: float = clampf(node.position.x + steer_v.x * speed * 0.85 * delta, -425.0, 425.0)
-			var slide_nz: float = clampf(node.position.z + steer_v.z * speed * 0.85 * delta, -425.0, 425.0)
-			var obs_s2: Dictionary = main.call("resolve_world_obstacle_xz", Vector2(slide_nx, slide_nz), body_r)
-			var pushed2: Vector2 = obs_s2["pos"]
-			nx = clampf(pushed2.x, -425.0, 425.0)
-			nz = clampf(pushed2.y, -425.0, 425.0)
-			next_yaw = lerp_angle(cur_yaw, atan2(steer_v.x, steer_v.z), clampf(turn_rate * delta, 0.0, 1.0))
-		else:
-			var pushed: Vector2 = obs_res["pos"]
-			nx = clampf(pushed.x, -425.0, 425.0)
-			nz = clampf(pushed.y, -425.0, 425.0)
+	var stuck_esc_t: float = maxf(0.0, float(e.get("stuck_escape_t", 0.0)) - delta)
+	e["stuck_escape_t"] = stuck_esc_t
+	var col_scale: float = (0.48 if stuck_esc_t > 0.0 else 0.62) if (in_combat and is_giant) else (0.68 if stuck_esc_t > 0.0 else 0.88)
+	var body_r: float = _mob_body_radius(e) * col_scale
 
-	# 2. Exact Layer-8 Terrain Mesh sampling + Steep Cliff Guard (blocks vertical cliffs, allows chasing up valley hills!)
 	var use_exact: bool = (dist2_p <= (68.0 * 68.0))
+	var cur_x: float = node.position.x
+	var cur_z: float = node.position.z
 	var cur_base_y: float = float(node.get_meta("base_y", node.position.y))
-	var sg: Dictionary = main.call("sample_mob_ground", nx, nz, cur_base_y, use_exact)
-	var gy: float = float(sg["y"]) if bool(sg["valid"]) else cur_base_y
-	var g_norm: Vector3 = (sg["normal"] as Vector3) if bool(sg["valid"]) else Vector3.UP
+	var max_wade: float = _mob_max_wade_depth(sp)
+	var cur_wdepth: float = float(main.call("get_water_depth_at", cur_x, cur_z, cur_base_y))
+	var step_len: float = maxf(speed * delta, 0.05)
 
-	var min_ny: float = 0.70 if in_combat else (0.79 if sp == "goat" else 0.84)
-	var step_d: float = maxf(speed * delta, 0.05)
-	var climb_cap: float = (step_d * 1.15 + 0.42) if in_combat else (step_d * 0.92 + 0.28)
-	var is_steep_climb: bool = (g_norm.y < min_ny and gy > cur_base_y + 0.05) or ((gy - cur_base_y) > climb_cap)
-	if is_steep_climb:
-		var down_xz := Vector2(g_norm.x, g_norm.z)
-		if down_xz.length_squared() < 0.001:
-			down_xz = Vector2(-flat.x, -flat.z)
+	# Combat beasts can charge up normal valley/dirt hills (up to ~56 deg) while vertical cliffs (<0.56) still block cleanly!
+	var min_ny: float = 0.56 if in_combat else (0.76 if sp == "goat" else 0.82)
+	var climb_cap: float = (step_len * 1.65 + 0.55) if in_combat else (step_len * 0.98 + 0.30)
+
+	# Persistent avoidance side (+1 left / -1 right) prevents left-right oscillation around trees, boulders & steep ridges!
+	var av_sign: float = float(e.get("avoid_sign", 1.0))
+	if absf(av_sign) < 0.5:
+		av_sign = 1.0 if (int(node.get_instance_id()) % 2 == 0) else -1.0
+		e["avoid_sign"] = av_sign
+	var av_sign_t: float = maxf(0.0, float(e.get("avoid_sign_timer", 0.0)) - delta)
+	e["avoid_sign_timer"] = av_sign_t
+
+	# Combat stuck detector: if a chasing animal fails to make meaningful progress for 0.65s, flip flank & squeeze out!
+	if in_combat:
+		var st_t: float = float(e.get("stuck_t", 0.0)) + delta
+		var st_pos: Vector2 = e.get("stuck_pos", Vector2(cur_x, cur_z))
+		if st_t >= 0.65:
+			var moved_d: float = Vector2(cur_x - st_pos.x, cur_z - st_pos.y).length()
+			e["stuck_t"] = 0.0
+			e["stuck_pos"] = Vector2(cur_x, cur_z)
+			if moved_d < 0.55:
+				av_sign = -av_sign
+				e["avoid_sign"] = av_sign
+				e["avoid_sign_timer"] = 2.0
+				e["stuck_escape_t"] = 1.15
+				var esc_ang: float = av_sign * 1.48
+				var esc_dir := Vector3(
+					desired_dir.x * cos(esc_ang) - desired_dir.z * sin(esc_ang),
+					0.0,
+					desired_dir.x * sin(esc_ang) + desired_dir.z * cos(esc_ang)
+				).normalized()
+				e["avoid_dir"] = esc_dir
+				e["avoid_timer"] = 0.85
 		else:
-			down_xz = down_xz.normalized()
-		# During combat chase, contour along the hill slope toward the target instead of sliding backwards away!
-		var ct1 := Vector2(-down_xz.y, down_xz.x)
-		var ct2 := Vector2(down_xz.y, -down_xz.x)
-		var best_ct: Vector2 = ct1 if (ct1.x * flat.x + ct1.y * flat.z) >= (ct2.x * flat.x + ct2.y * flat.z) else ct2
-		var contour_2d: Vector2 = (best_ct * 0.85 + down_xz * 0.25).normalized() if in_combat else (down_xz * 0.72 + best_ct * 0.45).normalized()
-		var slide_spd: float = speed * (0.72 if in_combat else 0.45)
-		var slide_x: float = clampf(node.position.x + contour_2d.x * slide_spd * delta, -425.0, 425.0)
-		var slide_z: float = clampf(node.position.z + contour_2d.y * slide_spd * delta, -425.0, 425.0)
-		var obs_s: Dictionary = main.call("resolve_world_obstacle_xz", Vector2(slide_x, slide_z), body_r)
-		var sp2: Vector2 = obs_s["pos"]
-		node.position.x = clampf(sp2.x, -425.0, 425.0)
-		node.position.z = clampf(sp2.y, -425.0, 425.0)
-		var sg_s: Dictionary = main.call("sample_mob_ground", node.position.x, node.position.z, cur_base_y, use_exact)
-		if bool(sg_s["valid"]):
-			cur_base_y = float(sg_s["y"])
-			g_norm = sg_s["normal"] as Vector3
-			node.set_meta("base_y", cur_base_y)
-			node.position.y = lerpf(node.position.y, cur_base_y, clampf(20.0 * delta, 0.0, 1.0))
-		e["ground_normal"] = g_norm
-		var contour := Vector3(contour_2d.x, 0.0, contour_2d.y)
-		e["wander_dir"] = contour
-		if in_combat:
-			e["avoid_dir"] = contour
-			e["avoid_timer"] = 0.40
-		_align_mob_to_slope(node, lerp_angle(cur_yaw, atan2(contour.x, contour.z), clampf(turn_rate * delta, 0.0, 1.0)), g_norm, delta)
-		return
+			e["stuck_t"] = st_t
+			if not e.has("stuck_pos"):
+				e["stuck_pos"] = Vector2(cur_x, cur_z)
 
-	node.position.x = nx
-	node.position.z = nz
-	node.set_meta("base_y", gy)
-	e["ground_normal"] = g_norm
-	# Crisp smooth terrain snap (zero floating or buried feet on hills!)
-	node.position.y = lerpf(node.position.y, gy, clampf(22.0 * delta, 0.0, 1.0))
-	_align_mob_to_slope(node, next_yaw, g_norm, delta)
+	var av_t: float = maxf(0.0, float(e.get("avoid_timer", 0.0)) - delta)
+	e["avoid_timer"] = av_t
+
+	# If currently detouring in combat, peek slightly ahead along desired_dir; if completely clear, release detour early!
+	if in_combat and av_t > 0.0 and stuck_esc_t <= 0.0:
+		var look_len: float = maxf(step_len * 3.0, body_r * 0.95)
+		var peek: Dictionary = _eval_mob_step(cur_x, cur_z, cur_base_y, desired_dir, look_len, body_r, min_ny, climb_cap * 2.5, max_wade, cur_wdepth, false)
+		if bool(peek["ok"]) and not bool(peek["hit_obs"]):
+			av_t = minf(av_t, 0.08)
+			e["avoid_timer"] = av_t
+
+	var move_dir: Vector3 = desired_dir
+	if av_t > 0.0:
+		var av_d: Vector3 = e.get("avoid_dir", Vector3.ZERO)
+		if av_d.length_squared() > 0.01:
+			var w_av: float = 0.72 if stuck_esc_t > 0.0 else (0.58 if in_combat else 0.75)
+			var blended := desired_dir * (1.0 - w_av) + av_d.normalized() * w_av
+			if blended.length_squared() > 0.001:
+				move_dir = blended.normalized()
+
+	var cur_yaw: float = _mob_yaw(node)
+	var chosen_step: Dictionary = _eval_mob_step(cur_x, cur_z, cur_base_y, move_dir, step_len, body_r, min_ny, climb_cap, max_wade, cur_wdepth, use_exact)
+	var chosen_dir: Vector3 = move_dir
+
+	# Fast path: clear straight step!
+	if not bool(chosen_step["ok"]):
+		# Blocked by obstacle, steep cliff, or truly deep water -> score multi-angle steering fan using fast analytical heightfield!
+		var probe_len: float = maxf(step_len * 2.2, 0.55)
+		var probe_climb: float = (probe_len * 1.65 + 0.55) if in_combat else (probe_len * 0.98 + 0.30)
+		var best_score: float = -1e9
+		var best_cand := Vector3.ZERO
+		var best_cand_sign: float = av_sign
+		var fan_angles: Array = [
+			av_sign * 0.50, av_sign * 1.00, av_sign * 1.52,
+			-av_sign * 0.58, -av_sign * 1.12,
+			av_sign * 2.05, -av_sign * 1.85,
+		]
+		var cur_fwd := Vector3(sin(cur_yaw), 0.0, cos(cur_yaw))
+		for ang_v in fan_angles:
+			var ang: float = float(ang_v)
+			var ca: float = cos(ang)
+			var sa: float = sin(ang)
+			var cand := Vector3(desired_dir.x * ca - desired_dir.z * sa, 0.0, desired_dir.x * sa + desired_dir.z * ca).normalized()
+			var ev: Dictionary = _eval_mob_step(cur_x, cur_z, cur_base_y, cand, probe_len, body_r, min_ny, probe_climb, max_wade, cur_wdepth, false)
+			if not bool(ev["ok"]):
+				continue
+			var sc: float = cand.dot(desired_dir) * 2.2 + cand.dot(cur_fwd) * 0.45
+			var c_sign: float = 1.0 if ang >= 0.0 else -1.0
+			if c_sign * av_sign > 0.0:
+				sc += 0.55
+			if bool(ev["hit_obs"]):
+				sc -= 0.40
+			if want_uphill and float(ev["dy"]) > 0.02:
+				sc += 0.35
+			if sc > best_score:
+				best_score = sc
+				best_cand = cand
+				best_cand_sign = c_sign
+
+		if best_cand.length_squared() > 0.01:
+			chosen_dir = best_cand
+			chosen_step = _eval_mob_step(cur_x, cur_z, cur_base_y, chosen_dir, step_len * 0.90, body_r, min_ny, climb_cap, max_wade, cur_wdepth, use_exact)
+			e["wander_dir"] = chosen_dir
+			if in_combat:
+				e["avoid_dir"] = chosen_dir
+				e["avoid_timer"] = 0.48
+				if av_sign_t <= 0.0 or (best_cand_sign * av_sign > 0.0):
+					e["avoid_sign"] = best_cand_sign
+					e["avoid_sign_timer"] = 1.5
+		else:
+			# Fully cornered: turn along obstacle/slope tangent without sliding downhill away from target!
+			var fallback_dir := Vector3(-desired_dir.z * av_sign, 0.0, desired_dir.x * av_sign).normalized()
+			e["wander_dir"] = fallback_dir
+			if in_combat:
+				e["avoid_dir"] = fallback_dir
+				e["avoid_timer"] = 0.55
+				e["avoid_sign"] = -av_sign
+				e["avoid_sign_timer"] = 1.2
+			var fb_yaw: float = lerp_angle(cur_yaw, atan2(fallback_dir.x, fallback_dir.z), clampf(turn_rate * delta, 0.0, 1.0))
+			_align_mob_to_slope(node, fb_yaw, e.get("ground_normal", Vector3.UP) as Vector3, delta)
+			return
+
+	var next_yaw: float = lerp_angle(cur_yaw, atan2(chosen_dir.x, chosen_dir.z), clampf(turn_rate * delta, 0.0, 1.0))
+	if bool(chosen_step["ok"]):
+		var nx: float = float(chosen_step["x"])
+		var nz: float = float(chosen_step["z"])
+		var gy: float = float(chosen_step["y"])
+		var g_norm: Vector3 = chosen_step["normal"] as Vector3
+		node.position.x = nx
+		node.position.z = nz
+		node.set_meta("base_y", gy)
+		e["ground_normal"] = g_norm
+		# Crisp smooth terrain snap (zero floating or buried feet on hills!)
+		node.position.y = lerpf(node.position.y, gy, clampf(22.0 * delta, 0.0, 1.0))
+		_align_mob_to_slope(node, next_yaw, g_norm, delta)
+	else:
+		_align_mob_to_slope(node, next_yaw, e.get("ground_normal", Vector3.UP) as Vector3, delta)
 
 
 func _mob_body_radius(e: Dictionary) -> float:
@@ -531,12 +634,23 @@ func _resolve_wildlife_collisions(entries: Array, player_pos: Vector3, delta: fl
 			elif stb == "mount_bite":
 				share_a = 1.0
 				share_b = 0.0
+			else:
+				# Calm herd mates yield cleanly to an actively charging/retaliating beast!
+				var a_chg: bool = (sta == "retaliate" or sta == "pounce")
+				var b_chg: bool = (stb == "retaliate" or stb == "pounce")
+				if a_chg and not b_chg:
+					share_a = 0.15
+					share_b = 0.85
+				elif b_chg and not a_chg:
+					share_a = 0.85
+					share_b = 0.15
 
 			if share_a > 0.001:
 				var ax_new: float = clampf(na.position.x - nx_dir * step_mag * share_a, -425.0, 425.0)
 				var az_new: float = clampf(na.position.z - nz_dir * step_mag * share_a, -425.0, 425.0)
-				var wia: Dictionary = main.call("get_water_info", Vector3(ax_new, 0.0, az_new))
-				if float(wia["y"]) < -900.0:
+				var ay_ref: float = float(na.get_meta("base_y", na.position.y))
+				var wda_dep: float = float(main.call("get_water_depth_at", ax_new, az_new, ay_ref))
+				if wda_dep <= _mob_max_wade_depth(String(ea.get("species", ""))):
 					na.position.x = ax_new
 					na.position.z = az_new
 					moved_flags[i] = true
@@ -550,8 +664,9 @@ func _resolve_wildlife_collisions(entries: Array, player_pos: Vector3, delta: fl
 			if share_b > 0.001:
 				var bx_new: float = clampf(nb.position.x + nx_dir * step_mag * share_b, -425.0, 425.0)
 				var bz_new: float = clampf(nb.position.z + nz_dir * step_mag * share_b, -425.0, 425.0)
-				var wib: Dictionary = main.call("get_water_info", Vector3(bx_new, 0.0, bz_new))
-				if float(wib["y"]) < -900.0:
+				var by_ref: float = float(nb.get_meta("base_y", nb.position.y))
+				var wdb_dep: float = float(main.call("get_water_depth_at", bx_new, bz_new, by_ref))
+				if wdb_dep <= _mob_max_wade_depth(String(eb.get("species", ""))):
 					nb.position.x = bx_new
 					nb.position.z = bz_new
 					moved_flags[j] = true
@@ -579,8 +694,9 @@ func _resolve_wildlife_collisions(entries: Array, player_pos: Vector3, delta: fl
 				var push_p: float = minf((min_p - dist) * 0.70, 0.45)
 				var px_new: float = clampf(n.position.x + (dx / dist) * push_p, -425.0, 425.0)
 				var pz_new: float = clampf(n.position.z + (dz / dist) * push_p, -425.0, 425.0)
-				var wip: Dictionary = main.call("get_water_info", Vector3(px_new, 0.0, pz_new))
-				if float(wip["y"]) < -900.0:
+				var py_ref: float = float(n.get_meta("base_y", n.position.y))
+				var wp_dep: float = float(main.call("get_water_depth_at", px_new, pz_new, py_ref))
+				if wp_dep <= _mob_max_wade_depth(String(e.get("species", ""))):
 					n.position.x = px_new
 					n.position.z = pz_new
 					moved_flags[i] = true
@@ -1127,23 +1243,41 @@ func update_wildlife(delta: float) -> void:
 		if role == "predator":
 			var tgt_node: Node3D = null
 			var is_prowling: bool = (state == "prowl_noise")
+			var provoked_p: bool = bool(e.get("provoked_by_player", false))
+			if float(e.get("retaliate_timer", 0.0)) > 0.0:
+				e["retaliate_timer"] = maxf(0.0, float(e.get("retaliate_timer", 0.0)) - delta)
 
-			# 2a. Keep active non-player target (e.g. Udam it's fighting or Goat it's hunting at night)
-			var prev_t: Variant = e.get("target", null)
-			if prev_t is Node3D and is_instance_valid(prev_t) and prev_t != player:
-				var pn := prev_t as Node3D
-				if not bool(pn.get_meta("is_dead", false)) and pos.distance_to(pn.global_position) <= 40.0:
-					tgt_node = pn
+			# 2a. If directly provoked by player (hit by spear/club), ALWAYS prioritize hunting the player first!
+			if provoked_p and bool(e["hostile_to_player"]) and not player_dead:
+				var pdist_pr: float = pos.distance_to(player_pos)
+				var max_pr_r: float = 68.0 if float(e.get("retaliate_timer", 0.0)) > 0.0 else 48.0
+				if pdist_pr > max_pr_r or (player_in_haven and pdist_pr > 14.0):
+					e["hostile_to_player"] = false
+					e["provoked_by_player"] = false
+					e["player_alert"] = 0.0
 				else:
-					e["target"] = null
+					tgt_node = player
+					if game_flow != null and game_flow.has_method("notify_combat_activity"):
+						game_flow.call("notify_combat_activity", 1.5)
 
-			# 2b. Check hostile player lock (Torch scares unprovoked nocturnal predators; grass >15m breaks chase!)
+			# 2b. Keep active non-player target (e.g. Udam it's fighting or Goat it's hunting at night)
+			if tgt_node == null:
+				var prev_t: Variant = e.get("target", null)
+				if prev_t is Node3D and is_instance_valid(prev_t) and prev_t != player:
+					var pn := prev_t as Node3D
+					if not bool(pn.get_meta("is_dead", false)) and pos.distance_to(pn.global_position) <= 40.0:
+						tgt_node = pn
+					else:
+						e["target"] = null
+
+			# 2c. Check unprovoked hostile player lock (Torch scares unprovoked nocturnal predators; grass >15m breaks chase!)
 			if tgt_node == null and bool(e["hostile_to_player"]) and not player_dead:
 				var pdist: float = pos.distance_to(player_pos)
 				if pdist > 42.0 or (player_hidden_grass and pdist > 15.0) or (player_in_haven and pdist > 10.0):
 					e["hostile_to_player"] = false
+					e["provoked_by_player"] = false
 					e["player_alert"] = 0.0
-				elif player_has_torch and pdist <= 9.5 and not bool(e.get("provoked_by_player", false)):
+				elif player_has_torch and pdist <= 9.5 and not provoked_p:
 					# Far Cry Primal Fire Fear: waving a burning torch keeps unprovoked night predators at bay!
 					var away_f: Vector3 = pos - player_pos
 					_move_mob_ground(e, away_f, 4.4, delta, 8.0, dist2_p)
@@ -1205,7 +1339,8 @@ func update_wildlife(delta: float) -> void:
 					# === DAYTIME ROAMING MODE ===
 					# Only clash with Udam if PEBBLE-lured right onto them, and only defend personal space (<6.2m) vs Player!
 					if is_prowling:
-						var near_udam_d := _find_nearest_udam(pos, PREDATOR_UDAM_DETECT_DAY_PROWL)
+						var bait_r: float = 28.0 if bool(e.get("bait_lured", false)) else PREDATOR_UDAM_DETECT_DAY_PROWL
+						var near_udam_d := _find_nearest_udam(pos, bait_r)
 						if near_udam_d != null:
 							tgt_node = near_udam_d
 							e["target"] = near_udam_d
@@ -1265,8 +1400,8 @@ func update_wildlife(delta: float) -> void:
 						_play_beast_sfx("wildlife/saber_attack", pos, 0.0, 0.10, 54.0, 0.45)
 						_play_mob_anim(e, "Pounce_Neck", true, 0.08, 1.0)
 						continue
-					# Case 3: Standard Pounce/Lunge vs Player or Bear/Non-mountable target
-					elif dist <= (5.4 if is_big_cat else 4.6):
+					# Case 3: Standard Pounce/Lunge vs Player or Bear/Non-mountable target (require vertical reach so it climbs hills first!)
+					elif dist <= (5.4 if is_big_cat else 4.6) and absf(to_t.y) <= 3.3:
 						e["state"] = "pounce"
 						e["pounce_timer"] = 0.0
 						e["pounce_did_hit"] = false
@@ -1318,7 +1453,8 @@ func update_wildlife(delta: float) -> void:
 					var rd: float = Vector2(to_r.x, to_r.z).length()
 					var is_eld_n: bool = bool(e.get("is_elder", false))
 					var strike_r: float = (7.2 if is_eld_n else 5.4) if sp == "mammoth" else (6.0 if is_eld_n else 4.4)
-					if rd <= strike_r and float(e["atk_cd"]) <= 0.0:
+					var v_reach_n: float = 4.6 if is_eld_n else 3.4
+					if rd <= strike_r and absf(to_r.y) <= v_reach_n and float(e["atk_cd"]) <= 0.0:
 						e["state"] = "pounce"
 						e["pounce_timer"] = 0.0
 						e["pounce_did_hit"] = false

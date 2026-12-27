@@ -64,6 +64,12 @@ var hp: float = 85.0
 var is_elite_tanker: bool = false
 var is_boss: bool = false
 var is_cave_guard: bool = false
+var is_war_horn_scout: bool = false
+var war_horn_called: bool = false
+var war_horn_windup: float = 0.0
+var burn_timer: float = 0.0
+var burn_tick_cd: float = 0.0
+var boss_club_stagger: float = 0.0
 var boss_title: String = "KRAVN — ICE CAVE WARLORD"
 var boss_mode: int = 0                # 0 = HEAVY CLUB, 1 = INFINITE SPEARS
 var boss_switch_timer: float = 9.5
@@ -188,6 +194,12 @@ func configure(cfg: Dictionary) -> void:
 	enemy_class = String(cfg.get("enemy_class", "warrior"))
 	is_elite_tanker = bool(cfg.get("is_elite_tanker", false))
 	is_boss = bool(cfg.get("is_boss", false))
+	is_war_horn_scout = bool(cfg.get("is_war_horn_scout", false)) and (not is_boss)
+	war_horn_called = false
+	war_horn_windup = 0.0
+	burn_timer = 0.0
+	burn_tick_cd = 0.0
+	boss_club_stagger = 0.0
 	is_cave_guard = bool(cfg.get("is_cave_guard", false))
 	if is_boss:
 		enemy_class = "tanker"
@@ -952,11 +964,14 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 	# Stealth bonus (1.35x) if Udam hasn't entered active combat yet (Final Boss resists stealth 1-shots)!
 	var stealth_strike: bool = (not is_boss) and (state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]) and (weapon_k != "pebble")
 	var final_dmg: float = base_dmg * (1.35 if stealth_strike else 1.0)
+	var armor_pierce: float = clampf(float(hit_info.get("armor_pierce", 0.0)), 0.0, 0.9)
+	var stagger_power: float = float(hit_info.get("stagger_power", 1.0))
+	var is_fire_hit: bool = bool(hit_info.get("is_fire", false)) or (weapon_k == "torch")
 	var armor_broken_now: bool = false
 	if is_boss:
 		if boss_rage_guard_timer > 0.0:
-			if is_hs:
-				# Headshot shatters Phase III Frost-Rage Guard for a huge punish window!
+			if is_hs or stagger_power >= 2.0:
+				# Headshot or Heavy Club shatters Phase III Frost-Rage Guard for a huge punish window!
 				boss_rage_guard_timer = 0.0
 				boss_vulnerable_timer = 3.5
 				final_dmg *= 1.25
@@ -968,14 +983,31 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 					main.call("show_toast", "ARMOR BREAK! KRAVN IS STAGGERED!", Color(0.56, 0.96, 1.0))
 			else:
 				# Phase III Rage Guard absorbs 60% of body strikes!
-				final_dmg *= 0.40
+				final_dmg *= lerpf(0.40, 0.72, armor_pierce)
 		elif boss_vulnerable_timer > 0.0 or state == State.STAGGER:
 			final_dmg *= 1.25
 		elif not is_hs:
-			# Warlord Bone-Plate Armor reduces ALL body hits (including thrown spears) by 40%!
-			final_dmg *= 0.60
-	elif is_elite_tanker and not is_hs and weapon_k != "thrown_spear":
-		final_dmg *= 0.78
+			# Warlord Bone-Plate Armor reduces body hits by 40% (Horned Spear pierces 50% of this!)
+			final_dmg *= lerpf(0.60, 0.92, armor_pierce)
+		# Kravn's 4 Ice Wards: each unbroken regional ward adds 11% Frost Armor (0 wards = 1.0x standard!)
+		var wards_n: int = int(game_flow.call("get_kravn_wards_remaining")) if (game_flow != null and game_flow.has_method("get_kravn_wards_remaining")) else 0
+		if wards_n > 0:
+			final_dmg *= maxf(0.56, 1.0 - float(wards_n) * 0.11)
+	elif is_elite_tanker and not is_hs and weapon_k != "thrown_spear" and weapon_k != "heavy_club":
+		final_dmg *= lerpf(0.78, 0.96, armor_pierce)
+
+	if is_fire_hit:
+		burn_timer = maxf(burn_timer, 5.0)
+		burn_tick_cd = minf(burn_tick_cd, 0.45)
+
+	if is_boss and stagger_power >= 2.0 and not armor_broken_now:
+		boss_club_stagger += stagger_power * 25.0
+		if boss_club_stagger >= 95.0 and boss_stagger_cd <= 0.0:
+			boss_club_stagger = 0.0
+			armor_broken_now = true
+			boss_vulnerable_timer = maxf(boss_vulnerable_timer, 2.8)
+			_set_boss_banner("STAGGERED BY HEAVY BLOW!", 2.5)
+			AudioManager.play_sfx_3d("combat/armor_shatter", global_position, 2.0, 0.06, 65.0, 0.25)
 
 	hp = maxf(0.0, hp - final_dmg)
 	set_meta("hp", hp)
@@ -1062,14 +1094,19 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 			can_stagger = false
 			super_armored = true
 	elif enemy_class == "tanker":
-		if is_hs or weapon_k == "thrown_spear":
+		if is_hs or weapon_k == "thrown_spear" or weapon_k == "heavy_club" or stagger_power >= 2.0:
 			can_stagger = true
 		else:
 			can_stagger = false
 			super_armored = true
 
 	if can_stagger:
-		knockback_vel = flat_push * (2.4 if is_boss else (5.2 if weapon_k == "thrown_spear" else 3.4))
+		if war_horn_windup > 0.0:
+			war_horn_windup = 0.0
+			war_horn_called = true
+			if main != null and main.has_method("show_toast"):
+				main.call("show_toast", "WAR-HORN INTERRUPTED!", Color(0.64, 0.98, 0.56))
+		knockback_vel = flat_push * (2.6 if is_boss else (6.5 if weapon_k == "heavy_club" else (5.2 if weapon_k == "thrown_spear" else 3.4)))
 		_enter_state(State.STAGGER)
 	else:
 		# Tanker/Boss absorbs blow with slight knockback, keeps swinging or switches to CHASE if was idle!
@@ -1916,11 +1953,16 @@ func _compute_steered_dir(desired_flat: Vector3) -> Vector3:
 		if not hit.is_empty():
 			var d_obs: float = origin.distance_to(hit["position"])
 			score -= (2.7 - d_obs) * 2.5
-		# Avoid deep rivers/lakes
-		if main != null and main.has_method("get_water_info"):
+		# Avoid deep rivers/lakes (check real water depth vs standing height so dry riverbanks are walkable!)
+		if main != null and main.has_method("get_water_depth_at"):
+			var probe := global_position + cand * 2.5
+			var wd: float = float(main.call("get_water_depth_at", probe.x, probe.z, global_position.y))
+			if wd > 0.75:
+				score -= 4.0
+		elif main != null and main.has_method("get_water_info"):
 			var probe := global_position + cand * 2.5
 			var wi: Dictionary = main.call("get_water_info", probe)
-			if float(wi["y"]) > -900.0:
+			if float(wi["y"]) > -900.0 and (float(wi["y"]) - global_position.y) > 0.75:
 				score -= 4.0
 		if score > best_score:
 			best_score = score
@@ -2126,6 +2168,11 @@ func _execute_attack_hit() -> void:
 	var dir_n: Vector3 = Vector3(to_t.x, 0.0, to_t.z).normalized() if flat_dist > 0.01 else fwd
 	var melee_hit_player: bool = false
 
+	if is_boss and game_flow != null and game_flow.has_method("get_kravn_wards_remaining"):
+		var wards_atk: int = int(game_flow.call("get_kravn_wards_remaining"))
+		if wards_atk > 0:
+			dmg *= (1.0 + float(wards_atk) * 0.08)
+
 	if flat_dist <= reach and height_diff <= 2.4 and (flat_dist <= 1.35 or fwd.dot(dir_n) >= min_dot):
 		if target_node == player:
 			if not bool(player.get("is_dead")):
@@ -2269,6 +2316,45 @@ func _physics_process(delta: float) -> void:
 
 	_update_perception(delta)
 	_update_alert_indicator()
+
+	# Burn DoT tick (Fire Spear / Fire Torch)
+	if burn_timer > 0.0 and state != State.DEAD:
+		burn_timer = maxf(0.0, burn_timer - delta)
+		burn_tick_cd -= delta
+		if burn_tick_cd <= 0.0:
+			burn_tick_cd = 1.0
+			var b_dmg: float = 8.0 if not is_boss else 10.0
+			hp = maxf(0.0, hp - b_dmg)
+			set_meta("hp", hp)
+			if player != null and player.has_method("_update_mob_hp_bar"):
+				player.call("_update_mob_hp_bar", self)
+			if hp <= 0.0:
+				set_meta("is_dead", true)
+				_enter_state(State.DEAD)
+				return
+
+	# War-Horn Scout telegraph & reinforcement call (3.2s window to kill or stagger!)
+	if is_war_horn_scout and not war_horn_called and state != State.DEAD:
+		if war_horn_windup > 0.0:
+			war_horn_windup -= delta
+			velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
+			velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
+			if target_node != null and is_instance_valid(target_node):
+				_face_direction(target_node.global_position - global_position, 6.0, delta)
+			_play_anim(_idle_anim(), false, 0.12)
+			move_and_slide()
+			if war_horn_windup <= 0.0:
+				war_horn_called = true
+				AudioManager.play_sfx_3d("enemies/udam_alert_call", global_position, 3.0, 0.05, 85.0, 0.4)
+				if outpost != null and is_instance_valid(outpost) and outpost.has_method("spawn_scout_reinforcements"):
+					outpost.call("spawn_scout_reinforcements", self, target_node if target_node != null else player)
+			return
+		elif state == State.CHASE and target_node == player and outpost != null and is_instance_valid(outpost) and not bool(outpost.get("war_horn_used")):
+			war_horn_windup = 3.2
+			AudioManager.play_sfx_3d("enemies/udam_alert_call", global_position, 2.0, 0.06, 72.0, 0.4)
+			if main != null and main.has_method("show_toast"):
+				main.call("show_toast", "KROK HORN SCOUT CALLING REINFORCEMENTS — STOP HIM!", Color(1.0, 0.72, 0.22))
+			return
 
 	# Gravity
 	if not is_on_floor():
@@ -2714,6 +2800,10 @@ func _reset_boss_combat_state() -> void:
 	boss_phase = 1
 	boss_enraged = false
 	boss_stagger_dur = 0.56
+	boss_club_stagger = 0.0
+	burn_timer = 0.0
+	war_horn_called = false
+	war_horn_windup = 0.0
 	boss_rage_guard_timer = 0.0
 	boss_vulnerable_timer = 0.0
 	boss_charge_cd = 5.5

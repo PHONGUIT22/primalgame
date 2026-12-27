@@ -436,7 +436,7 @@ func _start_title_flythrough() -> void:
 		title_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		title_cam.fov = 54.0
 		title_cam.near = 0.15
-		title_cam.far = 5500.0
+		title_cam.far = 220.0 if OS.has_feature("web") else 5500.0
 		main.add_child(title_cam)
 
 	title_fly_active = true
@@ -681,6 +681,11 @@ func save_game() -> bool:
 			"max_armor": float(player.get("player_max_armor")),
 			"armor_tier": int(player.get("armor_tier")),
 			"pouch_level": int(player.get("pouch_level")),
+			"knife_tier": int(player.get("knife_tier")),
+			"spear_tier": int(player.get("spear_tier")),
+			"has_heavy_club": bool(player.get("has_heavy_club")),
+			"well_rested_timer": float(player.get("well_rested_timer")),
+			"fire_spear_timer": float(player.get("fire_spear_timer")),
 			"weapon_mode": int(player.get("weapon_mode")),
 			"inv": inv_dict,
 		},
@@ -690,6 +695,11 @@ func save_game() -> bool:
 			"tribe_hostile": bool(game_flow.get("tribe_hostile")),
 			"cave_guards_killed": int(game_flow.get("cave_guards_killed")),
 			"captured_outpost_ids": captured_ids,
+			"totem_points": int(game_flow.get("totem_points")),
+			"unlocked_perks": (game_flow.get("unlocked_perks") as Dictionary).duplicate(),
+			"ghost_clears_count": int(game_flow.get("ghost_clears_count")),
+			"power_naps_count": int(game_flow.get("power_naps_count")),
+			"elder_kills_count": int(game_flow.get("elder_kills_count")),
 			"active_checkpoint_pos": [cp_pos.x, cp_pos.y, cp_pos.z],
 			"active_checkpoint_name": String(game_flow.get("active_checkpoint_name")),
 		},
@@ -734,10 +744,19 @@ func load_game() -> bool:
 			if cap_list.has(oid) and op.has_method("restore_captured_state"):
 				op.call("restore_captured_state")
 
-	# 3. Restore Tribe Hostile & Cave Guards
+	# 3. Restore Tribe Hostile, Cave Guards & Tribal Totems
 	var is_hostile: bool = bool(w.get("tribe_hostile", false))
 	game_flow.set("tribe_hostile", is_hostile)
 	game_flow.set("cave_guards_killed", int(w.get("cave_guards_killed", 2 if is_hostile else 0)))
+	game_flow.set("totem_points", int(w.get("totem_points", 0)))
+	game_flow.set("ghost_clears_count", int(w.get("ghost_clears_count", 0)))
+	game_flow.set("power_naps_count", int(w.get("power_naps_count", 0)))
+	game_flow.set("elder_kills_count", int(w.get("elder_kills_count", 0)))
+	var saved_perks: Variant = w.get("unlocked_perks", {})
+	if saved_perks is Dictionary:
+		game_flow.set("unlocked_perks", (saved_perks as Dictionary).duplicate())
+	else:
+		game_flow.set("unlocked_perks", {})
 	if is_hostile:
 		var cguards: Variant = game_flow.get("cave_guards")
 		if cguards is Array:
@@ -775,6 +794,11 @@ func load_game() -> bool:
 	player.set("player_armor", float(p.get("armor", 0.0)))
 	player.set("armor_tier", int(p.get("armor_tier", 0)))
 	player.set("pouch_level", clampi(int(p.get("pouch_level", 0)), 0, 3))
+	player.set("knife_tier", clampi(int(p.get("knife_tier", 0)), 0, 1))
+	player.set("spear_tier", clampi(int(p.get("spear_tier", 0)), 0, 1))
+	player.set("has_heavy_club", bool(p.get("has_heavy_club", false)))
+	player.set("well_rested_timer", maxf(0.0, float(p.get("well_rested_timer", 0.0))))
+	player.set("fire_spear_timer", maxf(0.0, float(p.get("fire_spear_timer", 0.0))))
 
 	var saved_inv: Variant = p.get("inv", {})
 	if saved_inv is Dictionary:

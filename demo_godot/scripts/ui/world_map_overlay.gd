@@ -299,6 +299,41 @@ func _collect_map_markers() -> Array[Dictionary]:
 	return markers
 
 
+func _try_fast_travel(mk: Dictionary) -> void:
+	if player == null or main == null:
+		return
+	if bool(player.get("is_dead")) or bool(player.get("is_skinning")) or bool(player.get("is_takedown")):
+		return
+	if game_flow != null and int(game_flow.get("threat_state")) == 2:
+		if main.has_method("show_toast"):
+			main.call("show_toast", "CANNOT FAST TRAVEL DURING COMBAT", Color(1.0, 0.40, 0.28))
+		return
+	var dest: Vector3 = mk["pos"]
+	var op: Variant = mk.get("outpost", null)
+	if op != null and is_instance_valid(op) and op.has_method("get_checkpoint_position"):
+		dest = op.call("get_checkpoint_position")
+	else:
+		dest = dest + Vector3(2.2, 0.4, 2.2)
+	if main.has_method("_mob_ground_height_at"):
+		var gy: float = float(main.call("_mob_ground_height_at", dest.x, dest.z, dest.y))
+		dest.y = gy + 0.22
+	close_map()
+	player.global_position = dest
+	player.velocity = Vector3.ZERO
+	player.reset_physics_interpolation()
+	var wd: Variant = main.get("wildlife_director")
+	if wd != null and wd.has_method("reset_player_hostility"):
+		wd.call("reset_player_hostility")
+	var sf: Variant = main.get("sleep_fade_rect")
+	if sf is ColorRect:
+		(sf as ColorRect).visible = true
+		(sf as ColorRect).color = Color(0.02, 0.02, 0.03, 0.86)
+		main.set("sleep_fade_timer", 0.55)
+	AudioManager.play_sfx_2d("ui/ui_campfire_light", -2.0, 0.08, 0.25)
+	if main.has_method("show_toast"):
+		main.call("show_toast", "FAST TRAVELED TO %s" % String(mk["name"]).to_upper(), Color(0.62, 0.98, 0.72))
+
+
 func _find_nearest_marker_px(mpos: Vector2, rect: Rect2, max_px: float) -> Dictionary:
 	var best: Dictionary = {}
 	var best_d: float = max_px
@@ -324,6 +359,21 @@ func _on_map_gui_input(event: InputEvent) -> void:
 
 	if event is InputEventMouseButton and event.pressed:
 		mouse_pos_vp = event.position
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if not map_rect_px.grow(24.0).has_point(mouse_pos_vp):
+				return
+			var ft_mk: Dictionary = _find_nearest_marker_px(mouse_pos_vp, map_rect_px, OUTPOST_SNAP_PX)
+			if not ft_mk.is_empty():
+				var st_ft: int = int(ft_mk["state"])
+				if st_ft == 3:
+					_try_fast_travel(ft_mk)
+					get_viewport().set_input_as_handled()
+					return
+				else:
+					if main != null and main.has_method("show_toast"):
+						main.call("show_toast", "CAPTURE %s TO UNLOCK FAST TRAVEL" % String(ft_mk["name"]).to_upper(), Color(1.0, 0.68, 0.36))
+					get_viewport().set_input_as_handled()
+					return
 		if event.button_index == MOUSE_BUTTON_RIGHT:
 			if not map_rect_px.grow(24.0).has_point(mouse_pos_vp):
 				return
@@ -586,8 +636,10 @@ func _draw_full_map() -> void:
 			map_canvas.draw_texture_rect(soft_shadow_tex, sc_rect, false, Color(1.0, 1.0, 1.0, 0.96))
 		_draw_text_shadow(map_canvas, Vector2(tip_x, tip_y), hname, 16, Color(1.0, 0.96, 0.84, 1.0))
 		_draw_text_shadow(map_canvas, Vector2(tip_x, tip_y + 17.0), hstatus, 13, hcol)
-		var act_hint: String = "RIGHT CLICK CLEAR WAYPOINT" if (hover_id == active_id and active_id != "") else "RIGHT CLICK SET WAYPOINT"
-		_draw_text_shadow(map_canvas, Vector2(tip_x, tip_y + 32.0), act_hint, 11, Color(0.96, 0.88, 0.58, 0.92))
+		var is_ft_ready: bool = (int(hovered_marker["state"]) == 3)
+		var wp_hint: String = "RMB CLEAR WAYPOINT" if (hover_id == active_id and active_id != "") else "RMB SET WAYPOINT"
+		var act_hint: String = ("LMB FAST TRAVEL · " + wp_hint) if is_ft_ready else wp_hint
+		_draw_text_shadow(map_canvas, Vector2(tip_x, tip_y + 32.0), act_hint, 11, Color(0.76, 1.0, 0.72, 0.96) if is_ft_ready else Color(0.96, 0.88, 0.58, 0.92))
 
 	# Footer guidance bar & cleanly spaced icon legend (zero overlap!)
 	var foot_y: float = map_rect_px.end.y + 24.0
@@ -598,7 +650,7 @@ func _draw_full_map() -> void:
 		var wp_txt: String = "WAYPOINT · %s · %dM" % [String(active_waypoint["name"]).to_upper(), wdist_f]
 		_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, foot_y), wp_txt, 14, Color(1.0, 0.88, 0.34, 1.0))
 		hint_y += 19.0
-	var hint_txt: String = "RIGHT CLICK OUTPOST TO GUIDE · M OR ESC CLOSE"
+	var hint_txt: String = "LMB FAST TRAVEL (CAPTURED) · RMB WAYPOINT · M OR ESC CLOSE"
 	_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, hint_y), hint_txt, 12, Color(0.84, 0.80, 0.70, 0.90))
 
 	# Tiny right-aligned icon legend (Boss Skull / Hostile / Claimed)

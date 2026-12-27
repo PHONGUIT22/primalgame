@@ -48,6 +48,22 @@ var cave_guards_killed: int = 0
 var tribe_hostile: bool = false
 var hunt_hint_timer: float = 0.0
 
+# Phase 1+2 Progression: Tribal Totems, Kravn Ice Wards & Run Stats
+const KRAVN_TOTAL_WARDS := 4
+const TOTEM_PERKS := {
+	"shadow_1": {"branch": "SHADOW SLACKER", "name": "SILENT FEET",     "cost": 1, "req": "",         "desc": "-55% footstep noise · +30% crouch speed · +25% night dmg"},
+	"shadow_2": {"branch": "SHADOW SLACKER", "name": "CHAIN TAKEDOWN",  "cost": 2, "req": "shadow_1", "desc": "Takedown auto-hurls a lethal knife at a nearby enemy (10m)"},
+	"hunter_1": {"branch": "APEX HUNTER",    "name": "MASTER SKINNER",  "cost": 1, "req": "",         "desc": "2x rare hides/horns/fangs/tusks · 40% faster skinning"},
+	"hunter_2": {"branch": "APEX HUNTER",    "name": "BEAST CALLER",    "cost": 2, "req": "hunter_1", "desc": "2x Meat Bait & Pebble attract range · +25% dmg vs Beasts & Boss"},
+	"brute_1":  {"branch": "KROK BREAKER",   "name": "THICK HIDE",      "cost": 1, "req": "",         "desc": "+40 Max HP (140) · +50 HP per meat eaten"},
+	"brute_2":  {"branch": "KROK BREAKER",   "name": "BONE CRUSHER",    "cost": 2, "req": "brute_1",  "desc": "2x Club/Spear stagger + AoE knockback · Spears pierce warriors"},
+}
+var totem_points: int = 0
+var unlocked_perks: Dictionary = {}
+var ghost_clears_count: int = 0
+var power_naps_count: int = 0
+var elder_kills_count: int = 0
+
 var combat_linger_timer: float = 0.0
 var ai_manual_pause_timer: float = 0.0
 var squad_search_toast_cd: float = 0.0
@@ -63,10 +79,16 @@ var objective_panel: Control = null
 var objective_title: Label = null
 var objective_sub: Label = null
 var threat_label: Label = null
+var buff_label: Label = null
 
-# Borderless Campfire Rest Overlay
+# Borderless Campfire Rest Overlay & Tribal Totem Sub-Panel
 var rest_panel: Control = null
 var rest_subtitle: Label = null
+var rest_main_vb: VBoxContainer = null
+var totem_vb: VBoxContainer = null
+var totem_pts_label: Label = null
+var totem_btn_map: Dictionary = {}
+var in_totem_view: bool = false
 
 # Player Death Overlay
 var death_overlay: Panel = null
@@ -182,6 +204,17 @@ func _build_objective_hud(canvas: CanvasLayer) -> void:
 	threat_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	objective_panel.add_child(threat_label)
 
+	buff_label = Label.new()
+	buff_label.text = ""
+	buff_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	buff_label.add_theme_font_size_override("font_size", 14)
+	buff_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.44))
+	buff_label.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+	buff_label.add_theme_constant_override("outline_size", 4)
+	buff_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	buff_label.visible = false
+	objective_panel.add_child(buff_label)
+
 
 func _build_rest_panel(canvas: CanvasLayer) -> void:
 	# Borderless smoky full-screen dim + pure floating Special Elite menu (zero rectangular boxes!)
@@ -200,10 +233,11 @@ func _build_rest_panel(canvas: CanvasLayer) -> void:
 
 	var vb := VBoxContainer.new()
 	vb.set_anchors_preset(Control.PRESET_CENTER)
-	vb.position = Vector2(-240, -135)
+	vb.position = Vector2(-240, -160)
 	vb.custom_minimum_size = Vector2(480, 0)
 	vb.add_theme_constant_override("separation", 12)
 	rest_panel.add_child(vb)
+	rest_main_vb = vb
 
 	var ttl := Label.new()
 	ttl.text = "REST BY THE FIRE"
@@ -235,9 +269,61 @@ func _build_rest_panel(canvas: CanvasLayer) -> void:
 	btn_night.pressed.connect(perform_rest_action.bind("night"))
 	vb.add_child(btn_night)
 
+	var btn_totems := _make_rest_button("4  TRIBAL TOTEMS  (PERKS)")
+	btn_totems.pressed.connect(open_totem_view)
+	vb.add_child(btn_totems)
+
 	var btn_exit := _make_rest_button("ESC  LEAVE CAMPFIRE")
 	btn_exit.pressed.connect(close_campfire_rest)
 	vb.add_child(btn_exit)
+
+	# Tribal Totem Perks sub-view inside Campfire Rest overlay
+	totem_vb = VBoxContainer.new()
+	totem_vb.set_anchors_preset(Control.PRESET_CENTER)
+	totem_vb.position = Vector2(-340, -255)
+	totem_vb.custom_minimum_size = Vector2(680, 0)
+	totem_vb.add_theme_constant_override("separation", 8)
+	totem_vb.visible = false
+	rest_panel.add_child(totem_vb)
+
+	var t_hdr := Label.new()
+	t_hdr.text = "TRIBAL TOTEMS"
+	t_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	t_hdr.add_theme_font_size_override("font_size", 28)
+	t_hdr.add_theme_color_override("font_color", Color(1.0, 0.86, 0.44))
+	t_hdr.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.96))
+	t_hdr.add_theme_constant_override("outline_size", 6)
+	totem_vb.add_child(t_hdr)
+
+	totem_pts_label = Label.new()
+	totem_pts_label.text = "TOTEM POINTS: 0  ·  EARN BY CAPTURING OUTPOSTS & SLAYING ELDER BEASTS"
+	totem_pts_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	totem_pts_label.add_theme_font_size_override("font_size", 14)
+	totem_pts_label.add_theme_color_override("font_color", Color(0.84, 0.94, 0.78))
+	totem_pts_label.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.96))
+	totem_pts_label.add_theme_constant_override("outline_size", 4)
+	totem_vb.add_child(totem_pts_label)
+
+	totem_btn_map.clear()
+	for pid in ["shadow_1", "shadow_2", "hunter_1", "hunter_2", "brute_1", "brute_2"]:
+		var spec: Dictionary = TOTEM_PERKS[pid]
+		var pbtn := _make_rest_button("%s · %s (%d PT)" % [String(spec["branch"]), String(spec["name"]), int(spec["cost"])])
+		pbtn.add_theme_font_size_override("font_size", 16)
+		pbtn.pressed.connect(_on_totem_perk_pressed.bind(pid))
+		totem_vb.add_child(pbtn)
+		var pdesc := Label.new()
+		pdesc.text = String(spec["desc"])
+		pdesc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		pdesc.add_theme_font_size_override("font_size", 13)
+		pdesc.add_theme_color_override("font_color", Color(0.84, 0.80, 0.72))
+		pdesc.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.95))
+		pdesc.add_theme_constant_override("outline_size", 3)
+		totem_vb.add_child(pdesc)
+		totem_btn_map[pid] = {"btn": pbtn, "desc": pdesc}
+
+	var btn_back := _make_rest_button("ESC  BACK TO CAMPFIRE")
+	btn_back.pressed.connect(close_totem_view)
+	totem_vb.add_child(btn_back)
 
 
 func _make_rest_button(label_text: String) -> Button:
@@ -438,7 +524,114 @@ func set_session_state(new_state: int) -> void:
 	session_state_changed.emit(prev, new_state)
 
 
-func notify_outpost_captured(outpost: Node) -> void:
+func has_perk(perk_id: String) -> bool:
+	return bool(unlocked_perks.get(perk_id, false))
+
+
+func add_totem_points(pts: int, reason: String = "") -> void:
+	if pts <= 0:
+		return
+	totem_points += pts
+	if reason != "" and main != null and main.has_method("show_toast"):
+		main.call("show_toast", "%s · +%d TOTEM PT (%d)" % [reason, pts, totem_points], Color(1.0, 0.88, 0.42))
+	_refresh_totem_ui()
+
+
+func can_unlock_perk(perk_id: String) -> bool:
+	if not TOTEM_PERKS.has(perk_id) or has_perk(perk_id):
+		return false
+	var spec: Dictionary = TOTEM_PERKS[perk_id]
+	var req: String = String(spec.get("req", ""))
+	if req != "" and not has_perk(req):
+		return false
+	return totem_points >= int(spec["cost"])
+
+
+func unlock_perk(perk_id: String) -> bool:
+	if not can_unlock_perk(perk_id):
+		return false
+	var spec: Dictionary = TOTEM_PERKS[perk_id]
+	totem_points = maxi(0, totem_points - int(spec["cost"]))
+	unlocked_perks[perk_id] = true
+	if perk_id == "brute_1" and player != null:
+		var new_max: float = maxf(float(player.get("player_max_hp")), 140.0)
+		player.set("player_max_hp", new_max)
+		player.set("player_hp", minf(new_max, float(player.get("player_hp")) + 40.0))
+	AudioManager.play_sfx_2d("ui/ui_craft", 0.0, 0.05, 0.12)
+	if main != null and main.has_method("show_toast"):
+		main.call("show_toast", "TOTEM UNLOCKED · %s" % String(spec["name"]), Color(0.68, 0.98, 0.62))
+	_refresh_totem_ui()
+	return true
+
+
+func open_totem_view() -> void:
+	in_totem_view = true
+	if rest_main_vb != null:
+		rest_main_vb.visible = false
+	if totem_vb != null:
+		totem_vb.visible = true
+	_refresh_totem_ui()
+
+
+func close_totem_view() -> void:
+	in_totem_view = false
+	if totem_vb != null:
+		totem_vb.visible = false
+	if rest_main_vb != null:
+		rest_main_vb.visible = true
+
+
+func _on_totem_perk_pressed(perk_id: String) -> void:
+	if has_perk(perk_id):
+		return
+	if not unlock_perk(perk_id):
+		if main != null and main.has_method("show_toast"):
+			var spec: Dictionary = TOTEM_PERKS[perk_id]
+			var req: String = String(spec.get("req", ""))
+			if req != "" and not has_perk(req):
+				main.call("show_toast", "UNLOCK TIER 1 TOTEM FIRST", Color(1.0, 0.56, 0.34))
+			else:
+				main.call("show_toast", "NEED %d TOTEM POINTS" % int(spec["cost"]), Color(1.0, 0.52, 0.34))
+
+
+func _refresh_totem_ui() -> void:
+	if totem_pts_label != null:
+		var wards_left: int = get_kravn_wards_remaining()
+		var ward_txt: String = "KRAVN ICE WARDS: %d/%d" % [wards_left, KRAVN_TOTAL_WARDS] if wards_left > 0 else "KRAVN ICE WARDS: SHATTERED"
+		totem_pts_label.text = "TOTEM POINTS: %d  ·  GHOST CLEARS: %d  ·  %s" % [totem_points, ghost_clears_count, ward_txt]
+	for pid in totem_btn_map.keys():
+		var row: Dictionary = totem_btn_map[pid]
+		var btn := row["btn"] as Button
+		var spec: Dictionary = TOTEM_PERKS[pid]
+		if has_perk(pid):
+			btn.text = "[ACTIVE]  %s · %s" % [String(spec["branch"]), String(spec["name"])]
+			btn.add_theme_color_override("font_color", Color(0.58, 1.0, 0.54))
+		elif can_unlock_perk(pid):
+			btn.text = "UNLOCK  %s · %s (%d PT)" % [String(spec["branch"]), String(spec["name"]), int(spec["cost"])]
+			btn.add_theme_color_override("font_color", Color(1.0, 0.90, 0.44))
+		else:
+			btn.text = "%s · %s (%d PT)" % [String(spec["branch"]), String(spec["name"]), int(spec["cost"])]
+			btn.add_theme_color_override("font_color", Color(0.68, 0.64, 0.58))
+
+
+func get_captured_non_citadel_count() -> int:
+	var n: int = 0
+	for op in outposts:
+		if not is_instance_valid(op):
+			continue
+		var oid_c: String = String(op.get("outpost_id"))
+		if oid_c == "glacier_canyon" or oid_c == "ice_cave_citadel":
+			continue
+		if op.has_method("is_captured") and bool(op.call("is_captured")):
+			n += 1
+	return n
+
+
+func get_kravn_wards_remaining() -> int:
+	return maxi(0, KRAVN_TOTAL_WARDS - get_captured_non_citadel_count())
+
+
+func notify_outpost_captured(outpost: Node, silent: bool = false) -> void:
 	if outpost.has_method("get_checkpoint_position"):
 		var cp_pos: Vector3 = outpost.call("get_checkpoint_position")
 		var cp_name: String = String(outpost.get("display_name"))
@@ -456,6 +649,21 @@ func notify_outpost_captured(outpost: Node) -> void:
 		active_checkpoint_name = cp_name
 		if player != null:
 			player.set("spawn_point", active_checkpoint_pos)
+	if not silent:
+		var ghost_clear: bool = not bool(outpost.get("was_alerted_before_clear"))
+		var pts: int = 2 if ghost_clear else 1
+		if ghost_clear:
+			ghost_clears_count += 1
+		totem_points += pts
+		var oid_n: String = String(outpost.get("outpost_id"))
+		if oid_n != "glacier_canyon" and oid_n != "ice_cave_citadel":
+			var cap_n: int = get_captured_non_citadel_count()
+			if cap_n <= KRAVN_TOTAL_WARDS and main != null and main.has_method("show_toast"):
+				var rem: int = maxi(0, KRAVN_TOTAL_WARDS - cap_n)
+				if rem > 0:
+					main.call("show_toast", "KRAVN'S ICE WARD SHATTERED (%d/%d) · +%d TOTEM PT" % [cap_n, KRAVN_TOTAL_WARDS, pts], Color(0.62, 0.94, 1.0))
+				else:
+					main.call("show_toast", "ALL 4 ICE WARDS BROKEN — KRAVN IS VULNERABLE! · +%d TOTEM PT" % pts, Color(0.56, 1.0, 0.68))
 	outpost_captured.emit(outpost)
 
 
@@ -574,8 +782,13 @@ func open_campfire_rest(cf: Dictionary) -> bool:
 		var cf_name: String = String(cf.get("display_name", "Campfire"))
 		var cur_hp: float = float(player.get("player_hp"))
 		var max_hp_v: float = float(player.get("player_max_hp"))
-		rest_subtitle.text = "%s  |  HP: %.0f/%.0f" % [cf_name, cur_hp, max_hp_v]
+		rest_subtitle.text = "%s  |  HP: %.0f/%.0f  |  TOTEM PTS: %d" % [cf_name, cur_hp, max_hp_v, totem_points]
 
+	in_totem_view = false
+	if rest_main_vb != null:
+		rest_main_vb.visible = true
+	if totem_vb != null:
+		totem_vb.visible = false
 	if rest_panel != null:
 		rest_panel.visible = true
 	set_session_state(SessionState.CAMPFIRE_REST)
@@ -583,6 +796,11 @@ func open_campfire_rest(cf: Dictionary) -> bool:
 
 
 func close_campfire_rest(relock_mouse: bool = true) -> void:
+	in_totem_view = false
+	if totem_vb != null:
+		totem_vb.visible = false
+	if rest_main_vb != null:
+		rest_main_vb.visible = true
 	if rest_panel != null:
 		rest_panel.visible = false
 	if player != null:
@@ -666,6 +884,10 @@ func handle_rest_key(keycode: int) -> bool:
 	# Prevent the exact same KEY_E press that opened Rest from ever closing it!
 	if Engine.get_process_frames() == rest_opened_frame:
 		return true
+	if in_totem_view:
+		if keycode == KEY_ESCAPE:
+			close_totem_view()
+		return true
 	match keycode:
 		KEY_1:
 			perform_rest_action("heal")
@@ -675,6 +897,9 @@ func handle_rest_key(keycode: int) -> bool:
 			return true
 		KEY_3:
 			perform_rest_action("night")
+			return true
+		KEY_4:
+			open_totem_view()
 			return true
 		KEY_ESCAPE:
 			close_campfire_rest(true)
@@ -896,10 +1121,26 @@ func _update_objective_hud() -> void:
 	var cur_op := get_active_outpost_for_player()
 	var has_prologue_obj: bool = (cave_guards_total > 0 and not tribe_hostile)
 	var has_hunt_hint: bool = (hunt_hint_timer > 0.0)
-	var show_panel: bool = (cur_op != null) or (threat_state != ThreatState.CALM) or has_prologue_obj or has_hunt_hint
+	var wr_t: float = float(player.get("well_rested_timer")) if player != null else 0.0
+	var fs_t: float = float(player.get("fire_spear_timer")) if player != null else 0.0
+	var has_buff: bool = (wr_t > 0.5) or (fs_t > 0.5)
+	var show_panel: bool = (cur_op != null) or (threat_state != ThreatState.CALM) or has_prologue_obj or has_hunt_hint or has_buff
 	objective_panel.visible = show_panel
 	if not show_panel:
 		return
+	if buff_label != null:
+		if has_buff:
+			var bparts: Array[String] = []
+			if fs_t > 0.5:
+				bparts.append("FIRE SPEAR · %ds" % int(ceil(fs_t)))
+			if wr_t > 0.5:
+				var wm: int = int(wr_t) / 60
+				var ws: int = int(wr_t) % 60
+				bparts.append("WELL-RESTED · %d:%02d" % [wm, ws])
+			buff_label.text = "  |  ".join(bparts)
+			buff_label.visible = true
+		else:
+			buff_label.visible = false
 
 	if has_prologue_obj:
 		objective_title.visible = true

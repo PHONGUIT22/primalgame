@@ -67,8 +67,9 @@ func _ready() -> void:
 	bus_sfx3d_idx = AudioServer.get_bus_index("SFX_3D")
 	load_settings()
 
-	# 1. Fixed 3D SFX Pool (20 spatial channels — zero runtime node allocation!)
-	for i in range(POOL_3D_SIZE):
+	# 1. Fixed 3D SFX Pool (PC: 20 channels; Web: 8 channels for lighter WASM audio mixing!)
+	var p3_count: int = 8 if OS.has_feature("web") else POOL_3D_SIZE
+	for i in range(p3_count):
 		var p3 := AudioStreamPlayer3D.new()
 		p3.name = "SFX3D_%d" % i
 		p3.bus = &"SFX_3D" if bus_sfx3d_idx >= 0 else &"Master"

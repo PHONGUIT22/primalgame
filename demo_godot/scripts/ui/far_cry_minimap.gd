@@ -18,7 +18,7 @@ const MAP_DIAMETER := 188.0
 const MAP_RADIUS := 94.0
 const WORLD_HALF := 512.0
 const WORLD_SIZE := 1024.0
-const BAKE_SIZE := 512
+var bake_size: int = 256 if OS.has_feature("web") else 512
 
 const ZOOM_CLOSE_M := 105.0
 const ZOOM_WIDE_M := 210.0
@@ -283,8 +283,9 @@ func bake_terrain_map(terrain_mi: MeshInstance3D) -> bool:
 	var has_cols: bool = (arrays[Mesh.ARRAY_COLOR] != null) and not (arrays[Mesh.ARRAY_COLOR] as PackedColorArray).is_empty()
 	var cols: PackedColorArray = arrays[Mesh.ARRAY_COLOR] if has_cols else PackedColorArray()
 
-	const G := 256
-	const TOTAL_CELLS := G * G
+	var is_web_bake: bool = OS.has_feature("web")
+	var G: int = 128 if is_web_bake else 256
+	var TOTAL_CELLS: int = G * G
 	var h_sum := PackedFloat32Array()
 	var r_sum := PackedFloat32Array()
 	var g_sum := PackedFloat32Array()
@@ -414,24 +415,24 @@ func bake_terrain_map(terrain_mi: MeshInstance3D) -> bool:
 			low_buf[bi + 2] = int(clampf(cb * shade * lerpf(0.90, 1.12, elev_t), 0.0, 1.0) * 255.0)
 
 	var img := Image.create_from_data(G, G, false, Image.FORMAT_RGB8, low_buf)
-	img.resize(BAKE_SIZE, BAKE_SIZE, Image.INTERPOLATE_BILINEAR)
+	img.resize(bake_size, bake_size, Image.INTERPOLATE_BILINEAR)
 
-	# 2. Paint all real water bodies (Oros River, Central Lake around Island, Peat Marsh, Hot Springs) at 512x512!
+	# 2. Paint all real water bodies (Oros River, Central Lake around Island, Peat Marsh, Hot Springs)
 	var hi_buf: PackedByteArray = img.get_data()
 	var is_water_mask := PackedByteArray()
-	is_water_mask.resize(BAKE_SIZE * BAKE_SIZE)
+	is_water_mask.resize(bake_size * bake_size)
 	is_water_mask.fill(0)
 
-	for py in range(BAKE_SIZE):
-		var wz: float = -WORLD_HALF + (float(py) + 0.5) * (WORLD_SIZE / float(BAKE_SIZE))
+	for py in range(bake_size):
+		var wz: float = -WORLD_HALF + (float(py) + 0.5) * (WORLD_SIZE / float(bake_size))
 		var by: float = -wz
 		var riv_bx: float = _main_river_bx(by)
 		var in_main_y: bool = (by >= -475.0 and by <= 475.0)
 		var gz_h: int = clampi(py >> 1, 0, G - 1)
 		var h_row: int = gz_h * G
-		var p_row: int = py * BAKE_SIZE
-		for px in range(BAKE_SIZE):
-			var wx: float = -WORLD_HALF + (float(px) + 0.5) * (WORLD_SIZE / float(BAKE_SIZE))
+		var p_row: int = py * bake_size
+		for px in range(bake_size):
+			var wx: float = -WORLD_HALF + (float(px) + 0.5) * (WORLD_SIZE / float(bake_size))
 			var bx: float = wx
 
 			var wtype: int = 0 # 0=land, 1=river/lake, 2=marsh, 3=hotspring
@@ -520,7 +521,7 @@ func bake_terrain_map(terrain_mi: MeshInstance3D) -> bool:
 			var b: Vector2 = _world_to_bake_px(path[s_i + 1])
 			_paint_trail_segment(hi_buf, is_water_mask, a, b, 2.3, trail_col, false)
 
-	baked_map_image = Image.create_from_data(BAKE_SIZE, BAKE_SIZE, false, Image.FORMAT_RGB8, hi_buf)
+	baked_map_image = Image.create_from_data(bake_size, bake_size, false, Image.FORMAT_RGB8, hi_buf)
 	baked_map_image.generate_mipmaps()
 	baked_map_texture = ImageTexture.create_from_image(baked_map_image)
 	is_baked = true
@@ -535,21 +536,21 @@ func bake_terrain_map(terrain_mi: MeshInstance3D) -> bool:
 func _world_to_bake_px(w_xz: Vector2) -> Vector2:
 	var u: float = (w_xz.x + WORLD_HALF) / WORLD_SIZE
 	var v: float = (w_xz.y + WORLD_HALF) / WORLD_SIZE
-	return Vector2(u * float(BAKE_SIZE - 1), v * float(BAKE_SIZE - 1))
+	return Vector2(u * float(bake_size - 1), v * float(bake_size - 1))
 
 
 func _paint_trail_segment(buf: PackedByteArray, water_mask: PackedByteArray, a: Vector2, b: Vector2, half_w: float, col: Color, edge_pass: bool) -> void:
 	var pad: int = int(ceil(half_w + 1.5))
 	var x0: int = maxi(0, int(floor(minf(a.x, b.x))) - pad)
-	var x1: int = mini(BAKE_SIZE - 1, int(ceil(maxf(a.x, b.x))) + pad)
+	var x1: int = mini(bake_size - 1, int(ceil(maxf(a.x, b.x))) + pad)
 	var y0: int = maxi(0, int(floor(minf(a.y, b.y))) - pad)
-	var y1: int = mini(BAKE_SIZE - 1, int(ceil(maxf(a.y, b.y))) + pad)
+	var y1: int = mini(bake_size - 1, int(ceil(maxf(a.y, b.y))) + pad)
 	var ab: Vector2 = b - a
 	var ab_len2: float = maxf(ab.length_squared(), 0.0001)
 	var outer_r: float = half_w + 1.1
 
 	for py in range(y0, y1 + 1):
-		var row: int = py * BAKE_SIZE
+		var row: int = py * bake_size
 		for px in range(x0, x1 + 1):
 			var pidx: int = row + px
 			if water_mask[pidx] != 0:
@@ -611,9 +612,10 @@ func _process(delta: float) -> void:
 		zoom_badge_timer = maxf(0.0, zoom_badge_timer - raw_dt)
 
 	_sync_shader_params()
-	# Throttle 2D vector icon redraws to 20Hz (smooth to eye, -66% 2D HUD CPU cost!)
+	# Throttle 2D vector icon redraws (PC: 20Hz; Web: 8Hz to ease Chrome single-thread CPU!)
 	icon_redraw_accum += raw_dt
-	if icon_layer != null and icon_redraw_accum >= 0.05:
+	var icon_interval: float = 0.125 if OS.has_feature("web") else 0.05
+	if icon_layer != null and icon_redraw_accum >= icon_interval:
 		icon_redraw_accum = 0.0
 		icon_layer.queue_redraw()
 

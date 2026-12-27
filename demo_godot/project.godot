@@ -13,6 +13,12 @@ config_version=5
 config/name="Primal Slacker"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+config/icon="res://assets/ui/app_icon.png"
+boot_splash/image="res://assets/ui/boot_splash.png"
+boot_splash/bg_color=Color(0.078, 0.063, 0.051, 1)
+boot_splash/fullsize=true
+boot_splash/use_filter=true
+boot_splash/show_image=true
 
 [audio]
 

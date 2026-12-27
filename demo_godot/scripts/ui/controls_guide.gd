@@ -35,15 +35,15 @@ const LEFT_CONTROLS := [
 ]
 
 const RIGHT_CONTROLS := [
-	["LEFT CLICK", "Slash, Thrust or Throw"],
-	["RIGHT CLICK", "Hold to Aim Spear, Knife or Pebble"],
-	["1 · 2 · 3 · 4", "Knife, Spear, Pebble & Fire Torch"],
-	["E", "Loot, Skin, Light Bonfire & Rest"],
-	["TAB · Q", "Craft Weapons, Eat & Hunter Gear"],
-	["M", "World Map · Right Click to Guide"],
-	["B", "Toggle Minimap Zoom"],
-	["T", "Open or Close Controls Guide"],
-	["ESC", "Pause Menu & Audio Options"],
+	["LEFT CLICK", "Slash, Thrust, Smash or Throw"],
+	["RIGHT CLICK", "Hold to Aim Spear, Knife, Pebble or Bait"],
+	["1..6", "Knife · Spear · Pebble · Torch · Club · Bait"],
+	["G · N", "Ignite Fire Spear  ·  Power Nap (Mat)"],
+	["E", "Loot, Skin, Light Bonfire & Totems"],
+	["TAB · Q", "Craft Gear, Weapon Forges & Eat Meat"],
+	["M", "World Map · LMB Fast Travel · RMB Guide"],
+	["B · T", "Minimap Zoom  ·  Controls Guide"],
+	["ESC", "Pause Menu & Save / Load"],
 ]
 
 

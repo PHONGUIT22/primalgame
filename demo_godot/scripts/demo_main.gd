@@ -88,6 +88,8 @@ var pickup_glint_mat_branch: ShaderMaterial = null
 var fire_time: float = 0.0
 var vfx_lod_timer: float = 0.0
 var interact_prompt_timer: float = 0.0
+var web_biome_timer: float = 0.0
+var web_audio_timer: float = 0.0
 var stealth_label: Label
 var stealth_vignette: Panel
 var underwater_overlay: Panel
@@ -142,23 +144,28 @@ var gear_armor1_desc: Label = null
 var gear_armor2_btn: Button = null
 var gear_armor2_desc: Label = null
 var gear_armor_status: Label = null
+var gear_wupg_rows: Dictionary = {}
 var wheel_slot_bg_tex: Texture2D
 var wheel_select_bg_tex: Texture2D
 var wheel_banner_bg_tex: Texture2D
 const WHEEL_ITEMS := [
 	{"id": "spear",  "name": "STONE SPEAR",  "angle_deg": -90.0,  "weapon_mode": 2, "recipe": {"branch": 1, "knife": 1}},
-	{"id": "knife",  "name": "STONE KNIFE",  "angle_deg": -38.6,  "weapon_mode": 1, "recipe": {"stone": 1}},
-	{"id": "torch",  "name": "FIRE TORCH",   "angle_deg":  12.9,  "weapon_mode": 4, "recipe": {"branch": 1}},
-	{"id": "stone",  "name": "STONE",        "angle_deg":  64.3,  "weapon_mode": 3, "recipe": {}},
-	{"id": "branch", "name": "WOOD",         "angle_deg": 115.7,  "weapon_mode": -1, "recipe": {}},
-	{"id": "meat",   "name": "MEAT",         "angle_deg": 167.1,  "weapon_mode": -1, "recipe": {}},
-	{"id": "mat",    "name": "SLEEPING MAT", "angle_deg": 218.6,  "weapon_mode": -1, "recipe": {}},
+	{"id": "knife",  "name": "STONE KNIFE",  "angle_deg": -50.0,  "weapon_mode": 1, "recipe": {"stone": 1}},
+	{"id": "club",   "name": "HEAVY CLUB",   "angle_deg": -10.0,  "weapon_mode": 5, "recipe": {}},
+	{"id": "torch",  "name": "FIRE TORCH",   "angle_deg":  30.0,  "weapon_mode": 4, "recipe": {"branch": 1}},
+	{"id": "stone",  "name": "STONE",        "angle_deg":  70.0,  "weapon_mode": 3, "recipe": {}},
+	{"id": "bait",   "name": "MEAT BAIT",    "angle_deg": 110.0,  "weapon_mode": 6, "recipe": {}},
+	{"id": "branch", "name": "WOOD",         "angle_deg": 150.0,  "weapon_mode": -1, "recipe": {}},
+	{"id": "meat",   "name": "MEAT",         "angle_deg": 190.0,  "weapon_mode": -1, "recipe": {}},
+	{"id": "mat",    "name": "SLEEPING MAT", "angle_deg": 230.0,  "weapon_mode": -1, "recipe": {}},
 ]
 const ITEM_NAMES := {
 	"spear": "Stone Spear",
 	"knife": "Stone Knife",
+	"club": "Heavy Club",
 	"torch": "Fire Torch",
 	"stone": "Stone",
+	"bait": "Meat Bait",
 	"branch": "Wood",
 	"meat": "Meat",
 	"mat": "Sleeping Mat",
@@ -166,6 +173,9 @@ const ITEM_NAMES := {
 	"mammoth_hide": "Mammoth Hide",
 	"elder_mammoth_hide": "Elder Hide",
 	"mammoth_tusk": "Mammoth Tusk",
+	"rhino_horn": "Rhino Horn",
+	"predator_fang": "Predator Fang",
+	"bear_pelt": "Bear Pelt",
 }
 var world_env: Environment
 var sky_mat: ProceduralSkyMaterial
@@ -198,6 +208,13 @@ var shared_rock_mats: Dictionary = {}
 
 
 func _ready() -> void:
+	if OS.has_feature("web"):
+		# Ultra-light Chrome iGPU PS1 Web mode (~576x324 3D scale, 30 Hz physics lock -> zero WASM death spiral!)
+		get_viewport().scaling_3d_scale = 0.45
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		Engine.physics_ticks_per_second = 30
+		Engine.max_physics_steps_per_frame = 2
+		Engine.max_fps = 30
 	var boot_black: CanvasLayer = null
 	var all_args: PackedStringArray = OS.get_cmdline_args()
 	var usr_args: PackedStringArray = OS.get_cmdline_user_args()
@@ -233,29 +250,37 @@ func _setup_environment() -> void:
 	we.name = "WorldEnvironment"
 	var env := Environment.new()
 
-	# Bright, clear prehistoric morning sky (crisp readability day through moonlit night)
-	var sky := Sky.new()
-	sky_mat = ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.32, 0.44, 0.58)
-	sky_mat.sky_horizon_color = Color(0.68, 0.74, 0.74)
-	sky_mat.ground_horizon_color = Color(0.46, 0.48, 0.42)
-	sky_mat.ground_bottom_color = Color(0.18, 0.20, 0.17)
-	sky_mat.sky_curve = 0.20
-	sky_mat.sun_angle_max = 14.0
-	sky.sky_material = sky_mat
+	if OS.has_feature("web"):
+		# Flat sky color + constant ambient on WebGL2 -> ZERO per-frame sky cubemap re-baking!
+		sky_mat = null
+		env.background_mode = Environment.BG_COLOR
+		env.background_color = Color(0.56, 0.63, 0.66)
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.84, 0.88, 0.92)
+	else:
+		# Bright, clear prehistoric morning sky (crisp readability day through moonlit night)
+		var sky := Sky.new()
+		sky_mat = ProceduralSkyMaterial.new()
+		sky_mat.sky_top_color = Color(0.32, 0.44, 0.58)
+		sky_mat.sky_horizon_color = Color(0.68, 0.74, 0.74)
+		sky_mat.ground_horizon_color = Color(0.46, 0.48, 0.42)
+		sky_mat.ground_bottom_color = Color(0.18, 0.20, 0.17)
+		sky_mat.sky_curve = 0.20
+		sky_mat.sun_angle_max = 14.0
+		sky.sky_material = sky_mat
 
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_color = Color(0.84, 0.88, 0.92)
-	env.ambient_light_sky_contribution = 0.62
-	env.ambient_light_energy = 0.62
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+		env.background_mode = Environment.BG_SKY
+		env.sky = sky
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+		env.ambient_light_color = Color(0.84, 0.88, 0.92)
+		env.ambient_light_sky_contribution = 0.62
+	env.ambient_light_energy = 0.70 if OS.has_feature("web") else 0.62
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR if OS.has_feature("web") else Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 1.08
 	env.tonemap_white = 3.2
 
-	# Clean readable exposure & natural contrast so terrain, shadows & night silhouettes stay clear
-	env.adjustment_enabled = true
+	# Clean readable exposure & natural contrast (disabled on WebGL2 to skip extra fullscreen pass!)
+	env.adjustment_enabled = not OS.has_feature("web")
 	env.adjustment_brightness = 1.04
 	env.adjustment_contrast = 1.03
 	env.adjustment_saturation = 0.95
@@ -269,25 +294,23 @@ func _setup_environment() -> void:
 	env.fog_light_color = Color(0.66, 0.72, 0.70)
 	env.fog_light_energy = 0.92
 	env.fog_sun_scatter = 0.16
-	env.fog_density = 0.0018
+	env.fog_density = 0.0028 if OS.has_feature("web") else 0.0018
 	env.fog_sky_affect = 0.44
 
 	world_env = env
 	we.environment = env
 	add_child(we)
 
-	# Crisp natural sunlight (PC: 2-split 78m shadows; Web: 1-split 48m for smooth WebGL2 FPS!)
+	# Crisp natural sunlight (PC: 2-split 78m shadows; Web: shadowless authentic PS1 for 2x+ FPS!)
 	sun_light = DirectionalLight3D.new()
 	sun_light.name = "Sun_Demo"
 	sun_light.light_color = Color(1.0, 0.96, 0.88)
 	sun_light.light_energy = 1.32
-	sun_light.shadow_enabled = true
-	sun_light.shadow_opacity = 0.62
 	if OS.has_feature("web"):
-		sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-		sun_light.directional_shadow_max_distance = 48.0
-		sun_light.directional_shadow_fade_start = 0.78
+		sun_light.shadow_enabled = false
 	else:
+		sun_light.shadow_enabled = true
+		sun_light.shadow_opacity = 0.62
 		sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		sun_light.directional_shadow_max_distance = 78.0
 		sun_light.directional_shadow_fade_start = 0.80
@@ -299,6 +322,8 @@ func _setup_environment() -> void:
 
 
 func _setup_celestial_dome() -> void:
+	if OS.has_feature("web"):
+		return
 	celestial_root = Node3D.new()
 	celestial_root.name = "CelestialDome"
 	add_child(celestial_root)
@@ -548,7 +573,36 @@ func _generate_ps1_terrain_texture(kind: String, size: int = 128, seed_val: int 
 
 func _make_ps1_terrain_shader_mat(_albedo_tex: Texture2D) -> ShaderMaterial:
 	var sh := Shader.new()
-	var tex_filter: String = "filter_linear_mipmap" if OS.has_feature("web") else "filter_linear_mipmap_anisotropic"
+	if OS.has_feature("web"):
+		# Ultra-light WebGL2 PS1 terrain shader: 1 texture tap, 0 triplanar, 0 vnoise (~6x faster!)
+		sh.code = """shader_type spatial;
+render_mode diffuse_lambert, specular_disabled;
+
+uniform sampler2D tex_dirt : source_color, filter_linear_mipmap, repeat_enable;
+uniform float tile_scale = 0.42;
+
+varying vec3 v_world_pos;
+
+void vertex() {
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+void fragment() {
+	vec3 vcol = pow(max(COLOR.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+	float grain = texture(tex_dirt, v_world_pos.xz * tile_scale).r;
+	vec3 col = vcol * mix(0.76, 1.22, grain);
+	float fire_glow = max(vcol.r - 0.78, 0.0);
+	col += vec3(0.42, 0.18, 0.04) * fire_glow;
+	ALBEDO = clamp(col, vec3(0.0), vec3(1.0));
+	ROUGHNESS = 0.96;
+	SPECULAR = 0.0;
+}
+"""
+		var sm_w := ShaderMaterial.new()
+		sm_w.shader = sh
+		sm_w.set_shader_parameter("tex_dirt", _generate_ps1_terrain_texture("dirt", 128, 202))
+		return sm_w
+	var tex_filter: String = "filter_linear_mipmap_anisotropic"
 	sh.code = """shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 
@@ -660,9 +714,27 @@ void fragment() {
 	return sm
 
 
-func _get_triplanar_rock_mat(variant: String) -> ShaderMaterial:
+func _get_triplanar_rock_mat(variant: String) -> Material:
 	if shared_rock_mats.has(variant):
 		return shared_rock_mats[variant]
+	if OS.has_feature("web"):
+		# Ultra-light WebGL2 matte per-vertex StandardMaterial3D (0 triplanar, 0 vnoise!)
+		var wm := StandardMaterial3D.new()
+		wm.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
+		wm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+		wm.roughness = 0.98
+		if variant == "obsidian":
+			wm.albedo_color = Color(0.18, 0.17, 0.20)
+		elif variant == "glacier_ice":
+			wm.albedo_color = Color(0.50, 0.60, 0.70)
+		elif variant == "glacier_snow":
+			wm.albedo_color = Color(0.78, 0.83, 0.88)
+		elif variant == "glacier_rock":
+			wm.albedo_color = Color(0.40, 0.45, 0.51)
+		else:
+			wm.albedo_color = Color(0.42, 0.36, 0.30)
+		shared_rock_mats[variant] = wm
+		return wm
 	if shared_rock_tex == null:
 		shared_rock_tex = _generate_ps1_terrain_texture("rock", 256, 303)
 
@@ -834,7 +906,13 @@ func _apply_ps1_materials_recursive(node: Node) -> void:
 					if has_vcol:
 						sm.vertex_color_use_as_albedo = true
 						sm.vertex_color_is_srgb = false
-					sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+					if OS.has_feature("web"):
+						# Crisp PS1 nearest mipmaps (saves 3-4x iGPU bandwidth vs 16x anisotropic!)
+						sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+						if (not is_water) and (not is_ember) and (not is_leaf):
+							sm.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
+					else:
+						sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 					sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 					sm.metallic = 0.0
 					if is_leaf:
@@ -1895,14 +1973,15 @@ func _spawn_camp_fire_and_smoke(map_root: Node3D) -> void:
 				cf_flames.append(smi)
 
 		# B. Rising Glowing Ember Sparks!
+		var is_web_fx: bool = OS.has_feature("web")
 		var sp := CPUParticles3D.new()
 		sp.name = "Embers_%d" % fire_count
 		sp.position = flame_origin + Vector3(0.0, 0.35, 0.0)
 		sp.mesh = quad_spark
-		sp.amount = 28 if is_pyre else 16
+		sp.amount = (6 if is_pyre else 4) if is_web_fx else (28 if is_pyre else 16)
 		sp.lifetime = 2.6 if is_pyre else 2.0
-		sp.preprocess = 2.0
-		sp.extra_cull_margin = 60.0
+		sp.preprocess = 0.0 if is_web_fx else 2.0
+		sp.extra_cull_margin = 24.0 if is_web_fx else 60.0
 		sp.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 		sp.emission_sphere_radius = 0.85 if is_pyre else 0.42
 		sp.direction = Vector3(0.05, 1.0, -0.04).normalized()
@@ -1925,9 +2004,9 @@ func _spawn_camp_fire_and_smoke(map_root: Node3D) -> void:
 			fx_root.add_child(ol)
 			flicker_lights.append({"light": ol, "base_energy": ol.light_energy, "base_range": ol.omni_range, "phase": float(fire_count) * 1.3})
 
-		# D. Rising Smoke Plume (starts softly above animated flames)
+		# D. Rising Smoke Plume (disabled on Web for instant boot & smooth WebGL2 fill-rate!)
 		var smoke_node: CPUParticles3D = null
-		if not is_side:
+		if (not is_side) and (not is_web_fx):
 			var p := CPUParticles3D.new()
 			p.name = "Smoke_%d" % fire_count
 			p.position = (top_pos + Vector3(0.0, 1.1, 0.0)) if is_pyre else (flame_origin + Vector3(0.0, 1.25, 0.0))
@@ -2094,6 +2173,7 @@ func _optimize_static_props_lod(root_node: Node) -> void:
 	var culled_shadows: int = 0
 	var set_ranges: int = 0
 	var stack: Array[Node] = [root_node]
+	var is_web_lod: bool = OS.has_feature("web")
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
 		for ch in n.get_children():
@@ -2111,7 +2191,20 @@ func _optimize_static_props_lod(root_node: Node) -> void:
 		var is_tree_prop: bool = ("Tree" in mname or "Pine" in mname or "Redwood" in mname)
 		var is_clutter: bool = ("Rock" in mname or "Boulder" in mname or "Stone" in mname or "Bush" in mname or "Stake" in mname or "Mat" in mname or "Log" in mname or "Bone" in mname or "Totem" in mname or "Flint" in mname or "Branch" in mname or "Shrub" in mname or "Reed" in mname or "Grass" in mname)
 
-		if sz < 2.2:
+		if is_web_lod:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			culled_shadows += 1
+			if sz < 2.2:
+				mi.visibility_range_end = 30.0
+				mi.visibility_range_end_margin = 5.0
+			elif sz < 6.0:
+				mi.visibility_range_end = 50.0 if not is_major_structure else 68.0
+				mi.visibility_range_end_margin = 8.0
+			else:
+				mi.visibility_range_end = 85.0 if not is_major_structure else 105.0
+				mi.visibility_range_end_margin = 12.0
+			set_ranges += 1
+		elif sz < 2.2:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			mi.visibility_range_end = 82.0
 			mi.visibility_range_end_margin = 10.0
@@ -3472,12 +3565,69 @@ func _generate_mat_icon_tex() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
+func _generate_primal_badge_icon(kind: String) -> ImageTexture:
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(64):
+		for x in range(64):
+			var nx: float = (float(x) - 31.5) / 28.0
+			var ny: float = (float(y) - 31.5) / 28.0
+			if kind == "club":
+				var u: float = nx * 0.72 - ny * 0.69
+				var v: float = nx * 0.69 + ny * 0.72
+				var w_club: float = lerpf(0.11, 0.34, clampf((u + 0.80) / 1.55, 0.0, 1.0))
+				if u > -0.78 and u < 0.76 and absf(v) < w_club:
+					var sh: float = 0.72 + 0.28 * (1.0 - absf(v) / maxf(w_club, 0.05))
+					var c := Color(0.46 * sh, 0.29 * sh, 0.16 * sh, 1.0)
+					if u > 0.35 and (absf(v) > w_club * 0.65):
+						c = Color(0.86 * sh, 0.82 * sh, 0.72 * sh, 1.0) # bone studs
+					if absf(v) > w_club - 0.04 or u < -0.73 or u > 0.72:
+						c = Color(0.12, 0.08, 0.05, 1.0)
+					img.set_pixel(x, y, c)
+			elif kind == "bait":
+				var r2: float = (nx * nx) / 0.42 + (ny * ny) / 0.26
+				if r2 < 1.0:
+					var sh: float = 0.78 + 0.22 * (1.0 - r2)
+					var c := Color(0.76 * sh, 0.16 * sh, 0.12 * sh, 1.0)
+					if (nx * nx + ny * ny) < 0.045:
+						c = Color(0.95, 0.90, 0.78, 1.0)
+					elif r2 > 0.80:
+						c = Color(0.16, 0.05, 0.04, 1.0)
+					img.set_pixel(x, y, c)
+			elif kind == "rhino_horn":
+				var curve: float = nx + ny * ny * 0.35
+				var w_h: float = lerpf(0.32, 0.04, clampf((0.65 - ny) / 1.35, 0.0, 1.0))
+				if ny > -0.72 and ny < 0.68 and absf(curve) < w_h:
+					var sh: float = 0.72 + 0.28 * (1.0 - absf(curve) / maxf(w_h, 0.04))
+					img.set_pixel(x, y, Color(0.86 * sh, 0.82 * sh, 0.70 * sh, 1.0))
+			elif kind == "predator_fang":
+				var curve2: float = nx - ny * ny * 0.40
+				var w_f: float = lerpf(0.24, 0.03, clampf((ny + 0.65) / 1.35, 0.0, 1.0))
+				if ny > -0.68 and ny < 0.72 and absf(curve2) < w_f:
+					var sh: float = 0.76 + 0.24 * (1.0 - absf(curve2) / maxf(w_f, 0.03))
+					var c := Color(0.96 * sh, 0.93 * sh, 0.84 * sh, 1.0)
+					if ny > 0.35:
+						c = Color(0.84 * sh, 0.24 * sh, 0.18 * sh, 1.0)
+					img.set_pixel(x, y, c)
+			elif kind == "bear_pelt":
+				var r2b: float = nx * nx * 1.15 + ny * ny * 0.95
+				if r2b < 0.52:
+					var fur: float = 0.85 + 0.15 * sin(nx * 24.0 + ny * 18.0)
+					var c := Color(0.36 * fur, 0.22 * fur, 0.13 * fur, 1.0)
+					if r2b > 0.42:
+						c = Color(0.14, 0.08, 0.05, 1.0)
+					img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
+
+
 func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	wheel_icon_textures = {
 		"spear": _load_ui_tex("res://assets/ui/icon_spear.png"),
 		"knife": _load_ui_tex("res://assets/ui/icon_knife.png"),
+		"club": _generate_primal_badge_icon("club"),
 		"torch": _load_ui_tex("res://assets/ui/icon_torch.png") if ResourceLoader.exists("res://assets/ui/icon_torch.png") else _generate_torch_icon_tex(),
 		"stone": _load_ui_tex("res://assets/ui/icon_stone.png"),
+		"bait": _generate_primal_badge_icon("bait"),
 		"branch": _load_ui_tex("res://assets/ui/icon_branch.png"),
 		"meat": _load_ui_tex("res://assets/ui/icon_meat.png"),
 		"mat": _load_ui_tex("res://assets/ui/icon_mat.png") if ResourceLoader.exists("res://assets/ui/icon_mat.png") else _generate_mat_icon_tex(),
@@ -3485,6 +3635,9 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 		"mammoth_hide": _load_ui_tex("res://assets/ui/icon_mammoth_hide.png"),
 		"elder_mammoth_hide": _load_ui_tex("res://assets/ui/icon_elder_mammoth_hide.png"),
 		"mammoth_tusk": _load_ui_tex("res://assets/ui/icon_mammoth_tusk.png"),
+		"rhino_horn": _generate_primal_badge_icon("rhino_horn"),
+		"predator_fang": _generate_primal_badge_icon("predator_fang"),
+		"bear_pelt": _generate_primal_badge_icon("bear_pelt"),
 		"pouch": _load_ui_tex("res://assets/ui/icon_pouch.png"),
 		"armor_mammoth": _load_ui_tex("res://assets/ui/icon_armor_mammoth.png"),
 		"armor_elder": _load_ui_tex("res://assets/ui/icon_armor_elder.png"),
@@ -3535,9 +3688,9 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	wheel_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hub.add_child(wheel_banner_label)
 
-	# Build 7 radial slots orbiting center (generous spacing for 7 items!)
-	const RADIUS := 178.0
-	const SLOT_SZ := 112.0
+	# Build 9 radial slots orbiting center (clean spacing!)
+	const RADIUS := 192.0
+	const SLOT_SZ := 96.0
 	wheel_slot_nodes.clear()
 	for idx in range(WHEEL_ITEMS.size()):
 		var spec: Dictionary = WHEEL_ITEMS[idx]
@@ -3598,25 +3751,25 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	# Floating left-side borderless HUNTER GEAR column (zero rectangular boxes!)
 	var gear_panel := VBoxContainer.new()
 	gear_panel.name = "HunterGearPanel"
-	gear_panel.position = Vector2(-622, -268)
-	gear_panel.custom_minimum_size = Vector2(410, 0)
-	gear_panel.add_theme_constant_override("separation", 12)
+	gear_panel.position = Vector2(-628, -328)
+	gear_panel.custom_minimum_size = Vector2(416, 0)
+	gear_panel.add_theme_constant_override("separation", 7)
 	gear_panel.mouse_filter = Control.MOUSE_FILTER_PASS
 	hub.add_child(gear_panel)
 
 	var empty_gear_sb := StyleBoxEmpty.new()
 
 	var gear_hdr := Label.new()
-	gear_hdr.text = "HUNTER GEAR"
-	_style_crisp_text(gear_hdr, 22, Color(1.0, 0.92, 0.58), 4)
+	gear_hdr.text = "HUNTER GEAR & WEAPON FORGE"
+	_style_crisp_text(gear_hdr, 20, Color(1.0, 0.92, 0.58), 4)
 	gear_hdr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	gear_panel.add_child(gear_hdr)
 
-	# Compact 2x2 grid of the 4 hunting materials with live counts
+	# Compact 2-column grid of all 7 hunting materials with live counts
 	var mat_grid := GridContainer.new()
 	mat_grid.columns = 2
-	mat_grid.add_theme_constant_override("h_separation", 16)
-	mat_grid.add_theme_constant_override("v_separation", 8)
+	mat_grid.add_theme_constant_override("h_separation", 14)
+	mat_grid.add_theme_constant_override("v_separation", 4)
 	mat_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	gear_panel.add_child(mat_grid)
 	gear_mat_labels.clear()
@@ -3625,23 +3778,26 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 		["mammoth_hide", "MAMMOTH HIDE"],
 		["elder_mammoth_hide", "ELDER HIDE"],
 		["mammoth_tusk", "TUSK"],
+		["rhino_horn", "RHINO HORN"],
+		["predator_fang", "FANG"],
+		["bear_pelt", "BEAR PELT"],
 	]
 	for md in mat_defs:
 		var mid: String = String(md[0])
 		var m_lbl_txt: String = String(md[1])
 		var mh := HBoxContainer.new()
-		mh.add_theme_constant_override("separation", 8)
+		mh.add_theme_constant_override("separation", 6)
 		mh.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var mic := TextureRect.new()
 		mic.texture = wheel_icon_textures.get(mid, null)
 		mic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		mic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		mic.custom_minimum_size = Vector2(40, 40)
+		mic.custom_minimum_size = Vector2(30, 30)
 		mic.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		mh.add_child(mic)
 		var mlbl := Label.new()
-		mlbl.text = "%s\n0" % m_lbl_txt
-		_style_crisp_text(mlbl, 15, Color(0.86, 0.82, 0.76), 3)
+		mlbl.text = "%s: 0" % m_lbl_txt
+		_style_crisp_text(mlbl, 13, Color(0.86, 0.82, 0.76), 3)
 		mlbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		mh.add_child(mlbl)
 		mat_grid.add_child(mh)
@@ -3697,6 +3853,11 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	var a2_row: Dictionary = make_gear_row.call("armor_elder", "ELDER TUSK ARMOR  +60", _on_gear_craft_armor_pressed.bind("armor_elder"))
 	gear_armor2_btn = a2_row["btn"]
 	gear_armor2_desc = a2_row["desc"]
+
+	gear_wupg_rows.clear()
+	gear_wupg_rows["fang_knife"] = make_gear_row.call("predator_fang", "FORGE FANG KNIFE", _on_gear_weapon_upgrade_pressed.bind("fang_knife"))
+	gear_wupg_rows["horned_spear"] = make_gear_row.call("rhino_horn", "FORGE HORNED SPEAR", _on_gear_weapon_upgrade_pressed.bind("horned_spear"))
+	gear_wupg_rows["heavy_club"] = make_gear_row.call("club", "CRAFT HEAVY CLUB", _on_gear_weapon_upgrade_pressed.bind("heavy_club"))
 
 	gear_armor_status = Label.new()
 	gear_armor_status.text = "ARMOR SHIELD: 0 / 0"
@@ -3774,12 +3935,21 @@ func _refresh_radial_wheel() -> void:
 	for i in range(wheel_slot_nodes.size()):
 		var sn: Dictionary = wheel_slot_nodes[i]
 		var id: String = String(sn["id"])
-		var cnt: int = int(player.call("get_item_count", id))
-		var max_cnt: int = int(player.call("get_item_max", id))
+		var cnt: int = 0
+		var max_cnt: int = 1
+		if id == "club":
+			cnt = 1 if bool(player.get("has_heavy_club")) else 0
+			max_cnt = 1
+		elif id == "bait":
+			cnt = int(player.call("get_item_count", "meat"))
+			max_cnt = int(player.call("get_item_max", "meat"))
+		else:
+			cnt = int(player.call("get_item_count", id))
+			max_cnt = int(player.call("get_item_max", id))
 		var cnt_lbl := sn["count_lbl"] as Label
-		if id == "mat":
-			cnt_lbl.text = str(cnt)
-			cnt_lbl.add_theme_color_override("font_color", Color(1.0, 0.98, 0.90))
+		if id == "mat" or id == "club":
+			cnt_lbl.text = "READY" if cnt > 0 else "LOCKED"
+			cnt_lbl.add_theme_color_override("font_color", Color(0.68, 0.98, 0.60) if cnt > 0 else Color(0.76, 0.62, 0.56))
 		else:
 			cnt_lbl.text = "%d/%d" % [cnt, max_cnt]
 			cnt_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.40) if cnt >= max_cnt else Color(1.0, 0.98, 0.90))
@@ -3837,25 +4007,40 @@ func _refresh_radial_wheel() -> void:
 	elif sel_id == "mat":
 		var is_night_now: bool = (time_of_day >= 18.5 or time_of_day < 6.0)
 		wheel_craft_panel.visible = true
-		wheel_craft_btn.text = "SLEEP UNTIL DAWN" if is_night_now else "NIGHT ONLY"
-		wheel_craft_btn.disabled = not is_night_now
-		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if is_night_now else Color(0.72, 0.66, 0.58, 0.82)
+		wheel_craft_btn.text = "SLEEP UNTIL DAWN (+WELL-RESTED)" if is_night_now else "POWER NAP (+WELL-RESTED)"
+		wheel_craft_btn.disabled = false
+		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0)
+	elif sel_id == "bait":
+		var m_c: int = int(player.call("get_item_count", "meat"))
+		wheel_craft_panel.visible = true
+		wheel_craft_btn.text = "EQUIP MEAT BAIT (USES 1 MEAT)"
+		wheel_craft_btn.disabled = m_c <= 0
+		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if m_c > 0 else Color(0.75, 0.62, 0.58, 0.85)
+	elif sel_id == "club":
+		var has_c: bool = bool(player.get("has_heavy_club"))
+		wheel_craft_panel.visible = true
+		wheel_craft_btn.text = "EQUIP HEAVY CLUB (KEY 5)" if has_c else "CRAFT ON LEFT (2 BEAR PELT)"
+		wheel_craft_btn.disabled = not has_c
+		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if has_c else Color(0.75, 0.62, 0.58, 0.85)
 	else:
 		wheel_craft_panel.visible = false
 
-	# Refresh left-side Hunter Gear panel (materials, Pouch Upgrade & Armor crafting)
+	# Refresh left-side Hunter Gear panel (materials, Pouch Upgrade, Armor & Weapon Forge)
 	var mat_titles := {
 		"goat_hide": "GOAT HIDE",
 		"mammoth_hide": "MAMMOTH HIDE",
 		"elder_mammoth_hide": "ELDER HIDE",
 		"mammoth_tusk": "TUSK",
+		"rhino_horn": "RHINO HORN",
+		"predator_fang": "FANG",
+		"bear_pelt": "BEAR PELT",
 	}
 	for mid in mat_titles.keys():
 		if gear_mat_labels.has(mid):
 			var mc: int = int(player.call("get_item_count", mid))
 			var ml := gear_mat_labels[mid] as Label
-			ml.text = "%s\n%d" % [String(mat_titles[mid]), mc]
-			ml.add_theme_color_override("font_color", Color(0.98, 0.96, 0.90) if mc > 0 else Color(0.86, 0.82, 0.76))
+			ml.text = "%s: %d" % [String(mat_titles[mid]), mc]
+			ml.add_theme_color_override("font_color", Color(0.98, 0.96, 0.90) if mc > 0 else Color(0.82, 0.78, 0.72))
 
 	if gear_pouch_btn != null and gear_pouch_desc != null:
 		var plv: int = int(player.get("pouch_level"))
@@ -3901,6 +4086,31 @@ func _refresh_radial_wheel() -> void:
 		gear_armor2_desc.text = "%d/1 ELDER HIDE · %d/2 TUSK · +60 SHIELD" % [have_eh, have_tk]
 		gear_armor2_desc.add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if ok_a2 else (Color(0.86, 0.96, 1.0) if cur_a2 >= 59.9 else Color(1.0, 0.72, 0.56)))
 
+	if gear_wupg_rows.has("fang_knife"):
+		var fk_r: Dictionary = gear_wupg_rows["fang_knife"]
+		var fk_owned: bool = int(player.get("knife_tier")) >= 1
+		var fk_ok: bool = bool(player.call("can_craft_weapon_upgrade", "fang_knife"))
+		(fk_r["btn"] as Button).disabled = not fk_ok
+		(fk_r["btn"] as Button).text = "FANG KNIFE  FORGED" if fk_owned else "FORGE FANG KNIFE"
+		(fk_r["desc"] as Label).text = "+25% DMG · TAKEDOWN +20 HP" if fk_owned else "%d/2 FANG · %d/2 STONE" % [int(player.call("get_item_count", "predator_fang")), int(player.call("get_item_count", "stone"))]
+		(fk_r["desc"] as Label).add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if fk_ok else (Color(1.0, 0.88, 0.52) if fk_owned else Color(1.0, 0.72, 0.56)))
+	if gear_wupg_rows.has("horned_spear"):
+		var hs_r: Dictionary = gear_wupg_rows["horned_spear"]
+		var hs_owned: bool = int(player.get("spear_tier")) >= 1
+		var hs_ok: bool = bool(player.call("can_craft_weapon_upgrade", "horned_spear"))
+		(hs_r["btn"] as Button).disabled = not hs_ok
+		(hs_r["btn"] as Button).text = "HORNED SPEAR  FORGED" if hs_owned else "FORGE HORNED SPEAR"
+		(hs_r["desc"] as Label).text = "+35% DMG · PIERCES BOSS ARMOR" if hs_owned else "%d/2 RHINO HORN · %d/2 WOOD" % [int(player.call("get_item_count", "rhino_horn")), int(player.call("get_item_count", "branch"))]
+		(hs_r["desc"] as Label).add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if hs_ok else (Color(0.84, 0.96, 1.0) if hs_owned else Color(1.0, 0.72, 0.56)))
+	if gear_wupg_rows.has("heavy_club"):
+		var hc_r: Dictionary = gear_wupg_rows["heavy_club"]
+		var hc_owned: bool = bool(player.get("has_heavy_club"))
+		var hc_ok: bool = bool(player.call("can_craft_weapon_upgrade", "heavy_club"))
+		(hc_r["btn"] as Button).disabled = not hc_ok
+		(hc_r["btn"] as Button).text = "HEAVY CLUB  READY (KEY 5)" if hc_owned else "CRAFT HEAVY CLUB"
+		(hc_r["desc"] as Label).text = "HEAVY STAGGER & ARMOR BREAKER" if hc_owned else "%d/2 BEAR PELT · %d/2 WOOD" % [int(player.call("get_item_count", "bear_pelt")), int(player.call("get_item_count", "branch"))]
+		(hc_r["desc"] as Label).add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if hc_ok else (Color(1.0, 0.84, 0.46) if hc_owned else Color(1.0, 0.72, 0.56)))
+
 	if gear_armor_status != null:
 		var ca: float = float(player.get("player_armor"))
 		var ma: float = float(player.get("player_max_armor"))
@@ -3932,6 +4142,13 @@ func _on_gear_craft_armor_pressed(armor_id: String) -> void:
 	_refresh_radial_wheel()
 
 
+func _on_gear_weapon_upgrade_pressed(upg_id: String) -> void:
+	if player == null:
+		return
+	player.call("craft_weapon_upgrade", upg_id)
+	_refresh_radial_wheel()
+
+
 func use_sleeping_mat() -> bool:
 	if player == null or bool(player.get("is_dead")):
 		return false
@@ -3943,14 +4160,16 @@ func use_sleeping_mat() -> bool:
 		return false
 	var is_night_now: bool = (time_of_day >= 18.5 or time_of_day < 6.0)
 	if not is_night_now:
-		show_toast("SLEEPING MAT CAN ONLY BE USED AT NIGHT", Color(1.0, 0.82, 0.44))
-		return false
+		# Daytime Power Nap: unroll mat anywhere out of combat for 4-min WELL-RESTED buff!
+		toggle_inventory_wheel(0)
+		return bool(player.call("try_power_nap"))
 
-	# Sleep through the night -> bright dawn 07:00 + full HP + Regional Dawn Respawn!
+	# Sleep through the night -> bright dawn + full HP + WELL-RESTED buff + Regional Dawn Respawn!
 	toggle_inventory_wheel(0)
 	time_of_day = 7.0
 	cur_night_factor = 0.0
 	player.set("player_hp", float(player.get("player_max_hp")))
+	player.set("well_rested_timer", 240.0)
 	if sleep_fade_rect != null:
 		sleep_fade_rect.visible = true
 		sleep_fade_rect.color = Color(0.02, 0.02, 0.03, 0.96)
@@ -3960,12 +4179,13 @@ func use_sleeping_mat() -> bool:
 	var revived: int = 0
 	if game_flow != null:
 		game_flow.set("prev_time_of_day", 7.0)
+		game_flow.set("power_naps_count", int(game_flow.get("power_naps_count")) + 1)
 		if game_flow.has_method("on_dawn_respawn"):
 			revived = int(game_flow.call("on_dawn_respawn", player.global_position, 215.0, false))
 	if revived > 0:
-		show_toast("DAWN — HEALTH RESTORED & VALLEY REPOPULATED", Color(1.0, 0.90, 0.52))
+		show_toast("DAWN — WELL-RESTED (4:00) & VALLEY REPOPULATED", Color(1.0, 0.90, 0.52))
 	else:
-		show_toast("DAWN — FULL HEALTH RESTORED", Color(1.0, 0.90, 0.52))
+		show_toast("DAWN — FULL HEALTH & WELL-RESTED (4:00)", Color(1.0, 0.90, 0.52))
 	return true
 
 
@@ -4091,6 +4311,9 @@ void fragment() {
 
 
 func _attach_pickup_signifier(parent_node: Node3D, item_id: String) -> void:
+	if OS.has_feature("web"):
+		# Skip 252 blend_add exp() glint shaders on Chrome iGPU (pickups stay visible + on minimap!)
+		return
 	if parent_node == null or not is_instance_valid(parent_node):
 		return
 	if parent_node.get_node_or_null("PickupGlint") != null:
@@ -4590,7 +4813,7 @@ func _setup_underwater_silt() -> void:
 	underwater_silt = CPUParticles3D.new()
 	underwater_silt.name = "UnderwaterSilt"
 	underwater_silt.mesh = quad
-	underwater_silt.amount = 65
+	underwater_silt.amount = 20 if OS.has_feature("web") else 65
 	underwater_silt.lifetime = 3.2
 	underwater_silt.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
 	underwater_silt.emission_box_extents = Vector3(6.5, 4.0, 6.5)
@@ -4650,6 +4873,14 @@ func get_water_surface_y(pos: Vector3) -> float:
 	return float(get_water_info(pos)["y"])
 
 
+func get_water_depth_at(x: float, z: float, ground_y: float) -> float:
+	var wi: Dictionary = get_water_info(Vector3(x, ground_y, z))
+	var wy: float = float(wi["y"])
+	if wy <= -900.0:
+		return 0.0
+	return maxf(0.0, wy - ground_y)
+
+
 func _sample_time_of_day_palette(h: float) -> Dictionary:
 	# 24h smooth cyclic keyframes: crisp bright Day, warm readable Afternoon/Dusk & moody atmospheric Moonlit Night!
 	var keys := [
@@ -4694,7 +4925,9 @@ func _sample_time_of_day_palette(h: float) -> Dictionary:
 
 
 func _update_biome_atmosphere(pos: Vector3, delta: float) -> void:
-	if world_env == null or sun_light == null or sky_mat == null:
+	if world_env == null or sun_light == null:
+		return
+	if (not OS.has_feature("web")) and sky_mat == null:
 		return
 	var biome: Dictionary = _get_biome_atmosphere(pos)
 	var tod: Dictionary = _sample_time_of_day_palette(time_of_day)
@@ -4785,6 +5018,9 @@ func _update_biome_atmosphere(pos: Vector3, delta: float) -> void:
 		target_amb_eng = maxf(target_amb_eng * 0.72, 0.14)
 		t = clampf(delta * 10.0, 0.0, 1.0)
 
+	if OS.has_feature("web"):
+		target_fog_den = minf(target_fog_den * 1.75, 0.0115)
+		target_amb_eng = minf(target_amb_eng + 0.12, 0.96)
 	world_env.fog_light_color = world_env.fog_light_color.lerp(target_fog_col, t)
 	world_env.fog_light_energy = lerpf(world_env.fog_light_energy, target_fog_en, t)
 	world_env.fog_density = lerpf(world_env.fog_density, target_fog_den, t)
@@ -4801,9 +5037,12 @@ func _update_biome_atmosphere(pos: Vector3, delta: float) -> void:
 	var eff_dir := Vector3(light_dir.x, maxf(light_dir.y, 0.24), light_dir.z).normalized()
 	sun_light.look_at_from_position(eff_dir * 100.0, Vector3.ZERO, Vector3.UP)
 
-	sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(target_sky_top, t)
-	sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(target_sky_hor, t)
-	sky_mat.ground_horizon_color = sky_mat.ground_horizon_color.lerp(target_gnd_hor, t)
+	if sky_mat != null:
+		sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(target_sky_top, t)
+		sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(target_sky_hor, t)
+		sky_mat.ground_horizon_color = sky_mat.ground_horizon_color.lerp(target_gnd_hor, t)
+	else:
+		world_env.background_color = world_env.background_color.lerp(target_sky_hor, t)
 
 	# Keep CelestialDome centered on player so Moon & Stars sit seamlessly behind mountains
 	if celestial_root != null:
@@ -4827,22 +5066,21 @@ var has_near_lit_fire: bool = false
 
 
 func _update_world_vfx_lod(ppos: Vector3) -> void:
-	# 1. Distance-cull OmniLight3Ds (PC: 54m; Web: cap to closest 6 lights within 38m for smooth WebGL2 shading!)
+	# 1. Distance-cull OmniLight3Ds (PC: 54m; Web: cap to closest 1 light within 20m for Chrome iGPU!)
 	if OS.has_feature("web"):
-		var web_cands: Array[Dictionary] = []
-		var max_r2: float = 38.0 * 38.0
+		var best_ol: OmniLight3D = null
+		var best_d2: float = 20.0 * 20.0
 		for fl in flicker_lights:
 			var ol: OmniLight3D = fl["light"]
 			if not is_instance_valid(ol):
 				continue
 			ol.visible = false
 			var d2: float = ppos.distance_squared_to(ol.global_position)
-			if d2 <= max_r2:
-				web_cands.append({"ol": ol, "d2": d2})
-		web_cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["d2"]) < float(b["d2"]))
-		var keep_n: int = mini(6, web_cands.size())
-		for i in range(keep_n):
-			(web_cands[i]["ol"] as OmniLight3D).visible = true
+			if d2 < best_d2:
+				best_d2 = d2
+				best_ol = ol
+		if best_ol != null:
+			best_ol.visible = true
 	else:
 		for fl in flicker_lights:
 			var ol: OmniLight3D = fl["light"]
@@ -4863,8 +5101,8 @@ func _update_world_vfx_lod(ppos: Vector3) -> void:
 			nearest_lit_fire_pos = cpos
 			found_fire = true
 		var is_pyre_cf: bool = bool(cf.get("is_pyre", false))
-		var flame_vis: bool = (d2 <= (195.0 * 195.0 if is_pyre_cf else 112.0 * 112.0))
-		var part_vis: bool = (d2 <= (145.0 * 145.0 if is_pyre_cf else 96.0 * 96.0))
+		var flame_vis: bool = (d2 <= (78.0 * 78.0 if is_pyre_cf else 46.0 * 46.0)) if OS.has_feature("web") else (d2 <= (195.0 * 195.0 if is_pyre_cf else 112.0 * 112.0))
+		var part_vis: bool = (d2 <= (44.0 * 44.0 if is_pyre_cf else 32.0 * 32.0)) if OS.has_feature("web") else (d2 <= (145.0 * 145.0 if is_pyre_cf else 96.0 * 96.0))
 		for f in (cf.get("flames", []) as Array):
 			if is_instance_valid(f):
 				(f as Node3D).visible = flame_vis
@@ -4920,24 +5158,40 @@ func _process(delta: float) -> void:
 	var stance_id: int = int(player.get("stance"))
 	var is_swim: bool = bool(player.get("is_swimming"))
 	cur_water_type = String(player.get("water_type"))
-	_update_biome_atmosphere(p, delta)
+	if OS.has_feature("web"):
+		web_biome_timer -= delta
+		if web_biome_timer <= 0.0:
+			web_biome_timer = 0.5
+			_update_biome_atmosphere(p, 0.5)
+	else:
+		_update_biome_atmosphere(p, delta)
 	# Sync dynamic layered ambience, 3D nearest campfire, underwater LPF & music crossfade!
-	var in_glacier_audio: bool = (p.z < -225.0 and p.x > -175.0 and p.x < 75.0) or (not active_zone_areas.is_empty())
-	var p_hp_now: float = float(player.get("player_hp"))
-	var p_hp_max: float = maxf(1.0, float(player.get("player_max_hp")))
-	var low_hp_int: float = 0.0
-	if not bool(player.get("is_dead")):
-		low_hp_int = clampf((0.28 - (p_hp_now / p_hp_max)) / 0.28, 0.0, 1.0)
-	AudioManager.update_environment_audio(
-		delta,
-		cur_night_factor,
-		in_glacier_audio,
-		bool(player.get("is_underwater")),
-		bool(player.call("is_torch_lit")),
-		low_hp_int,
-		nearest_lit_fire_pos,
-		has_near_lit_fire
-	)
+	var do_audio_tick: bool = true
+	var audio_dt: float = delta
+	if OS.has_feature("web"):
+		web_audio_timer -= delta
+		if web_audio_timer <= 0.0:
+			web_audio_timer = 0.20
+			audio_dt = 0.20
+		else:
+			do_audio_tick = false
+	if do_audio_tick:
+		var in_glacier_audio: bool = (p.z < -225.0 and p.x > -175.0 and p.x < 75.0) or (not active_zone_areas.is_empty())
+		var p_hp_now: float = float(player.get("player_hp"))
+		var p_hp_max: float = maxf(1.0, float(player.get("player_max_hp")))
+		var low_hp_int: float = 0.0
+		if not bool(player.get("is_dead")):
+			low_hp_int = clampf((0.28 - (p_hp_now / p_hp_max)) / 0.28, 0.0, 1.0)
+		AudioManager.update_environment_audio(
+			audio_dt,
+			cur_night_factor,
+			in_glacier_audio,
+			bool(player.get("is_underwater")),
+			bool(player.call("is_torch_lit")),
+			low_hp_int,
+			nearest_lit_fire_pos,
+			has_near_lit_fire
+		)
 	var boss_music_on: bool = (fc_boss_bar != null and bool(fc_boss_bar.call("is_boss_bar_active")))
 	var target_music: String = "boss" if boss_music_on else ("combat" if (game_flow != null and int(game_flow.get("threat_state")) == 2) else "explore")
 	AudioManager.set_music_state(target_music)
@@ -5507,6 +5761,27 @@ func _build_grass_clump_mesh(width: float, height: float) -> ArrayMesh:
 
 func _make_ps1_grass_shader_mat(tex: Texture2D, sway_amp: float = 0.09) -> ShaderMaterial:
 	var sh := Shader.new()
+	if OS.has_feature("web"):
+		# Static grass on WebGL2 (zero per-vertex wind trig every frame!)
+		sh.code = """shader_type spatial;
+render_mode cull_disabled, diffuse_lambert, specular_disabled;
+
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_disable;
+
+void fragment() {
+	vec4 tex = texture(albedo_tex, UV);
+	if (tex.a < 0.38) {
+		discard;
+	}
+	ALBEDO = tex.rgb * COLOR.rgb;
+	ROUGHNESS = 0.97;
+	SPECULAR = 0.0;
+}
+"""
+		var sm_g := ShaderMaterial.new()
+		sm_g.shader = sh
+		sm_g.set_shader_parameter("albedo_tex", tex)
+		return sm_g
 	sh.code = """shader_type spatial;
 render_mode cull_disabled, diffuse_lambert, specular_disabled;
 
@@ -5572,9 +5847,9 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 		_make_ps1_grass_shader_mat(_generate_ps1_leafy_bush_texture(505), 0.05),
 		_make_ps1_grass_shader_mat(_generate_ps1_yellow_flower_texture(506), 0.08),
 	]
-	# Tighter distance cull for smooth 60 FPS on gl_compatibility (even leaner on WebGL2!)
+	# Tighter distance cull for smooth 60 FPS on gl_compatibility (stealth-only ultra-light on Chrome iGPU!)
 	var is_web_grass: bool = OS.has_feature("web")
-	var vis_ranges := [42.0, 58.0, 62.0, 56.0, 58.0, 40.0] if is_web_grass else [56.0, 82.0, 88.0, 80.0, 84.0, 54.0]
+	var vis_ranges := [22.0, 30.0, 32.0, 28.0, 30.0, 20.0] if is_web_grass else [56.0, 82.0, 88.0, 80.0, 84.0, 54.0]
 
 	# 8x8 spatial chunk buckets across the 1024m x 1024m playable valley (128m per chunk!)
 	const GRID_N := 8
@@ -5591,7 +5866,7 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 	rng.seed = 20261222
 
 	var total_placed: int = 0
-	var sample_attempts: int = 26000 if is_web_grass else 58000
+	var sample_attempts: int = 2800 if is_web_grass else 58000
 	for _i in range(sample_attempts):
 		var ti: int = rng.randi() % tri_count
 		var i0: int = indices[ti * 3] if has_idx else (ti * 3)
@@ -5655,6 +5930,8 @@ func _scatter_ps1_grass_multimeshes(terrain_mi: MeshInstance3D) -> void:
 			sp_idx = 5  # Bright golden-yellow wildflower pops!
 		else:
 			sp_idx = 0  # Low/medium spiky meadow tufts everywhere
+		if is_web_grass and (sp_idx == 0 or sp_idx == 5):
+			continue
 
 		var cx: int = clampi(int(floor((p.x + HALF_MAP) / CHUNK_SZ)), 0, GRID_N - 1)
 		var cz: int = clampi(int(floor((p.z + HALF_MAP) / CHUNK_SZ)), 0, GRID_N - 1)

@@ -16,12 +16,12 @@ extends Node
 
 const TICK_INTERVAL := 0.18
 const ENCOUNTER_INTERVAL := 2.2
-const RING1_SHADOW_R := 50.0
-const RING2_ACTIVE_R := 105.0
-const PICKUP_VIS_R := 62.0
-
-const MAX_ACTIVE_WILDLIFE := 18
-const MAX_ACTIVE_UDAM := 14
+var ring1_shadow_r: float = 50.0
+var ring2_active_r: float = 105.0
+var pickup_vis_r: float = 62.0
+var dead_vis_r: float = 50.0
+var max_active_wildlife: int = 18
+var max_active_udam: int = 14
 
 # Zero-Raycast Dunia Encounter Director: keeps roads & trails lively ("xôm") at < 0.1ms CPU!
 const ENCOUNTER_NEAR_R := 112.0
@@ -45,6 +45,13 @@ func setup(demo_main: Node3D, player_node: CharacterBody3D, flow_node: Node) -> 
 	main = demo_main
 	player = player_node
 	game_flow = flow_node
+	if OS.has_feature("web"):
+		ring1_shadow_r = 0.0
+		ring2_active_r = 65.0
+		pickup_vis_r = 36.0
+		dead_vis_r = 42.0
+		max_active_wildlife = 8
+		max_active_udam = 8
 	rng.randomize()
 
 
@@ -142,8 +149,8 @@ func _stream_wildlife_budget(ppos: Vector3) -> void:
 	var entries: Array = main.get("wildlife_entries")
 	if entries == null:
 		return
-	var r2_max: float = RING2_ACTIVE_R * RING2_ACTIVE_R
-	var r1_sh: float = RING1_SHADOW_R * RING1_SHADOW_R
+	var r2_max: float = ring2_active_r * ring2_active_r
+	var r1_sh: float = ring1_shadow_r * ring1_shadow_r
 	var candidates: Array[Dictionary] = []
 
 	for e in entries:
@@ -155,8 +162,9 @@ func _stream_wildlife_budget(ppos: Vector3) -> void:
 		var d2: float = dx * dx + dz * dz
 
 		if bool(n.get_meta("is_dead", false)):
-			# Match WildlifeDirector.WILDLIFE_VIS_SLEEP_DIST (92m) so long-range kills never flicker!
-			var dead_vis: bool = (d2 <= 92.0 * 92.0)
+			# Match WildlifeDirector.WILDLIFE_VIS_SLEEP_DIST (92m) on PC, 48m on Web!
+			var d_lim: float = 48.0 if OS.has_feature("web") else 92.0
+			var dead_vis: bool = (d2 <= d_lim * d_lim)
 			if n.visible != dead_vis:
 				n.visible = dead_vis
 			# Always keep AnimationPlayer active until Death collapse finishes posing, then sleep AP!
@@ -175,15 +183,15 @@ func _stream_wildlife_budget(ppos: Vector3) -> void:
 		else:
 			_set_mob_sector_state(e, false, false)
 
-	if candidates.size() > MAX_ACTIVE_WILDLIFE:
+	if candidates.size() > max_active_wildlife:
 		candidates.sort_custom(func(a, b): return float(a["prio"]) < float(b["prio"]))
 
 	for i in range(candidates.size()):
 		var item: Dictionary = candidates[i]
 		var e: Dictionary = item["e"]
 		var d2: float = float(item["d2"])
-		if i < MAX_ACTIVE_WILDLIFE or bool(item["combat"]):
-			_set_mob_sector_state(e, true, d2 <= r1_sh)
+		if i < max_active_wildlife or bool(item["combat"]):
+			_set_mob_sector_state(e, true, (ring1_shadow_r > 0.0) and (d2 <= r1_sh))
 		else:
 			_set_mob_sector_state(e, false, false)
 
@@ -195,8 +203,9 @@ func _stream_udam_budget(ppos: Vector3) -> void:
 	if not (enemies_list is Array):
 		return
 
-	var r2_max: float = RING2_ACTIVE_R * RING2_ACTIVE_R
-	var r1_sh: float = RING1_SHADOW_R * RING1_SHADOW_R
+	var r2_max: float = ring2_active_r * ring2_active_r
+	var r1_sh: float = ring1_shadow_r * ring1_shadow_r
+	var dead_r2: float = dead_vis_r * dead_vis_r
 	var candidates: Array[Dictionary] = []
 
 	for en_v in (enemies_list as Array):
@@ -208,7 +217,7 @@ func _stream_udam_budget(ppos: Vector3) -> void:
 		var d2: float = dx * dx + dz * dz
 
 		if bool(en.get_meta("is_dead", false)):
-			var dead_vis: bool = (d2 <= r1_sh)
+			var dead_vis: bool = (d2 <= dead_r2)
 			if en.visible != dead_vis:
 				en.visible = dead_vis
 			continue
@@ -225,16 +234,16 @@ func _stream_udam_budget(ppos: Vector3) -> void:
 			if en.has_method("set_sector_active"):
 				en.call("set_sector_active", false, false)
 
-	if candidates.size() > MAX_ACTIVE_UDAM:
+	if candidates.size() > max_active_udam:
 		candidates.sort_custom(func(a, b): return float(a["prio"]) < float(b["prio"]))
 
 	for i in range(candidates.size()):
 		var item: Dictionary = candidates[i]
 		var en: Node3D = item["en"]
 		var d2: float = float(item["d2"])
-		var active_now: bool = (i < MAX_ACTIVE_UDAM) or bool(item["force"])
+		var active_now: bool = (i < max_active_udam) or bool(item["force"])
 		if en.has_method("set_sector_active"):
-			en.call("set_sector_active", active_now, active_now and (d2 <= r1_sh))
+			en.call("set_sector_active", active_now, active_now and (ring1_shadow_r > 0.0) and (d2 <= r1_sh))
 
 
 func _stream_static_pickups(ppos: Vector3) -> void:
@@ -242,7 +251,7 @@ func _stream_static_pickups(ppos: Vector3) -> void:
 	var pickups: Variant = main.get("world_pickups")
 	if not (pickups is Array):
 		return
-	var vis_d2: float = PICKUP_VIS_R * PICKUP_VIS_R
+	var vis_d2: float = pickup_vis_r * pickup_vis_r
 	for pk in (pickups as Array):
 		var n: Variant = pk.get("node", null)
 		if not is_instance_valid(n):

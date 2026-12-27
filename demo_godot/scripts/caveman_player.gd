@@ -21,6 +21,7 @@ const CHAR_PATH := "res://assets/characters/player_caveman_animated.glb"
 const KNIFE_PATH := "res://assets/weapons/weapon_stone_knife.glb"
 const SPEAR_PATH := "res://assets/weapons/weapon_stone_spear.glb"
 const PEBBLE_PATH := "res://assets/weapons/weapon_pebble.glb"
+const CLUB_PATH := "res://assets/weapons/weapon_heavy_club.glb"
 
 # Movement speeds (m/s)
 const PRONE_SPEED := 1.45
@@ -64,7 +65,7 @@ const KNIFE_GRAV_MULT := 0.48
 const PEBBLE_SPEED := 24.0
 const PEBBLE_GRAV_MULT := 0.85
 
-enum WeaponMode { NONE, KNIFE, SPEAR, PEBBLE, TORCH }
+enum WeaponMode { NONE, KNIFE, SPEAR, PEBBLE, TORCH, CLUB, BAIT }
 enum Stance { STAND, CROUCH, PRONE }
 
 var spawn_point: Vector3 = Vector3(160.0, 28.0, 122.0)
@@ -88,6 +89,7 @@ var hand_attach: BoneAttachment3D
 var tp_knife_node: Node3D
 var tp_spear_node: Node3D
 var tp_torch_node: Node3D
+var tp_club_node: Node3D
 
 # Camera & FP Viewmodel
 var cam_pivot: Node3D
@@ -106,6 +108,9 @@ var fp_right_open_hand_node: Node3D
 var surface_splash_particles: CPUParticles3D
 var fp_knife_node: Node3D
 var fp_spear_node: Node3D
+var fp_spear_flame: Node3D
+var fp_club_node: Node3D
+var fp_bait_node: Node3D
 var fp_pebble_node: Node3D
 var fp_torch_node: Node3D
 var fp_torch_flame_outer: MeshInstance3D
@@ -194,6 +199,9 @@ var inv: Dictionary = {
 	"mammoth_hide": 0,
 	"elder_mammoth_hide": 0,
 	"mammoth_tusk": 0,
+	"rhino_horn": 0,
+	"predator_fang": 0,
+	"bear_pelt": 0,
 }
 const POUCH_MAX_LEVEL := 3
 const POUCH_UPGRADE_COSTS := [2, 3, 4] # Goat Hide needed for Lv.1, Lv.2, Lv.3
@@ -210,12 +218,26 @@ const ARMOR_RECIPES := {
 	"armor_mammoth": {"name": "Mammoth Hide Armor", "armor": 30.0, "tier": 1, "recipe": {"mammoth_hide": 2}},
 	"armor_elder":   {"name": "Elder Tusk Armor",   "armor": 60.0, "tier": 2, "recipe": {"elder_mammoth_hide": 1, "mammoth_tusk": 2}},
 }
+const WEAPON_UPGRADE_RECIPES := {
+	"fang_knife":   {"name": "Fang Knife",   "desc": "+25% Dmg & Speed · Takedown +20 HP",    "recipe": {"predator_fang": 2, "stone": 2}},
+	"horned_spear": {"name": "Horned Spear", "desc": "+35% Dmg · Pierces 50% Boss Armor",     "recipe": {"rhino_horn": 2, "branch": 2}},
+	"heavy_club":   {"name": "Heavy Club",   "desc": "Key 5 · Heavy Stagger & Armor Breaker", "recipe": {"bear_pelt": 2, "branch": 2}},
+}
 const CRAFT_RECIPES := {
 	"knife": {"stone": 1},
 	"spear": {"branch": 1, "knife": 1},
 	"torch": {"branch": 1},
 }
 var pouch_level: int = 0
+var knife_tier: int = 0
+var spear_tier: int = 0
+var has_heavy_club: bool = false
+var fire_spear_timer: float = 0.0
+var well_rested_timer: float = 0.0
+var is_napping: bool = false
+var nap_timer: float = 0.0
+var nap_prev_pitch: float = -0.04
+const NAP_DURATION := 2.8
 var player_armor: float = 0.0
 var player_max_armor: float = 0.0
 var armor_tier: int = 0
@@ -307,7 +329,7 @@ func _setup_camera() -> void:
 	camera = Camera3D.new()
 	camera.fov = BASE_FOV
 	camera.near = 0.05
-	camera.far = 5500.0
+	camera.far = 220.0 if OS.has_feature("web") else 5500.0
 	camera.current = true
 	spring_arm.add_child(camera)
 
@@ -326,6 +348,10 @@ func _apply_cam_rotation() -> void:
 func _apply_perspective() -> void:
 	if fp_rig != null:
 		fp_rig.visible = is_first_person and not is_dead
+	if model_root != null and OS.has_feature("web"):
+		# Shadows are disabled on Web, so hide the 3rd-person body mesh in 1st-person
+		# (otherwise camera sits inside the player's own head/torso mesh!).
+		model_root.visible = (not is_first_person) or is_dead
 	_set_body_shadow_mode(model_root, is_first_person)
 	_apply_cam_rotation()
 
@@ -333,7 +359,9 @@ func _apply_perspective() -> void:
 func _set_body_shadow_mode(node: Node, shadows_only: bool) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
-		if shadows_only:
+		if OS.has_feature("web"):
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		elif shadows_only:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 		else:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -366,7 +394,7 @@ func _apply_ps1_nearest(node: Node) -> void:
 				var mat := mi.get_active_material(i)
 				if mat is StandardMaterial3D:
 					var sm := mat.duplicate() as StandardMaterial3D
-					sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+					sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS if OS.has_feature("web") else BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 					sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 					sm.roughness = 0.94
 					mi.set_surface_override_material(i, sm)
@@ -413,6 +441,9 @@ func _setup_character_model() -> void:
 		tp_torch_node.position = Vector3(0.0, 0.14, 0.0)
 		tp_torch_node.visible = false
 		hand_attach.add_child(tp_torch_node)
+		tp_club_node = _load_weapon_into(hand_attach, CLUB_PATH, "TP_HeavyClub", Vector3(0.0, 0.04, 0.0), Vector3.ZERO, Vector3.ONE * 0.92)
+		if tp_club_node != null:
+			tp_club_node.visible = false
 
 
 func _make_faceted_mesh(src: Mesh) -> ArrayMesh:
@@ -440,7 +471,7 @@ func _make_ps1_pixel_mat(base_col: Color, jitter: float, seed_val: int) -> Stand
 	var tex := ImageTexture.create_from_image(img)
 	var mat := StandardMaterial3D.new()
 	mat.albedo_texture = tex
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS if OS.has_feature("web") else BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	mat.roughness = 0.94
 	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	return mat
@@ -517,6 +548,37 @@ func _setup_fp_viewmodel() -> void:
 	# Exact local point further up the wooden shaft (just below lashing) where the left hand grips!
 	if fp_spear_node != null:
 		fp_spear_front_grip = fp_spear_node.transform * Vector3(0.0, 0.48, 0.0)
+		fp_spear_flame = Node3D.new()
+		fp_spear_flame.name = "FP_SpearFlame"
+		fp_spear_flame.position = Vector3(0.0, 1.04, 0.0)
+		fp_spear_flame.visible = false
+		var fcone := MeshInstance3D.new()
+		var fc_m := CylinderMesh.new()
+		fc_m.top_radius = 0.005
+		fc_m.bottom_radius = 0.085
+		fc_m.height = 0.28
+		fc_m.radial_segments = 6
+		fcone.mesh = fc_m
+		var fc_mat := StandardMaterial3D.new()
+		fc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fc_mat.albedo_color = Color(1.0, 0.56, 0.14, 0.92)
+		fc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fcone.material_override = fc_mat
+		fcone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fp_spear_flame.add_child(fcone)
+		fp_spear_node.add_child(fp_spear_flame)
+
+	fp_club_node = _load_weapon_into(
+		fp_weapon_holder, CLUB_PATH, "FP_HeavyClub",
+		Vector3(0.02, -0.02, -0.04), Vector3(-22.0, 12.0, 8.0), Vector3.ONE * 0.72
+	)
+	if fp_club_node != null:
+		fp_club_node.visible = false
+
+	fp_bait_node = _build_meat_bait_mesh("FP_MeatBait", 0.11)
+	fp_bait_node.position = Vector3(0.0, 0.04, -0.04)
+	fp_bait_node.visible = false
+	fp_weapon_holder.add_child(fp_bait_node)
 
 	# Stylized PS1 faceted caveman LEFT forearm + cuff + (gripping fist OR open aiming hand)!
 	# Parented to fp_rig so it can lock onto the spear shaft in 2-hand hold OR reach forward to aim throw!
@@ -1274,11 +1336,78 @@ func _setup_aim_arc() -> void:
 func _throw_params(mode: int) -> Dictionary:
 	match mode:
 		WeaponMode.KNIFE:
-			return {"speed": KNIFE_SPEED, "grav_mult": KNIFE_GRAV_MULT}
+			return {"speed": KNIFE_SPEED * (1.12 if knife_tier >= 1 else 1.0), "grav_mult": KNIFE_GRAV_MULT}
 		WeaponMode.PEBBLE:
 			return {"speed": PEBBLE_SPEED, "grav_mult": PEBBLE_GRAV_MULT}
+		WeaponMode.BAIT:
+			return {"speed": 21.0, "grav_mult": 0.92}
 		_:
-			return {"speed": SPEAR_SPEED, "grav_mult": SPEAR_GRAV_MULT}
+			return {"speed": SPEAR_SPEED * (1.15 if spear_tier >= 1 else 1.0), "grav_mult": SPEAR_GRAV_MULT * (0.85 if spear_tier >= 1 else 1.0)}
+
+
+func _build_meat_bait_mesh(mname: String, rad: float = 0.14) -> Node3D:
+	var root_b := Node3D.new()
+	root_b.name = mname
+	var chunk := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = rad
+	sph.height = rad * 1.45
+	sph.radial_segments = 6
+	sph.rings = 3
+	chunk.mesh = _make_faceted_mesh(sph)
+	chunk.scale = Vector3(1.15, 0.75, 1.35)
+	var m_mat := StandardMaterial3D.new()
+	m_mat.albedo_color = Color(0.68, 0.14, 0.11)
+	m_mat.roughness = 0.85
+	chunk.material_override = m_mat
+	chunk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root_b.add_child(chunk)
+	var bone := MeshInstance3D.new()
+	var bc := CylinderMesh.new()
+	bc.top_radius = rad * 0.24
+	bc.bottom_radius = rad * 0.24
+	bc.height = rad * 2.2
+	bc.radial_segments = 5
+	bone.mesh = bc
+	bone.rotation_degrees = Vector3(0.0, 0.0, 90.0)
+	var b_mat := StandardMaterial3D.new()
+	b_mat.albedo_color = Color(0.92, 0.88, 0.76)
+	b_mat.roughness = 0.9
+	bone.material_override = b_mat
+	bone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root_b.add_child(bone)
+	return root_b
+
+
+func _has_perk(perk_id: String) -> bool:
+	var p := get_parent()
+	if p != null:
+		var gf: Variant = p.get("game_flow")
+		if gf != null and gf.has_method("has_perk"):
+			return bool(gf.call("has_perk", perk_id))
+	return false
+
+
+func _is_night_now() -> bool:
+	var p := get_parent()
+	if p != null:
+		var nf: float = float(p.get("cur_night_factor"))
+		return nf >= 0.45
+	return false
+
+
+func _compute_damage_mult(target_mob: Node3D, is_hs: bool) -> float:
+	var mult: float = 1.0
+	if is_hs and well_rested_timer > 0.0:
+		mult *= 1.20
+	if _has_perk("shadow_1") and _is_night_now():
+		mult *= 1.25
+	if _has_perk("hunter_2") and target_mob != null:
+		var sp_t: String = String(target_mob.get_meta("species", ""))
+		var is_b: bool = bool(target_mob.get_meta("is_boss", false))
+		if is_b or sp_t in ["mammoth", "rhino", "bear", "sabertooth", "lion"]:
+			mult *= 1.25
+	return mult
 
 
 func _find_hit_mob(col_obj: Object) -> Node3D:
@@ -1455,6 +1584,10 @@ func _weapon_inv_key(mode: int) -> String:
 			return "stone"
 		WeaponMode.TORCH:
 			return "torch"
+		WeaponMode.CLUB:
+			return "__club__"
+		WeaponMode.BAIT:
+			return "meat"
 		_:
 			return ""
 
@@ -1627,13 +1760,160 @@ func _is_in_active_boss_fight() -> bool:
 	return false
 
 
+func can_craft_weapon_upgrade(upg_id: String) -> bool:
+	if not WEAPON_UPGRADE_RECIPES.has(upg_id):
+		return false
+	if upg_id == "fang_knife" and knife_tier >= 1:
+		return false
+	if upg_id == "horned_spear" and spear_tier >= 1:
+		return false
+	if upg_id == "heavy_club" and has_heavy_club:
+		return false
+	var rec: Dictionary = WEAPON_UPGRADE_RECIPES[upg_id]["recipe"]
+	for req_id in rec.keys():
+		if get_item_count(String(req_id)) < int(rec[req_id]):
+			return false
+	return true
+
+
+func craft_weapon_upgrade(upg_id: String) -> bool:
+	if not WEAPON_UPGRADE_RECIPES.has(upg_id):
+		return false
+	if not can_craft_weapon_upgrade(upg_id):
+		_notify_toast("NOT ENOUGH MATERIALS OR ALREADY CRAFTED", Color(1.0, 0.45, 0.36))
+		return false
+	var spec: Dictionary = WEAPON_UPGRADE_RECIPES[upg_id]
+	var rec: Dictionary = spec["recipe"]
+	for req_id in rec.keys():
+		inv[req_id] = maxi(0, int(inv.get(req_id, 0)) - int(rec[req_id]))
+	if upg_id == "fang_knife":
+		knife_tier = 1
+		if int(inv.get("knife", 0)) < 2:
+			add_item("knife", 2)
+		_notify_toast("FORGED FANG KNIFE · +25% DMG & TAKEDOWN HEALS!", Color(1.0, 0.86, 0.42))
+	elif upg_id == "horned_spear":
+		spear_tier = 1
+		if int(inv.get("spear", 0)) < 2:
+			add_item("spear", 2)
+		_notify_toast("FORGED HORNED SPEAR · +35% DMG & PIERCES BOSS ARMOR!", Color(0.76, 0.96, 1.0))
+	elif upg_id == "heavy_club":
+		has_heavy_club = true
+		_equip_weapon(WeaponMode.CLUB)
+		_notify_toast("CRAFTED HEAVY CLUB · PRESS 5 TO SMASH & STAGGER!", Color(1.0, 0.78, 0.40))
+	AudioManager.play_sfx_2d("ui/ui_craft", -0.5, 0.05, 0.12)
+	_refresh_weapon_label()
+	_sync_weapon_visibility()
+	return true
+
+
+func try_ignite_spear() -> bool:
+	if is_dead or is_swimming or is_skinning or is_takedown or is_napping:
+		return false
+	if int(inv.get("spear", 0)) <= 0:
+		_notify_toast("NEED A SPEAR TO IGNITE", Color(1.0, 0.56, 0.34))
+		return false
+	var has_fire_src: bool = int(inv.get("torch", 0)) > 0
+	if not has_fire_src:
+		var p := get_parent()
+		if p != null:
+			var gf: Variant = p.get("game_flow")
+			if gf != null and gf.has_method("find_campfire_near"):
+				var cf: Dictionary = gf.call("find_campfire_near", global_position, 6.2)
+				if not cf.is_empty() and bool(cf.get("is_lit", false)):
+					has_fire_src = true
+	if not has_fire_src:
+		_notify_toast("STAND BY A LIT FIRE OR CARRY A TORCH TO IGNITE SPEAR", Color(1.0, 0.62, 0.34))
+		return false
+	fire_spear_timer = 45.0
+	if weapon_mode != WeaponMode.SPEAR:
+		_equip_weapon(WeaponMode.SPEAR)
+	else:
+		_sync_weapon_visibility()
+		_refresh_weapon_label()
+	AudioManager.play_sfx_2d("ui/ui_campfire_light", -2.0, 0.08, 0.25)
+	_notify_toast("FIRE SPEAR IGNITED · 45S BURN DAMAGE!", Color(1.0, 0.66, 0.24))
+	return true
+
+
+func try_power_nap() -> bool:
+	if is_dead or is_swimming or is_skinning or is_takedown or is_napping or is_resting or is_wheel_open:
+		return false
+	var p := get_parent()
+	if p != null:
+		var gf: Variant = p.get("game_flow")
+		if gf != null and int(gf.get("threat_state")) == 2:
+			_notify_toast("CANNOT NAP DURING COMBAT!", Color(1.0, 0.38, 0.28))
+			return false
+	if not is_on_floor():
+		_notify_toast("FIND SOLID GROUND TO UNROLL SLEEPING MAT", Color(1.0, 0.68, 0.34))
+		return false
+	is_napping = true
+	nap_timer = 0.0
+	nap_prev_pitch = cam_pitch
+	action_locked = true
+	is_aiming = false
+	_set_stance(Stance.PRONE)
+	_notify_toast("UNROLLING SLEEPING MAT · POWER NAP...", Color(1.0, 0.88, 0.52))
+	if p != null:
+		var sf: Variant = p.get("sleep_fade_rect")
+		if sf is ColorRect:
+			(sf as ColorRect).visible = true
+			(sf as ColorRect).color = Color(0.02, 0.02, 0.03, 0.68)
+			p.set("sleep_fade_timer", 2.6)
+	return true
+
+
+func _update_power_nap(delta: float) -> void:
+	nap_timer += delta
+	velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
+	velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
+	if not is_on_floor():
+		velocity.y -= GRAVITY * delta
+	move_and_slide()
+	cam_pitch = lerpf(cam_pitch, -0.35, clampf(4.0 * delta, 0.0, 1.0))
+	_apply_cam_rotation()
+	if nap_timer < NAP_DURATION:
+		return
+	is_napping = false
+	action_locked = false
+	cam_pitch = clampf(nap_prev_pitch, -0.45, 0.35)
+	_set_stance(Stance.STAND)
+	well_rested_timer = 240.0
+	player_hp = minf(player_max_hp, player_hp + 30.0)
+	var p := get_parent()
+	var gf: Variant = p.get("game_flow") if p != null else null
+	if gf != null:
+		gf.set("power_naps_count", int(gf.get("power_naps_count")) + 1)
+	# Comedic "Primal Slacker" risk: napping out in the open near Krok or predators may wake them up!
+	var in_haven: bool = (gf != null and gf.has_method("is_in_safe_haven") and bool(gf.call("is_in_safe_haven", global_position)))
+	var in_grass: bool = (p != null and p.has_method("is_pos_in_stealth_grass") and bool(p.call("is_pos_in_stealth_grass", global_position)))
+	var caught: bool = false
+	if not in_haven and not in_grass:
+		var chance: float = 0.55 if _is_night_now() else 0.35
+		if randf() < chance:
+			for node in get_tree().get_nodes_in_group("demo_enemies"):
+				if node is Node3D and is_instance_valid(node) and not bool(node.get_meta("is_dead", false)):
+					if (node as Node3D).global_position.distance_to(global_position) <= 48.0:
+						if node.has_method("force_alert_on"):
+							node.call("force_alert_on", self)
+						caught = true
+						break
+	if caught:
+		AudioManager.play_sfx_2d("ui/ui_tribe_hostile", -1.5, 0.06, 0.4)
+		_notify_toast("CAUGHT NAPPING! · WELL-RESTED BUFF ACTIVE (+15% SPD · +20% HS)", Color(1.0, 0.48, 0.24))
+	else:
+		AudioManager.play_sfx_2d("ui/ui_eat_meat", -2.0, 0.05, 0.2)
+		_notify_toast("WELL-RESTED (4:00) · +15% SPEED · +20% HEADSHOT · +30 HP", Color(0.68, 0.98, 0.58))
+
+
 func eat_meat() -> bool:
 	if int(inv.get("meat", 0)) <= 0:
 		_notify_toast("NO MEAT — HUNT & SKIN WILDLIFE", Color(1.0, 0.56, 0.38))
 		return false
 	inv["meat"] = int(inv["meat"]) - 1
-	var healed: float = minf(player_max_hp - player_hp, 40.0)
-	player_hp = minf(player_max_hp, player_hp + 40.0)
+	var heal_amt: float = 50.0 if _has_perk("brute_1") else 40.0
+	var healed: float = minf(player_max_hp - player_hp, heal_amt)
+	player_hp = minf(player_max_hp, player_hp + heal_amt)
 	AudioManager.play_sfx_2d("ui/ui_eat_meat", -1.5, 0.07, 0.18)
 	if healed > 0.5:
 		_notify_toast("ATE MEAT · +%.0f HP" % healed, Color(0.72, 0.96, 0.62))
@@ -1647,13 +1927,17 @@ func _refresh_weapon_label() -> void:
 		WeaponMode.NONE:
 			current_weapon_label = "Unarmed · Tab Weapon Wheel"
 		WeaponMode.KNIFE:
+			var k_nm: String = "Fang Knife" if knife_tier >= 1 else "Stone Knife"
 			if int(inv.get("knife", 0)) > 0:
-				current_weapon_label = "Stone Knife x%d" % int(inv["knife"])
+				current_weapon_label = "%s x%d" % [k_nm, int(inv["knife"])]
 			else:
 				current_weapon_label = "Out of Knives — Craft via Tab"
 		WeaponMode.SPEAR:
+			var s_nm: String = "Horned Spear" if spear_tier >= 1 else "Stone Spear"
+			if fire_spear_timer > 0.0:
+				s_nm = "Fire " + s_nm
 			if int(inv.get("spear", 0)) > 0:
-				current_weapon_label = "Stone Spear x%d" % int(inv["spear"])
+				current_weapon_label = "%s x%d" % [s_nm, int(inv["spear"])]
 			else:
 				current_weapon_label = "Out of Spears — Craft via Tab"
 		WeaponMode.PEBBLE:
@@ -1666,12 +1950,22 @@ func _refresh_weapon_label() -> void:
 				current_weapon_label = "Fire Torch x%d" % int(inv["torch"])
 			else:
 				current_weapon_label = "Out of Torches"
+		WeaponMode.CLUB:
+			current_weapon_label = "Heavy Club" if has_heavy_club else "Craft Heavy Club (2 Bear Pelt)"
+		WeaponMode.BAIT:
+			if int(inv.get("meat", 0)) > 0:
+				current_weapon_label = "Meat Bait x%d" % int(inv["meat"])
+			else:
+				current_weapon_label = "Out of Meat for Bait"
 
 
 func _equip_weapon(mode: int) -> void:
+	if mode == WeaponMode.CLUB and not has_heavy_club:
+		_notify_toast("CRAFT HEAVY CLUB FIRST (TAB · 2 BEAR PELT + 2 WOOD)", Color(1.0, 0.68, 0.36))
+		return
 	weapon_mode = mode
 	var key: String = _weapon_inv_key(mode)
-	ammo_in_hand = (mode == WeaponMode.NONE) or (key != "" and int(inv.get(key, 0)) > 0)
+	ammo_in_hand = (mode == WeaponMode.NONE) or (mode == WeaponMode.CLUB and has_heavy_club) or (key != "" and int(inv.get(key, 0)) > 0)
 	respawn_weapon_timer = 0.0
 	is_aiming = false
 	if not is_swimming and not is_skinning:
@@ -1683,7 +1977,7 @@ func _equip_weapon(mode: int) -> void:
 
 
 func _sync_weapon_visibility() -> void:
-	var stowed: bool = is_swimming
+	var stowed: bool = is_swimming or is_napping
 	if is_skinning or is_takedown:
 		# Skinning & Takedown both draw Stone Knife cleanly in right hand!
 		if tp_knife_node != null:
@@ -1692,12 +1986,20 @@ func _sync_weapon_visibility() -> void:
 			tp_spear_node.visible = false
 		if tp_torch_node != null:
 			tp_torch_node.visible = false
+		if tp_club_node != null:
+			tp_club_node.visible = false
 		if fp_weapon_holder != null:
 			fp_weapon_holder.visible = true
 		if fp_knife_node != null:
 			fp_knife_node.visible = true
 		if fp_spear_node != null:
 			fp_spear_node.visible = false
+		if fp_spear_flame != null:
+			fp_spear_flame.visible = false
+		if fp_club_node != null:
+			fp_club_node.visible = false
+		if fp_bait_node != null:
+			fp_bait_node.visible = false
 		if fp_pebble_node != null:
 			fp_pebble_node.visible = false
 		if fp_torch_node != null:
@@ -1714,32 +2016,43 @@ func _sync_weapon_visibility() -> void:
 			fp_right_swim_arm.visible = false
 		return
 	var torch_on: bool = (not stowed and weapon_mode == WeaponMode.TORCH and ammo_in_hand)
+	var spear_on: bool = (not stowed and weapon_mode == WeaponMode.SPEAR and ammo_in_hand)
+	var club_on: bool = (not stowed and weapon_mode == WeaponMode.CLUB and has_heavy_club)
+	var bait_on: bool = (not stowed and weapon_mode == WeaponMode.BAIT and ammo_in_hand)
 	if tp_knife_node != null:
 		tp_knife_node.visible = (not stowed and weapon_mode == WeaponMode.KNIFE and ammo_in_hand)
 	if tp_spear_node != null:
-		tp_spear_node.visible = (not stowed and weapon_mode == WeaponMode.SPEAR and ammo_in_hand)
+		tp_spear_node.visible = spear_on
 	if tp_torch_node != null:
 		tp_torch_node.visible = torch_on
+	if tp_club_node != null:
+		tp_club_node.visible = club_on
 	if fp_weapon_holder != null:
 		fp_weapon_holder.visible = not stowed
 	if fp_knife_node != null:
 		fp_knife_node.visible = (not stowed and weapon_mode == WeaponMode.KNIFE and ammo_in_hand)
 	if fp_spear_node != null:
-		fp_spear_node.visible = (not stowed and weapon_mode == WeaponMode.SPEAR and ammo_in_hand)
+		fp_spear_node.visible = spear_on
+	if fp_spear_flame != null:
+		fp_spear_flame.visible = spear_on and (fire_spear_timer > 0.0)
+	if fp_club_node != null:
+		fp_club_node.visible = club_on
+	if fp_bait_node != null:
+		fp_bait_node.visible = bait_on
 	if fp_pebble_node != null:
 		fp_pebble_node.visible = (not stowed and weapon_mode == WeaponMode.PEBBLE and ammo_in_hand)
 	if fp_torch_node != null:
 		fp_torch_node.visible = torch_on
 	if torch_light != null:
-		torch_light.visible = torch_on
+		torch_light.visible = torch_on or (spear_on and fire_spear_timer > 0.0)
 	if fp_torch_embers != null:
 		fp_torch_embers.emitting = torch_on
 	if fp_arm_mesh != null:
 		fp_arm_mesh.visible = (not stowed and weapon_mode != WeaponMode.NONE and ammo_in_hand)
 	if fp_left_arm_mesh != null:
-		fp_left_arm_mesh.visible = (stowed or (weapon_mode == WeaponMode.SPEAR and ammo_in_hand))
+		fp_left_arm_mesh.visible = (is_swimming or spear_on)
 	if fp_right_swim_arm != null:
-		fp_right_swim_arm.visible = stowed
+		fp_right_swim_arm.visible = is_swimming
 
 
 func _set_stance(new_stance: int) -> void:
@@ -1757,6 +2070,9 @@ func _set_stance(new_stance: int) -> void:
 
 func _cycle_weapon(dir: int) -> void:
 	var order: Array[int] = [WeaponMode.KNIFE, WeaponMode.SPEAR, WeaponMode.PEBBLE, WeaponMode.TORCH]
+	if has_heavy_club:
+		order.append(WeaponMode.CLUB)
+	order.append(WeaponMode.BAIT)
 	var idx: int = order.find(weapon_mode)
 	if idx == -1:
 		idx = 0
@@ -1878,6 +2194,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				_equip_weapon(WeaponMode.PEBBLE)
 			KEY_4:
 				_equip_weapon(WeaponMode.TORCH)
+			KEY_5:
+				_equip_weapon(WeaponMode.CLUB)
+			KEY_6:
+				_equip_weapon(WeaponMode.BAIT)
+			KEY_G:
+				try_ignite_spear()
+			KEY_N:
+				try_power_nap()
 			KEY_F:
 				if not is_dead and not is_swimming:
 					try_start_takedown()
@@ -1890,13 +2214,27 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _trigger_primary_action() -> void:
-	if action_locked or is_swimming or is_skinning or is_wheel_open or is_resting:
+	if action_locked or is_swimming or is_skinning or is_wheel_open or is_resting or is_napping:
 		return
-	if weapon_mode == WeaponMode.PEBBLE:
+	if weapon_mode == WeaponMode.PEBBLE or weapon_mode == WeaponMode.BAIT:
 		_trigger_throw()
 		return
 	if not ammo_in_hand:
 		_notify_toast("OUT OF AMMO — TAB CRAFT OR E RECOVER", Color(1.0, 0.56, 0.36))
+		return
+	if weapon_mode == WeaponMode.CLUB:
+		action_locked = true
+		melee_hit_pending = true
+		melee_hit_timer = 0.20
+		melee_hit_range = 3.05
+		vm_attack_kind = "torch_swing"
+		vm_attack_dur = 0.54
+		vm_attack_timer = vm_attack_dur
+		fov_kick = 6.2
+		cam_punch_pitch = 0.036
+		cam_punch_roll = -0.040
+		AudioManager.play_sfx_2d("combat/swing_spear", -0.5, 0.14, 0.12)
+		_play_anim("Knife_Slash", true, 0.05)
 		return
 	if weapon_mode == WeaponMode.TORCH:
 		action_locked = true
@@ -1915,11 +2253,11 @@ func _trigger_primary_action() -> void:
 	if weapon_mode == WeaponMode.KNIFE:
 		action_locked = true
 		melee_hit_pending = true
-		melee_hit_timer = 0.11
-		melee_hit_range = 2.25  # Exact close-quarters Stone Knife slash reach!
+		melee_hit_timer = 0.09 if knife_tier >= 1 else 0.11
+		melee_hit_range = 2.40 if knife_tier >= 1 else 2.25
 		knife_slash_flip = not knife_slash_flip
 		vm_attack_kind = "slash"
-		vm_attack_dur = 0.36
+		vm_attack_dur = 0.27 if knife_tier >= 1 else 0.36
 		vm_attack_timer = vm_attack_dur
 		fov_kick = 3.4
 		cam_punch_pitch = 0.014
@@ -1932,7 +2270,7 @@ func _trigger_primary_action() -> void:
 		action_locked = true
 		melee_hit_pending = true
 		melee_hit_timer = 0.10
-		melee_hit_range = 3.35  # Exact lunged Stone Spear thrust reach!
+		melee_hit_range = 3.55 if spear_tier >= 1 else 3.35
 		vm_attack_kind = "thrust"
 		vm_attack_dur = 0.35
 		vm_attack_timer = vm_attack_dur
@@ -1944,9 +2282,9 @@ func _trigger_primary_action() -> void:
 
 
 func _trigger_throw() -> void:
-	if action_locked or not ammo_in_hand or is_swimming or is_skinning or is_wheel_open or is_resting or is_takedown:
+	if action_locked or not ammo_in_hand or is_swimming or is_skinning or is_wheel_open or is_resting or is_takedown or is_napping:
 		return
-	if weapon_mode == WeaponMode.TORCH:
+	if weapon_mode == WeaponMode.TORCH or weapon_mode == WeaponMode.CLUB:
 		_trigger_primary_action()
 		return
 	if weapon_mode == WeaponMode.NONE:
@@ -1954,19 +2292,6 @@ func _trigger_throw() -> void:
 	pending_throw_weapon = weapon_mode
 	action_locked = true
 	throw_pending = true
-	if weapon_mode == WeaponMode.TORCH:
-		action_locked = true
-		melee_hit_pending = true
-		melee_hit_timer = 0.13
-		melee_hit_range = 2.55
-		vm_attack_kind = "torch_swing"
-		vm_attack_dur = 0.42
-		vm_attack_timer = vm_attack_dur
-		fov_kick = 3.2
-		cam_punch_pitch = 0.016
-		cam_punch_roll = -0.022
-		_play_anim("Knife_Slash", true, 0.05)
-		return
 	if weapon_mode == WeaponMode.KNIFE:
 		throw_timer = 0.06 if is_first_person else 0.24
 		vm_attack_kind = "throw_knife"
@@ -1974,7 +2299,7 @@ func _trigger_throw() -> void:
 		fov_kick = 3.6
 		cam_punch_pitch = -0.020
 		cam_punch_roll = 0.026
-	elif weapon_mode == WeaponMode.PEBBLE:
+	elif weapon_mode == WeaponMode.PEBBLE or weapon_mode == WeaponMode.BAIT:
 		throw_timer = 0.07 if is_first_person else 0.26
 		vm_attack_kind = "throw_pebble"
 		vm_attack_dur = 0.26
@@ -2004,10 +2329,11 @@ func _check_melee_hit(range_m: float) -> void:
 	var excl: Array[RID] = [get_rid()]
 	var is_knife: bool = (weapon_mode == WeaponMode.KNIFE)
 	var is_torch: bool = (weapon_mode == WeaponMode.TORCH)
-	var dmg: float = 22.0 if is_torch else (28.0 if is_knife else 42.0)
+	var is_club: bool = (weapon_mode == WeaponMode.CLUB)
+	var dmg: float = 68.0 if is_club else (22.0 if is_torch else ((36.0 if knife_tier >= 1 else 28.0) if is_knife else (56.0 if spear_tier >= 1 else 42.0)))
 
 	var ray_dirs: Array[Vector3] = []
-	if is_knife or is_torch:
+	if is_knife or is_torch or is_club:
 		var flip_s: float = -1.0 if knife_slash_flip else 1.0
 		for ang_deg in [-18.0, -9.0, 0.0, 9.0, 18.0]:
 			var rad: float = deg_to_rad(float(ang_deg))
@@ -2053,21 +2379,36 @@ func _check_melee_hit(range_m: float) -> void:
 		var mh_norm: Vector3 = (best_mob_hit["normal"] as Vector3).normalized()
 		var hzone: String = _detect_hit_zone(best_mob_hit)
 		var is_hs: bool = (hzone == "head")
-		var final_dmg: float = dmg * (2.0 if (is_hs and not is_torch) else 1.0)
-		var wkind: String = "torch" if is_torch else ("melee_knife" if is_knife else "melee_spear")
-		hitstop_timer = 0.068 if is_hs else 0.052
-		fov_kick = 5.4 if is_hs else 4.6
+		var final_dmg: float = dmg * (2.0 if (is_hs and not is_torch) else 1.0) * _compute_damage_mult(best_mob_node, is_hs)
+		var wkind: String = "heavy_club" if is_club else ("torch" if is_torch else ("melee_knife" if is_knife else "melee_spear"))
+		var has_bc: bool = _has_perk("brute_2")
+		var stag_p: float = (4.0 if has_bc else 2.2) if is_club else ((2.0 if has_bc else 1.0) if wkind == "melee_spear" else 1.0)
+		var a_pierce: float = 0.50 if (wkind == "melee_spear" and spear_tier >= 1) else (0.35 if is_club else 0.0)
+		var is_fire_m: bool = is_torch or (wkind == "melee_spear" and fire_spear_timer > 0.0)
+		hitstop_timer = 0.082 if is_club else (0.068 if is_hs else 0.052)
+		fov_kick = 6.2 if is_club else (5.4 if is_hs else 4.6)
 		var hinfo := {
 			"damage": final_dmg,
 			"hit_zone": hzone,
 			"is_headshot": is_hs,
 			"weapon_kind": wkind,
+			"armor_pierce": a_pierce,
+			"stagger_power": stag_p,
+			"is_fire": is_fire_m,
 			"attacker": self,
 			"push_dir": Vector3(fwd.x, 0.0, fwd.z).normalized(),
 			"hit_pos": mh_pos,
 			"hit_norm": mh_norm,
 		}
 		_react_mob_hit(best_mob_node, Vector3(fwd.x, 0.0, fwd.z).normalized(), final_dmg, mh_pos, mh_norm, self, hinfo)
+		# Bone Crusher AoE stagger shock on nearby Krok warriors when smashing with Heavy Club!
+		if is_club and has_bc:
+			for other_en in get_tree().get_nodes_in_group("demo_enemies"):
+				if other_en == best_mob_node or not (other_en is Node3D) or bool(other_en.get_meta("is_dead", false)):
+					continue
+				if (other_en as Node3D).global_position.distance_to(mh_pos) <= 3.6:
+					var sp_dir: Vector3 = ((other_en as Node3D).global_position - mh_pos).normalized()
+					_react_mob_hit(other_en as Node3D, sp_dir, 26.0, (other_en as Node3D).global_position + Vector3(0.0, 1.0, 0.0), -sp_dir, self, {"damage": 26.0, "weapon_kind": "heavy_club", "stagger_power": 2.5, "attacker": self, "push_dir": sp_dir})
 		_emit_noise(mh_pos, 14.0, "combat_impact")
 		last_melee_hit_info = {"kind": "mob", "target": String(best_mob_node.get_meta("display_name", "")), "hit_zone": hzone, "damage": final_dmg, "pos": mh_pos, "dist": sqrt(best_mob_d2)}
 	elif not best_env_hit.is_empty():
@@ -2289,29 +2630,35 @@ func _free_projectile(proj: Node3D) -> void:
 
 
 func _launch_projectile(kind: int) -> void:
-	var path: String = SPEAR_PATH
+	var proj: Node3D = null
 	var scl: Vector3 = Vector3.ONE
-	var proj_name: String = "ThrownSpear"
-	if kind == WeaponMode.KNIFE:
-		path = KNIFE_PATH
-		scl = Vector3.ONE * 1.15
-		proj_name = "ThrownKnife"
-	elif kind == WeaponMode.PEBBLE:
-		path = PEBBLE_PATH
-		scl = Vector3.ONE * 0.26
-		proj_name = "ThrownPebble"
-
-	if not ResourceLoader.exists(path):
-		return
-	var ps := load(path) as PackedScene
-	if ps == null:
-		return
-	var proj := ps.instantiate() as Node3D
-	proj.name = proj_name
-	proj.scale = scl
-	proj.set_meta("base_scale", scl)
-	_apply_ps1_nearest(proj)
-	get_parent().add_child(proj)
+	if kind == WeaponMode.BAIT:
+		proj = _build_meat_bait_mesh("ThrownMeatBait", 0.15)
+		scl = Vector3.ONE
+		proj.set_meta("base_scale", scl)
+		get_parent().add_child(proj)
+	else:
+		var path: String = SPEAR_PATH
+		var proj_name: String = "ThrownSpear"
+		if kind == WeaponMode.KNIFE:
+			path = KNIFE_PATH
+			scl = Vector3.ONE * 1.15
+			proj_name = "ThrownKnife"
+		elif kind == WeaponMode.PEBBLE:
+			path = PEBBLE_PATH
+			scl = Vector3.ONE * 0.26
+			proj_name = "ThrownPebble"
+		if not ResourceLoader.exists(path):
+			return
+		var ps := load(path) as PackedScene
+		if ps == null:
+			return
+		proj = ps.instantiate() as Node3D
+		proj.name = proj_name
+		proj.scale = scl
+		proj.set_meta("base_scale", scl)
+		_apply_ps1_nearest(proj)
+		get_parent().add_child(proj)
 
 	var sol: Dictionary = _compute_throw_solution(kind)
 	var dir: Vector3 = sol["dir"]
@@ -2327,9 +2674,11 @@ func _launch_projectile(kind: int) -> void:
 	proj.set_meta("kind", kind)
 	proj.set_meta("bounces", 0)
 	proj.set_meta("spin", 0.0)
-	proj.set_meta("life", 60.0)
+	proj.set_meta("life", 20.0 if kind == WeaponMode.BAIT else 60.0)
 	proj.set_meta("stuck", false)
-	proj.set_meta("pickup_id", _weapon_inv_key(kind))
+	proj.set_meta("is_fire", (kind == WeaponMode.SPEAR and fire_spear_timer > 0.0))
+	proj.set_meta("bait_pulse_cd", 0.0)
+	proj.set_meta("pickup_id", "" if kind == WeaponMode.BAIT else _weapon_inv_key(kind))
 	projectiles.append(proj)
 	AudioManager.play_sfx_2d("combat/throw_whoosh", -2.0, 0.10, 0.08)
 
@@ -2414,6 +2763,17 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 	var hnorm: Vector3 = (hit["normal"] as Vector3).normalized()
 	var hit_mob: Node3D = _find_hit_mob(hit.get("collider", null))
 
+	if kind == WeaponMode.BAIT:
+		p.global_position = hpos + hnorm * 0.08
+		p.set_meta("stuck", true)
+		p.set_meta("life", 18.0)
+		p.set_meta("bait_pulse_cd", 4.0)
+		var bait_rad: float = 96.0 if _has_perk("hunter_2") else 52.0
+		_emit_noise(hpos, bait_rad, "meat_bait")
+		AudioManager.play_sfx_3d("combat/hit_flesh", hpos, -1.5, 0.12, 36.0, 0.08)
+		_notify_toast("MEAT BAIT DEPLOYED — LURING NEARBY PREDATORS!", Color(1.0, 0.62, 0.42))
+		return
+
 	if kind == WeaponMode.PEBBLE:
 		var bounces: int = int(p.get_meta("bounces"))
 		if bounces < 2 and vel.length() > 3.5:
@@ -2440,9 +2800,10 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 		else:
 			_spawn_env_impact_fx(hpos, hnorm, hit.get("collider", null))
 			_notify_nearby_mob_hit(hpos, vel, kind)
-		# Pebble distraction noise reaches ~18m to pull Udam (and predators in Phase 5) to INVESTIGATE!
+		# Pebble distraction noise reaches ~18m (36m with Beast Caller!) to pull Udam & predators to INVESTIGATE!
 		if bounces == 0:
-			_emit_noise(hpos, 18.0, "pebble")
+			var peb_r: float = 36.0 if _has_perk("hunter_2") else 18.0
+			_emit_noise(hpos, peb_r, "pebble")
 		return
 
 	# Stone Knife & Stone Spear: point straight along impact vector (tilt slightly inward on grazing shots
@@ -2468,24 +2829,36 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 	p.set_meta("life", 120.0)
 
 	if hit_mob != null:
-		_attach_weapon_to_mob(p, hit_mob, hpos)
 		var hzone: String = _detect_hit_zone(hit)
 		var is_hs: bool = (hzone == "head")
 		hitstop_timer = 0.058 if is_hs else 0.04
-		var base_dmg: float = 85.0 if kind == WeaponMode.SPEAR else 65.0
-		var p_dmg: float = base_dmg * (2.0 if is_hs else 1.0)
+		var base_dmg: float = (115.0 if spear_tier >= 1 else 85.0) if kind == WeaponMode.SPEAR else (82.0 if knife_tier >= 1 else 65.0)
+		var p_dmg: float = base_dmg * (2.0 if is_hs else 1.0) * _compute_damage_mult(hit_mob, is_hs)
 		var wkind: String = "thrown_spear" if kind == WeaponMode.SPEAR else "thrown_knife"
+		var is_fire_p: bool = bool(p.get_meta("is_fire", false))
 		var tinfo := {
 			"damage": p_dmg,
 			"hit_zone": hzone,
 			"is_headshot": is_hs,
 			"weapon_kind": wkind,
+			"armor_pierce": 0.50 if (kind == WeaponMode.SPEAR and spear_tier >= 1) else 0.0,
+			"stagger_power": 2.2 if (kind == WeaponMode.SPEAR and _has_perk("brute_2")) else 1.2,
+			"is_fire": is_fire_p,
 			"attacker": self,
 			"push_dir": vel,
 			"hit_pos": hpos,
 			"hit_norm": hnorm,
 		}
 		_react_mob_hit(hit_mob, vel, p_dmg, hpos, hnorm, self, tinfo)
+		# Bone Crusher perk: thrown spears pierce straight through slain normal Krok warriors!
+		var can_pierce: bool = (kind == WeaponMode.SPEAR and _has_perk("brute_2") and bool(hit_mob.get_meta("is_dead", false)) and not bool(hit_mob.get_meta("is_boss", false)) and not bool(p.get_meta("pierced_once", false)))
+		if can_pierce:
+			p.set_meta("pierced_once", true)
+			p.set_meta("stuck", false)
+			p.global_position = hpos + hit_dir * 0.85
+			p.set_meta("vel", vel * 0.85)
+		else:
+			_attach_weapon_to_mob(p, hit_mob, hpos)
 		_emit_noise(hpos, 12.0, "combat_impact")
 	else:
 		_spawn_env_impact_fx(hpos, hnorm, hit.get("collider", null))
@@ -2518,7 +2891,7 @@ func _update_projectiles(delta: float) -> void:
 			else:
 				p.global_position = nxt
 				p.set_meta("vel", vel)
-				if kind == WeaponMode.PEBBLE:
+				if kind == WeaponMode.PEBBLE or kind == WeaponMode.BAIT:
 					p.rotate_object_local(Vector3(1.0, 0.4, 0.2).normalized(), 12.0 * delta)
 				elif kind == WeaponMode.KNIFE:
 					var spin: float = float(p.get_meta("spin", 0.0)) + 16.0 * delta
@@ -2527,6 +2900,13 @@ func _update_projectiles(delta: float) -> void:
 					p.rotate_object_local(Vector3.RIGHT, spin)
 				else:
 					_orient_projectile_to_dir(p, vel)
+		elif int(p.get_meta("kind")) == WeaponMode.BAIT:
+			var bp: float = float(p.get_meta("bait_pulse_cd", 4.0)) - delta
+			if bp <= 0.0:
+				bp = 4.5
+				var b_rad: float = 96.0 if _has_perk("hunter_2") else 52.0
+				_emit_noise(p.global_position, b_rad, "meat_bait")
+			p.set_meta("bait_pulse_cd", bp)
 		alive.append(p)
 	projectiles = alive
 
@@ -2735,20 +3115,31 @@ func _finish_skinning() -> void:
 			parts.append("+%d MEAT" % meat_added)
 		else:
 			parts.append("MEAT FULL")
+		var hide_mult: int = 2 if _has_perk("hunter_1") else 1
 		if species == "goat":
-			add_item("goat_hide", 1)
-			parts.append("+1 GOAT HIDE")
+			add_item("goat_hide", 1 * hide_mult)
+			parts.append("+%d GOAT HIDE" % hide_mult)
 		elif species == "mammoth":
 			if is_elder:
-				add_item("elder_mammoth_hide", 1)
-				add_item("mammoth_tusk", 2)
-				parts.append("+1 ELDER HIDE")
-				parts.append("+2 TUSK")
+				add_item("elder_mammoth_hide", 1 * hide_mult)
+				add_item("mammoth_tusk", 2 * hide_mult)
+				parts.append("+%d ELDER HIDE" % hide_mult)
+				parts.append("+%d TUSK" % (2 * hide_mult))
 			else:
-				add_item("mammoth_hide", 1)
-				add_item("mammoth_tusk", 1)
-				parts.append("+1 MAMMOTH HIDE")
-				parts.append("+1 TUSK")
+				add_item("mammoth_hide", 1 * hide_mult)
+				add_item("mammoth_tusk", 1 * hide_mult)
+				parts.append("+%d MAMMOTH HIDE" % hide_mult)
+				parts.append("+%d TUSK" % hide_mult)
+		elif species == "rhino":
+			var h_amt: int = (2 if is_elder else 1) * hide_mult
+			add_item("rhino_horn", h_amt)
+			parts.append("+%d RHINO HORN" % h_amt)
+		elif species == "sabertooth" or species == "lion":
+			add_item("predator_fang", 1 * hide_mult)
+			parts.append("+%d PREDATOR FANG" % hide_mult)
+		elif species == "bear":
+			add_item("bear_pelt", 1 * hide_mult)
+			parts.append("+%d BEAR PELT" % hide_mult)
 		_notify_toast("SKINNED %s: %s" % [m_name.to_upper(), ", ".join(parts)], Color(1.0, 0.72, 0.44))
 		if carve_fx_particles != null:
 			carve_fx_particles.global_position = target.global_position + Vector3(0.0, 0.52, 0.0)
@@ -3177,6 +3568,8 @@ func _update_torch_fx(delta: float) -> void:
 		fp_torch_flame_outer.scale = Vector3(0.92 + 0.14 * sin(torch_flicker_t * 18.0), 0.90 + 0.22 * wave, 0.92 + 0.14 * cos(torch_flicker_t * 16.0))
 	if fp_torch_flame_inner != null:
 		fp_torch_flame_inner.scale = Vector3(0.94 + 0.10 * cos(torch_flicker_t * 21.0), 0.92 + 0.18 * wave, 0.94 + 0.10 * sin(torch_flicker_t * 19.0))
+	if fp_spear_flame != null and fp_spear_flame.visible:
+		fp_spear_flame.scale = Vector3(0.92 + 0.12 * sin(torch_flicker_t * 19.0), 0.90 + 0.24 * wave, 0.92 + 0.12 * cos(torch_flicker_t * 17.0))
 
 
 func find_takedown_target() -> CharacterBody3D:
@@ -3198,7 +3591,8 @@ func find_takedown_target() -> CharacterBody3D:
 		var epos: Vector3 = en.global_position
 		var diff: Vector3 = epos - ppos
 		var flat_d: float = Vector2(diff.x, diff.z).length()
-		if flat_d > 7.4 or flat_d < 0.7 or absf(diff.y) > 2.6:
+		var max_td_r: float = 9.0 if knife_tier >= 1 else 7.4
+		if flat_d > max_td_r or flat_d < 0.7 or absf(diff.y) > 2.6:
 			continue
 		var dir_cam: Vector3 = ((epos + Vector3(0.0, 1.15, 0.0)) - cam_pos).normalized()
 		if cam_fwd.dot(dir_cam) < 0.60:
@@ -3304,6 +3698,40 @@ func _update_takedown(delta: float) -> void:
 		}
 		_react_mob_hit(takedown_victim, push_d, 999.0, hit_p, -push_d, self, tinfo)
 		_emit_noise(vpos, 4.0, "combat_impact")
+		# Fang Knife heals +20 HP on every Takedown!
+		if knife_tier >= 1:
+			player_hp = minf(player_max_hp, player_hp + 20.0)
+			_notify_toast("FANG TAKEDOWN · +20 HP", Color(0.68, 0.98, 0.58))
+		# Shadow Slacker Tier 2 (Chain Takedown): auto-hurl a lethal bonus knife at a nearby enemy (<=10m)!
+		if _has_perk("shadow_2"):
+			var chain_best: Node3D = null
+			var chain_d2: float = 10.0 * 10.0
+			for node_c in get_tree().get_nodes_in_group("demo_enemies"):
+				if node_c == takedown_victim or not (node_c is Node3D) or not is_instance_valid(node_c):
+					continue
+				if bool(node_c.get_meta("is_dead", false)) or bool(node_c.get_meta("is_boss", false)) or bool(node_c.get_meta("is_elite_tanker", false)) or String(node_c.get_meta("enemy_class", "")) == "tanker":
+					continue
+				var cd2: float = (node_c as Node3D).global_position.distance_squared_to(vpos)
+				if cd2 < chain_d2:
+					chain_d2 = cd2
+					chain_best = node_c as Node3D
+			if chain_best != null:
+				var cpos: Vector3 = chain_best.global_position + Vector3(0.0, 1.25, 0.0)
+				var cdir: Vector3 = (cpos - global_position).normalized()
+				var cinfo := {
+					"damage": 999.0,
+					"hit_zone": "head",
+					"is_headshot": true,
+					"weapon_kind": "thrown_knife",
+					"stealth_takedown": true,
+					"attacker": self,
+					"push_dir": cdir,
+					"hit_pos": cpos,
+					"hit_norm": -cdir,
+				}
+				_react_mob_hit(chain_best, cdir, 999.0, cpos, -cdir, self, cinfo)
+				AudioManager.play_sfx_2d("combat/throw_whoosh", -1.0, 0.08, 0.06)
+				_notify_toast("CHAIN TAKEDOWN!", Color(1.0, 0.42, 0.24))
 
 	fov_kick = lerpf(fov_kick, 0.0, clampf(8.0 * delta, 0.0, 1.0))
 	camera.fov = BASE_FOV + fov_kick
@@ -3327,6 +3755,21 @@ func _finish_takedown() -> void:
 func _physics_process(delta: float) -> void:
 	if meat_heal_cd > 0.0:
 		meat_heal_cd = maxf(0.0, meat_heal_cd - delta)
+	if fire_spear_timer > 0.0:
+		fire_spear_timer = maxf(0.0, fire_spear_timer - delta)
+		if fire_spear_timer <= 0.0:
+			_sync_weapon_visibility()
+			_refresh_weapon_label()
+	if well_rested_timer > 0.0:
+		well_rested_timer = maxf(0.0, well_rested_timer - delta)
+		if not is_dead and player_hp < player_max_hp:
+			var p_wr := get_parent()
+			var gf_wr: Variant = p_wr.get("game_flow") if p_wr != null else null
+			if gf_wr == null or int(gf_wr.get("threat_state")) < 2:
+				player_hp = minf(player_max_hp, player_hp + 1.5 * delta)
+	if is_napping:
+		_update_power_nap(delta)
+		return
 	# Hitstop pulse (classic Far Cry Primal impact weight!)
 	if hitstop_timer > 0.0:
 		hitstop_timer -= delta
@@ -3376,7 +3819,7 @@ func _physics_process(delta: float) -> void:
 
 	# Handle active Far Cry Primal carcass skinning sequence!
 	if is_skinning:
-		skin_timer += delta
+		skin_timer += delta * (1.65 if _has_perk("hunter_1") else 1.0)
 		velocity.x = move_toward(velocity.x, 0.0, 22.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, 22.0 * delta)
 		if not is_on_floor():
@@ -3620,9 +4063,11 @@ func _physics_process(delta: float) -> void:
 	elif want_sprint:
 		move_speed = SPRINT_SPEED
 	elif stance == Stance.CROUCH:
-		move_speed = CROUCH_SPEED
+		move_speed = CROUCH_SPEED * (1.30 if _has_perk("shadow_1") else 1.0)
 	elif stance == Stance.PRONE:
 		move_speed = PRONE_SPEED
+	if well_rested_timer > 0.0 and not fast_explore_mode:
+		move_speed *= 1.15
 	if water_depth > 0.15 and not fast_explore_mode:
 		move_speed *= 0.84  # Shallow wading drag before chest-deep swim!
 	if is_aiming:
@@ -3665,20 +4110,21 @@ func _physics_process(delta: float) -> void:
 	camera.fov = cur_fov + fov_kick
 
 	var flat_spd: float = Vector2(velocity.x, velocity.z).length()
+	var noise_mult: float = 0.45 if _has_perk("shadow_1") else 1.0
 	if now_on_floor and flat_spd > 0.65:
 		footstep_noise_timer -= delta
 		if footstep_noise_timer <= 0.0:
 			if want_sprint:
 				footstep_noise_timer = 0.34
-				_emit_noise(global_position, 11.5, "footstep_sprint")
+				_emit_noise(global_position, 11.5 * noise_mult, "footstep_sprint")
 				_play_footstep_sfx(-4.5)
 			elif stance == Stance.STAND:
 				footstep_noise_timer = 0.46
-				_emit_noise(global_position, 4.5, "footstep_walk")
+				_emit_noise(global_position, 4.5 * noise_mult, "footstep_walk")
 				_play_footstep_sfx(-7.5)
 			elif stance == Stance.CROUCH:
 				footstep_noise_timer = 0.60
-				_emit_noise(global_position, 1.2, "footstep_crouch")
+				_emit_noise(global_position, 1.2 * noise_mult, "footstep_crouch")
 				_play_footstep_sfx(-12.5)
 			else:
 				footstep_noise_timer = 0.70

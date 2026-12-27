@@ -86,7 +86,10 @@ func _process(delta: float) -> void:
 			var bmode: int = int(boss_node.get("boss_mode"))
 			var w_lbl: String = "WAR SPEAR VOLLEY" if (bmode == 1 and boss_phase >= 2) else ("WAR SPEARS" if bmode == 1 else "HEAVY CLUB")
 			var phase_prefix: String = "PHASE III · BERSERKER" if boss_phase >= 3 else ("PHASE II · BLOODIED WARLORD" if boss_phase >= 2 else "PHASE I · ICE WARLORD")
-			stance_text = "%s  ·  %s" % [phase_prefix, w_lbl]
+			var gf: Variant = boss_node.get("game_flow")
+			var wards_left: int = int(gf.call("get_kravn_wards_remaining")) if (gf != null and gf.has_method("get_kravn_wards_remaining")) else 0
+			var ward_tag: String = ("  ·  %d ICE WARDS" % wards_left) if wards_left > 0 else ""
+			stance_text = "%s  ·  %s%s" % [phase_prefix, w_lbl, ward_tag]
 		else:
 			cur_hp = 0.0
 

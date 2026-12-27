@@ -31,6 +31,8 @@ var summoned_reinforcements: Array[Node] = []
 var total_enemies: int = 0
 var alive_enemies: int = 0
 var alert_calm_timer: float = 0.0
+var was_alerted_before_clear: bool = false
+var war_horn_used: bool = false
 
 var main: Node3D = null
 var player: CharacterBody3D = null
@@ -89,6 +91,9 @@ func _spawn_squad(squad_specs: Array) -> void:
 	var enemy_anim_list: Variant = main.get("enemy_anim_players") if main != null else null
 	var ray_excl: Variant = main.get("ground_ray_exclude") if main != null else null
 
+	var assigned_horn_scout: bool = false
+	var allow_horn_scout: bool = (outpost_id != "glacier_canyon" and outpost_id != "ice_cave_citadel" and squad_specs.size() >= 4)
+
 	for idx in range(squad_specs.size()):
 		var spec: Dictionary = squad_specs[idx]
 		var pos2: Vector2 = spec["pos"]
@@ -115,6 +120,10 @@ func _spawn_squad(squad_specs: Array) -> void:
 		var enemy := CharacterBody3D.new()
 		enemy.set_script(UdamEnemyAIScript)
 		var eclass: String = String(spec.get("enemy_class", "warrior"))
+		var is_horn_scout: bool = false
+		if allow_horn_scout and not assigned_horn_scout and eclass == "warrior" and not bool(spec.get("is_boss", false)):
+			is_horn_scout = true
+			assigned_horn_scout = true
 		enemy.name = "Udam_%s_%s_%d" % [outpost_id, eclass.capitalize(), idx]
 		main.add_child(enemy)
 
@@ -125,13 +134,14 @@ func _spawn_squad(squad_specs: Array) -> void:
 			"outpost": self,
 			"enemy_class": eclass,
 			"weapon_kind": int(spec.get("weapon_kind", 0)),
-			"display_name": String(spec.get("display_name", "Krok Tanker" if eclass == "tanker" else "Krok Raider")),
+			"display_name": "Krok Horn Scout" if is_horn_scout else String(spec.get("display_name", "Krok Tanker" if eclass == "tanker" else "Krok Raider")),
 			"model_path": String(spec.get("model_path", "res://assets/characters/enemy_tanker_animated.glb" if eclass == "tanker" else "res://assets/characters/enemy_warrior_animated.glb")),
 			"weapon_path": String(spec.get("weapon_path", "res://assets/weapons/weapon_heavy_club.glb" if eclass == "tanker" else "res://assets/weapons/weapon_stone_spear.glb")),
 			"visual_scale": float(spec.get("visual_scale", 1.16 if eclass == "tanker" else 1.0)),
 			"max_hp": float(spec.get("max_hp", 185.0 if eclass == "tanker" else 85.0)),
 			"is_elite_tanker": bool(spec.get("is_elite_tanker", false)),
 			"is_boss": bool(spec.get("is_boss", false)),
+			"is_war_horn_scout": is_horn_scout,
 			"boss_title": String(spec.get("boss_title", "KRAVN — ICE CAVE WARLORD")),
 			"can_carry_torch": bool(spec.get("can_carry_torch", (idx % 2 == 0))) and (eclass == "warrior"),
 			"home_pos": home_v,
@@ -199,9 +209,11 @@ func _set_state(new_state: int) -> void:
 
 func _on_enemy_alerted(_enemy: Node, _target: Node3D) -> void:
 	if state == State.HOSTILE:
+		was_alerted_before_clear = true
 		alert_calm_timer = 12.0
 		_set_state(State.ALERTED)
 	elif state == State.ALERTED:
+		was_alerted_before_clear = true
 		alert_calm_timer = 12.0
 
 
@@ -282,17 +294,25 @@ func try_light_and_capture(p_player: CharacterBody3D) -> bool:
 	AudioManager.play_sfx_2d("ui/ui_campfire_light", 0.0, 0.05, 0.5)
 	AudioManager.play_music_stinger("music/mus_outpost_captured", -1.0)
 
+	var is_ghost: bool = not was_alerted_before_clear
 	if p_player != null:
 		for item_id in rewards.keys():
 			p_player.call("add_item", String(item_id), int(rewards[item_id]))
+		if is_ghost:
+			p_player.call("add_item", "meat", 1)
+			p_player.call("add_item", "stone", 2)
+			p_player.call("add_item", "branch", 2)
 
 	if game_flow != null and game_flow.has_method("notify_outpost_captured"):
-		game_flow.call("notify_outpost_captured", self)
+		game_flow.call("notify_outpost_captured", self, false)
 	if game_flow != null and game_flow.has_method("clear_ghost_combat_if_safe"):
 		game_flow.call("clear_ghost_combat_if_safe")
 
 	if main != null and main.has_method("show_toast"):
-		main.call("show_toast", "%s CLAIMED — PRESS E TO REST" % display_name.to_upper(), Color(0.58, 0.98, 0.56))
+		if is_ghost:
+			main.call("show_toast", "GHOST LIBERATION · %s (+2 TOTEM PTS · FAST TRAVEL UNLOCKED)" % display_name.to_upper(), Color(1.0, 0.90, 0.42))
+		else:
+			main.call("show_toast", "%s CLAIMED (+1 TOTEM PT · FAST TRAVEL UNLOCKED)" % display_name.to_upper(), Color(0.58, 0.98, 0.56))
 
 	outpost_captured.emit(self)
 	return true
@@ -316,7 +336,7 @@ func restore_captured_state() -> void:
 		campfire_entry["is_friendly"] = true
 		game_flow.call("set_campfire_lit", campfire_entry, true)
 	if game_flow != null and game_flow.has_method("notify_outpost_captured"):
-		game_flow.call("notify_outpost_captured", self)
+		game_flow.call("notify_outpost_captured", self, true)
 
 
 func respawn_at_dawn_if_uncaptured(player_pos: Vector3) -> int:
@@ -343,8 +363,68 @@ func respawn_at_dawn_if_uncaptured(player_pos: Vector3) -> int:
 	alive_enemies = count_alive
 	if alive_enemies > 0:
 		alert_calm_timer = 0.0
+		was_alerted_before_clear = false
+		war_horn_used = false
 		_set_state(State.HOSTILE)
 	return revived_n
+
+
+func spawn_scout_reinforcements(scout_node: Node3D, target_node: Node3D) -> Array[Node]:
+	var spawned: Array[Node] = []
+	if war_horn_used or state == State.CAPTURED or main == null or not is_instance_valid(main):
+		return spawned
+	war_horn_used = true
+	var anchor: Vector3 = campfire_pos if campfire_pos != Vector3.ZERO else center_pos
+	var offsets := [Vector2(-7.5, -5.0), Vector2(7.5, 5.0)]
+	var ray_excl: Variant = main.get("ground_ray_exclude")
+	for i in range(offsets.size()):
+		var off: Vector2 = offsets[i]
+		var sx: float = anchor.x + off.x
+		var sz: float = anchor.z + off.y
+		var home_v: Vector3
+		if main.has_method("_find_clear_ground_point"):
+			home_v = main.call("_find_clear_ground_point", Vector2(sx, sz), anchor.y, 1.25) + Vector3(0.0, 0.06, 0.0)
+		else:
+			var sgy: float = float(main.call("_mob_ground_height_at", sx, sz, anchor.y))
+			home_v = Vector3(sx, sgy + 0.06, sz)
+		var raider := CharacterBody3D.new()
+		raider.set_script(UdamEnemyAIScript)
+		raider.name = "Udam_%s_Reinforce_%d_%d" % [outpost_id, i, Time.get_ticks_msec() % 10000]
+		main.add_child(raider)
+		var w_kind: int = 0 if (i == 0) else 1
+		var cfg_d := {
+			"main": main,
+			"player": player,
+			"game_flow": game_flow,
+			"outpost": self,
+			"enemy_class": "warrior",
+			"weapon_kind": w_kind,
+			"display_name": "Krok Reinforcement",
+			"model_path": "res://assets/characters/enemy_warrior_animated.glb",
+			"weapon_path": "res://assets/weapons/weapon_stone_spear.glb" if w_kind == 0 else "res://assets/weapons/weapon_stone_knife.glb",
+			"visual_scale": 1.0,
+			"max_hp": 90.0,
+			"can_carry_torch": false,
+			"home_pos": home_v,
+			"home_yaw": scout_node.rotation.y if scout_node != null else 0.0,
+			"patrol_points": [home_v, anchor],
+		}
+		raider.call("configure", cfg_d)
+		raider.set_meta("is_boss_summon", true)
+		if ray_excl is Array:
+			(ray_excl as Array).append(raider.get_rid())
+		raider.connect("enemy_died", _on_enemy_died)
+		raider.connect("enemy_alerted", _on_enemy_alerted)
+		enemies.append(raider)
+		summoned_reinforcements.append(raider)
+		total_enemies += 1
+		alive_enemies += 1
+		if target_node != null and is_instance_valid(target_node) and raider.has_method("force_alert_on"):
+			raider.call("force_alert_on", target_node)
+		spawned.append(raider)
+	if main.has_method("show_toast"):
+		main.call("show_toast", "WAR-HORN SOUNDED — +2 KROK REINFORCEMENTS!", Color(1.0, 0.36, 0.22))
+	return spawned
 
 
 func spawn_boss_reinforcements(boss_node: Node3D, target_node: Node3D) -> Array[Node]:
@@ -465,6 +545,8 @@ func reset_if_uncaptured() -> void:
 			count_alive += 1
 	alive_enemies = count_alive
 	alert_calm_timer = 0.0
+	was_alerted_before_clear = false
+	war_horn_used = false
 	_set_state(State.HOSTILE)
 
 
