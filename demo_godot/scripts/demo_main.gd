@@ -205,16 +205,46 @@ const HOT_SPRING_SPECS := [
 ]
 var shared_rock_tex: ImageTexture
 var shared_rock_mats: Dictionary = {}
+var pickup_shared_mat_stone: StandardMaterial3D = null
+var pickup_shared_mat_branch: StandardMaterial3D = null
+
+
+func _set_web_loader_status(lbl: Label, pct: int, msg: String) -> void:
+	if lbl != null and is_instance_valid(lbl):
+		lbl.text = "LOADING OROS VALLEY  ·  %d%%\n%s" % [pct, msg]
 
 
 func _ready() -> void:
-	if OS.has_feature("web"):
+	var is_web: bool = OS.has_feature("web")
+	var web_loader_layer: CanvasLayer = null
+	var web_loader_lbl: Label = null
+	if is_web:
 		# Ultra-light Chrome iGPU PS1 Web mode (~576x324 3D scale, 30 Hz physics lock -> zero WASM death spiral!)
 		get_viewport().scaling_3d_scale = 0.45
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		Engine.physics_ticks_per_second = 30
 		Engine.max_physics_steps_per_frame = 2
 		Engine.max_fps = 30
+		web_loader_layer = CanvasLayer.new()
+		web_loader_layer.layer = 60
+		var wbg := ColorRect.new()
+		wbg.set_anchors_preset(Control.PRESET_FULL_RECT)
+		wbg.color = Color(0.06, 0.05, 0.04, 1.0)
+		web_loader_layer.add_child(wbg)
+		web_loader_lbl = Label.new()
+		web_loader_lbl.set_anchors_preset(Control.PRESET_CENTER)
+		web_loader_lbl.offset_left = -320.0
+		web_loader_lbl.offset_right = 320.0
+		web_loader_lbl.offset_top = -50.0
+		web_loader_lbl.offset_bottom = 50.0
+		web_loader_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		web_loader_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		web_loader_lbl.add_theme_font_size_override("font_size", 22)
+		web_loader_lbl.add_theme_color_override("font_color", Color(0.96, 0.88, 0.64))
+		web_loader_layer.add_child(web_loader_lbl)
+		add_child(web_loader_layer)
+		_set_web_loader_status(web_loader_lbl, 10, "SHAPING TERRAIN & VALLEY...")
+		await get_tree().process_frame
 	var boot_black: CanvasLayer = null
 	var all_args: PackedStringArray = OS.get_cmdline_args()
 	var usr_args: PackedStringArray = OS.get_cmdline_user_args()
@@ -228,6 +258,9 @@ func _ready() -> void:
 		add_child(boot_black)
 	_setup_environment()
 	_load_oros_map()
+	if is_web:
+		_set_web_loader_status(web_loader_lbl, 38, "BUILDING OUTPOSTS & CAVES...")
+		await get_tree().process_frame
 	_build_hud()
 	# Wait for StaticBody3D trimesh collider to register in physics space before raycasting spawn heights!
 	await get_tree().physics_frame
@@ -236,13 +269,65 @@ func _ready() -> void:
 	await get_tree().physics_frame
 	_spawn_mountain_cave()
 	await get_tree().physics_frame
+	if is_web:
+		_set_web_loader_status(web_loader_lbl, 62, "SPAWNING WILDLIFE & TRIBES...")
+		await get_tree().process_frame
 	_spawn_player()
 	_spawn_demo_mobs()
+	if is_web:
+		await get_tree().process_frame
 	_spawn_world_pickups()
+	if is_web:
+		_set_web_loader_status(web_loader_lbl, 82, "PREPARING WARLORDS & AUDIO...")
+		await get_tree().process_frame
 	_init_gameplay_systems()
+	if is_web:
+		_set_web_loader_status(web_loader_lbl, 94, "PRE-WARMING COMBAT SHADERS...")
+		await get_tree().process_frame
+		await _prewarm_web_shaders_and_audio()
 	_init_game_menu()
+	if web_loader_layer != null:
+		web_loader_layer.queue_free()
 	if boot_black != null:
 		boot_black.queue_free()
+
+
+func _prewarm_web_shaders_and_audio() -> void:
+	# Preload combat SFX/music + render 2 hidden frames of combat materials/particles behind loading screen
+	# so Chrome WebGL2 / ANGLE compiles all GLSL shaders BEFORE gameplay starts (zero first-hit freeze!).
+	if AudioManager != null and AudioManager.has_method("prewarm_combat_audio"):
+		AudioManager.call("prewarm_combat_audio")
+	var cam: Camera3D = player.get("camera") as Camera3D if player != null else null
+	var warm_root := Node3D.new()
+	warm_root.name = "WebShaderWarmup"
+	add_child(warm_root)
+	if cam != null:
+		var fwd: Vector3 = -cam.global_transform.basis.z.normalized()
+		var wpos: Vector3 = cam.global_position + fwd * 3.5
+		warm_root.global_position = wpos
+		# Trigger blood & impact particle pools once behind the opaque loading screen!
+		if player != null and player.has_method("_spawn_blood_burst"):
+			player.call("_spawn_blood_burst", wpos, Vector3.UP, false)
+		if player != null and player.has_method("_spawn_env_impact_fx"):
+			player.call("_spawn_env_impact_fx", wpos, Vector3.UP, null)
+		# Render 1 tiny quad/sphere for unshaded flame, frost shockwave, and per-vertex boss tint
+		for wcol in [Color(1.0, 0.52, 0.12), Color(0.76, 0.94, 1.0, 0.85)]:
+			var mi := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 0.08
+			sm.height = 0.16
+			sm.radial_segments = 6
+			sm.rings = 4
+			mi.mesh = sm
+			var mat := StandardMaterial3D.new()
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if (wcol as Color).a < 0.99 else BaseMaterial3D.TRANSPARENCY_DISABLED
+			mat.albedo_color = wcol
+			mi.material_override = mat
+			warm_root.add_child(mi)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	warm_root.queue_free()
 
 
 func _setup_environment() -> void:
@@ -1605,6 +1690,24 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 				var rr_obs: float = clampf(maxf(h_wsz.x, h_wsz.z) * 0.46, 0.55, 14.0)
 				if h_wsz.y >= 0.45:
 					_register_world_obstacle(h_center.x, h_center.z, rr_obs)
+			# On WebGL/WASM, pack fast primitive shapes for ~550 static rocks/huts (only keep trimesh for hollow Caves!)
+			# Cuts startup physics build time by ~85% AND speeds up combat raycasts on Chrome iGPU!
+			if OS.has_feature("web") and not ("Cave_" in mname):
+				var cs_w := CollisionShape3D.new()
+				if "_Hut_" in mname or "_Tent_" in mname:
+					var cyl_h := CylinderShape3D.new()
+					cyl_h.radius = maxf(minf(h_wsz.x, h_wsz.z) * 0.44, 1.1)
+					cyl_h.height = maxf(h_wsz.y * 0.85, 2.6)
+					cs_w.shape = cyl_h
+					cs_w.transform = Transform3D(Basis.IDENTITY, Vector3(h_center.x, h_center.y, h_center.z))
+				else:
+					var box_r := BoxShape3D.new()
+					box_r.size = Vector3(maxf(h_wsz.x * 0.78, 0.5), maxf(h_wsz.y * 0.78, 0.5), maxf(h_wsz.z * 0.78, 0.5))
+					cs_w.shape = box_r
+					cs_w.transform = Transform3D(Basis(Vector3.UP, h_xform.basis.get_euler().y), h_center)
+				sb.add_child(cs_w)
+				shape_count += 1
+				continue
 			mi.create_trimesh_collision()
 			trimesh_count += 1
 			continue
@@ -2752,13 +2855,14 @@ func _spawn_demo_mobs() -> void:
 
 	# 2. DENSE Mammoth & Woolly Rhino HERDS exclusively in lush grassy meadows!
 	#    Each herd is led by a towering 1.5x Shaggy Elder Alpha (8 / 5 headshots) + regular herd (5 / 3 headshots)!
+	var is_web_mob: bool = OS.has_feature("web")
 	var herd_centers: Array[Vector2] = []
 	var mammoths_n: int = 0
 	var rhinos_n: int = 0
-	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Woolly Mammoth", 850.0, 6, "mammoth", 1, 3, 4, herd_centers, rng, 80.0, 175.0, "res://assets/mobs/mob_elder_mammoth.glb", "Elder Mammoth", 1360.0, 10)
-	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Woolly Rhino", 510.0, 4, "rhino", 1, 3, 3, herd_centers, rng, 80.0, 175.0, "res://assets/mobs/mob_elder_rhino.glb", "Elder Rhino", 850.0, 7)
-	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Woolly Mammoth", 850.0, 6, "mammoth", 4, 3, 4, herd_centers, rng, 75.0, 360.0, "res://assets/mobs/mob_elder_mammoth.glb", "Elder Mammoth", 1360.0, 10)
-	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Woolly Rhino", 510.0, 4, "rhino", 4, 3, 3, herd_centers, rng, 75.0, 360.0, "res://assets/mobs/mob_elder_rhino.glb", "Elder Rhino", 850.0, 7)
+	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Woolly Mammoth", 850.0, 6, "mammoth", 1, 2 if is_web_mob else 3, 3 if is_web_mob else 4, herd_centers, rng, 80.0, 175.0, "res://assets/mobs/mob_elder_mammoth.glb", "Elder Mammoth", 1360.0, 10)
+	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Woolly Rhino", 510.0, 4, "rhino", 1, 2 if is_web_mob else 3, 2 if is_web_mob else 3, herd_centers, rng, 80.0, 175.0, "res://assets/mobs/mob_elder_rhino.glb", "Elder Rhino", 850.0, 7)
+	mammoths_n += _spawn_grassy_herd("res://assets/mobs/mob_mammoth.glb", "Woolly Mammoth", 850.0, 6, "mammoth", 1 if is_web_mob else 4, 2 if is_web_mob else 3, 3 if is_web_mob else 4, herd_centers, rng, 75.0, 360.0, "res://assets/mobs/mob_elder_mammoth.glb", "Elder Mammoth", 1360.0, 10)
+	rhinos_n += _spawn_grassy_herd("res://assets/mobs/mob_rhino.glb", "Woolly Rhino", 510.0, 4, "rhino", 1 if is_web_mob else 4, 2 if is_web_mob else 3, 2 if is_web_mob else 3, herd_centers, rng, 75.0, 360.0, "res://assets/mobs/mob_elder_rhino.glb", "Elder Rhino", 850.0, 7)
 
 	# 2.5. Guaranteed starter herd of 6 Mountain Goats at the foot of the spawn mountain!
 	var goats_n: int = 0
@@ -2791,10 +2895,12 @@ func _spawn_demo_mobs() -> void:
 		Vector4(-220.0, 220.0,  160.0, 360.0),  # South Plains
 		Vector4(-240.0, 200.0, -340.0, -160.0), # Northern Glacier Foothills
 	]
+	var flocks_per_sec: int = 1 if is_web_mob else 3
+	var comps_per_flock: int = 1 if is_web_mob else 2
 	for sec in goat_sectors:
 		var flock_spawned: int = 0
 		var tries_g: int = 0
-		while flock_spawned < 3 and tries_g < 160:
+		while flock_spawned < flocks_per_sec and tries_g < 160:
 			tries_g += 1
 			var rx: float = rng.randf_range(sec.x, sec.y)
 			var rz: float = rng.randf_range(sec.z, sec.w)
@@ -2805,8 +2911,8 @@ func _spawn_demo_mobs() -> void:
 				continue
 			_spawn_single_mob("res://assets/mobs/mob_mountain_goat.glb", Vector2(rx, rz), rng.randf_range(0.0, 360.0), "Mountain Goat", 40.0, 2, "goat", "prey", rng)
 			goats_n += 1
-			# Spawn 2 companions (~4-8m away) to create vibrant visible goat flocks everywhere!
-			for _c in range(2):
+			# Spawn companions (~4-8m away) to create vibrant visible goat flocks everywhere!
+			for _c in range(comps_per_flock):
 				var gx2: float = clampf(rx + rng.randf_range(-8.0, 8.0), -405.0, 405.0)
 				var gz2: float = clampf(rz + rng.randf_range(-8.0, 8.0), -385.0, 385.0)
 				if _is_walkable_dry_spot(gx2, gz2, 10.6, 74.0, 1.90) > -900.0:
@@ -2816,9 +2922,9 @@ func _spawn_demo_mobs() -> void:
 
 	# 4. Balanced Tough Predators across static habitat territories (Daytime roamers -> Nighttime hunters!)
 	var pred_quotas := [
-		["res://assets/mobs/mob_sabertooth.glb",    "Sabertooth",    340.0, 4, "sabertooth", "predator", 10],
-		["res://assets/mobs/mob_mountain_lion.glb", "Mountain Lion", 300.0, 4, "lion",       "predator", 10],
-		["res://assets/mobs/mob_grizzly_bear.glb",  "Grizzly Bear",  480.0, 5, "bear",       "predator",  9],
+		["res://assets/mobs/mob_sabertooth.glb",    "Sabertooth",    340.0, 4, "sabertooth", "predator", 4 if is_web_mob else 10],
+		["res://assets/mobs/mob_mountain_lion.glb", "Mountain Lion", 300.0, 4, "lion",       "predator", 4 if is_web_mob else 10],
+		["res://assets/mobs/mob_grizzly_bear.glb",  "Grizzly Bear",  480.0, 5, "bear",       "predator", 4 if is_web_mob else 9],
 	]
 	var preds_n: int = 0
 	for q in pred_quotas:
@@ -3346,7 +3452,9 @@ func _spawn_roaming_udam_patrols() -> void:
 		["SouthMeadowPath",  [Vector2(48.0, 118.0),  Vector2(18.0, 156.0),   Vector2(72.0, 168.0)],  [0, 1, 0]],
 		["SouthEastCanyon",  [Vector2(246.0, 156.0), Vector2(292.0, 118.0),  Vector2(268.0, 214.0)], [0, 1, 2]],
 	]
-	for route in patrol_routes:
+	var max_routes: int = 4 if OS.has_feature("web") else patrol_routes.size()
+	for r_idx in range(mini(max_routes, patrol_routes.size())):
+		var route: Array = patrol_routes[r_idx]
 		var rname: String = String(route[0])
 		var wpts2: Array = route[1]
 		var roles: Array = route[2]
@@ -4584,10 +4692,11 @@ func _spawn_world_pickups() -> void:
 		var gy: float = _ground_height_at(p2.x, p2.y, spawn_cave_y if p2.x < 0.0 else 27.5)
 		_place_pickup(pickup_root, rock_ps, branch_ps, item_id, Vector3(p2.x, gy, p2.y), rng)
 
-	# 2. Scatter ~210 stones & branches organically across the entire playable 1km valley!
+	# 2. Scatter stones & branches organically across the playable 1km valley (lighter count on WebGL!)
+	var target_pickups: int = 90 if OS.has_feature("web") else 210
 	var placed: int = 0
 	var attempts: int = 0
-	while placed < 210 and attempts < 900:
+	while placed < target_pickups and attempts < 900:
 		attempts += 1
 		var rx: float = rng.randf_range(-430.0, 430.0)
 		var rz: float = rng.randf_range(-430.0, 430.0)
@@ -4631,11 +4740,17 @@ func _place_pickup(parent: Node3D, rock_ps: PackedScene, branch_ps: PackedScene,
 			for si in range(mi.mesh.get_surface_count() if mi.mesh != null else 0):
 				var mat := mi.get_active_material(si)
 				if mat is StandardMaterial3D:
-					var sm := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
-					sm.emission_enabled = true
-					sm.emission = Color(0.98, 0.88, 0.62) if item_id == "branch" else Color(0.88, 0.90, 0.86)
-					sm.emission_energy_multiplier = 0.36
-					mi.set_surface_override_material(si, sm)
+					var shared_p: StandardMaterial3D = pickup_shared_mat_branch if item_id == "branch" else pickup_shared_mat_stone
+					if shared_p == null:
+						shared_p = (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+						shared_p.emission_enabled = true
+						shared_p.emission = Color(0.98, 0.88, 0.62) if item_id == "branch" else Color(0.88, 0.90, 0.86)
+						shared_p.emission_energy_multiplier = 0.36
+						if item_id == "branch":
+							pickup_shared_mat_branch = shared_p
+						else:
+							pickup_shared_mat_stone = shared_p
+					mi.set_surface_override_material(si, shared_p)
 	_attach_pickup_signifier(inst, item_id)
 	parent.add_child(inst)
 	world_pickups.append({

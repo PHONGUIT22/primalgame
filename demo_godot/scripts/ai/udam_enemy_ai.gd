@@ -19,6 +19,22 @@ extends CharacterBody3D
 const EnemyProjectileScript := preload("res://scripts/ai/enemy_projectile.gd")
 const AnimSmoother := preload("res://scripts/systems/anim_smoother.gd")
 
+static var _res_cache: Dictionary = {}
+static var _shock_torus: TorusMesh = null
+static var _shock_mat_frost: StandardMaterial3D = null
+static var _shock_mat_rage: StandardMaterial3D = null
+
+static func _load_cached(path: String) -> Resource:
+	if path == "":
+		return null
+	if _res_cache.has(path):
+		return _res_cache[path] as Resource
+	if not ResourceLoader.exists(path):
+		return null
+	var r := load(path)
+	_res_cache[path] = r
+	return r
+
 signal enemy_died(enemy: Node)
 signal enemy_alerted(enemy: Node, target: Node3D)
 signal state_changed(enemy: Node, old_state: int, new_state: int)
@@ -114,6 +130,7 @@ var boss_corridor_waypoints: Array[Vector3] = []
 var boss_outside_cave_timer: float = 0.0
 var boss_returning_to_cave: bool = false
 var smoothed_steer_dir: Vector3 = Vector3.ZERO
+var web_steer_tick: int = 0
 var can_carry_torch: bool = false
 var is_night_torch_lit: bool = false
 var night_torch_root: Node3D = null
@@ -371,9 +388,7 @@ func _build_model(model_path: String, weapon_path: String) -> void:
 	model_holder.scale = Vector3.ONE * visual_scale
 	add_child(model_holder)
 
-	if model_path == "" or not ResourceLoader.exists(model_path):
-		return
-	var ps := load(model_path) as PackedScene
+	var ps := _load_cached(model_path) as PackedScene
 	if ps == null:
 		return
 	var inst := ps.instantiate() as Node3D
@@ -394,14 +409,14 @@ func _build_model(model_path: String, weapon_path: String) -> void:
 			bname = "mixamorig_RightHand"
 		if is_boss and skel.find_bone(bname) != -1:
 			_setup_boss_weapons(skel, bname)
-		elif weapon_path != "" and ResourceLoader.exists(weapon_path) and skel.find_bone(bname) != -1:
-			var ba := BoneAttachment3D.new()
-			ba.name = "EnemyWeaponSocket"
-			ba.bone_name = bname
-			ba.override_pose = false
-			skel.add_child(ba)
-			var wps := load(weapon_path) as PackedScene
+		elif weapon_path != "" and skel.find_bone(bname) != -1:
+			var wps := _load_cached(weapon_path) as PackedScene
 			if wps != null:
+				var ba := BoneAttachment3D.new()
+				ba.name = "EnemyWeaponSocket"
+				ba.bone_name = bname
+				ba.override_pose = false
+				skel.add_child(ba)
 				var w_inst := wps.instantiate() as Node3D
 				w_inst.position = Vector3(0.0, 0.05, 0.0)
 				w_inst.rotation_degrees = Vector3.ZERO
@@ -847,9 +862,9 @@ func _build_alert_indicator() -> void:
 	alert_label = Label3D.new()
 	alert_label.name = "AlertIndicator"
 	if ResourceLoader.exists("res://assets/ui/fonts/SpecialElite-Regular.ttf"):
-		alert_label.font = load("res://assets/ui/fonts/SpecialElite-Regular.ttf") as Font
+		alert_label.font = _load_cached("res://assets/ui/fonts/SpecialElite-Regular.ttf") as Font
 	elif ResourceLoader.exists("res://assets/ui/fonts/primal_serif_bold.ttf"):
-		alert_label.font = load("res://assets/ui/fonts/primal_serif_bold.ttf") as Font
+		alert_label.font = _load_cached("res://assets/ui/fonts/primal_serif_bold.ttf") as Font
 	alert_label.position = Vector3(0.0, (2.42 if enemy_class == "tanker" else 2.24) * visual_scale + 0.18, 0.0)
 	alert_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	alert_label.no_depth_test = true
@@ -1929,7 +1944,7 @@ func _update_perception(delta: float) -> void:
 
 	los_check_timer -= delta
 	if los_check_timer <= 0.0:
-		los_check_timer = 0.14
+		los_check_timer = 0.24 if OS.has_feature("web") else 0.14
 		# Also spot nearby hostile wild predators approaching the camp!
 		if target_node == null and state in [State.GUARD, State.PATROL, State.SUSPICIOUS, State.INVESTIGATE]:
 			var close_pred := _find_threatening_predator(12.5)
@@ -2127,6 +2142,14 @@ func _compute_steered_dir(desired_flat: Vector3) -> Vector3:
 	if wall_slide_timer > 0.0:
 		base_dir = base_dir.rotated(Vector3.UP, deg_to_rad(68.0 * wall_slide_sign))
 
+	# On WebGL, throttle multi-ray steering to every 2nd tick when >10m from player to slash WASM CPU load!
+	var is_web_st: bool = OS.has_feature("web")
+	if is_web_st and smoothed_steer_dir.length_squared() > 0.25 and wall_slide_timer <= 0.0:
+		web_steer_tick += 1
+		var p_far: bool = (player == null) or (global_position.distance_squared_to(player.global_position) > 100.0)
+		if p_far and (web_steer_tick % 2) != 0:
+			return smoothed_steer_dir.lerp(base_dir, 0.35).normalized()
+
 	var space := get_world_3d().direct_space_state
 	var origin: Vector3 = global_position + Vector3(0.0, 1.08 * visual_scale, 0.0)
 	var excl: Array[RID] = [get_rid()]
@@ -2134,9 +2157,11 @@ func _compute_steered_dir(desired_flat: Vector3) -> Vector3:
 		excl.append(player.get_rid())
 	for sib in get_tree().get_nodes_in_group("demo_enemies"):
 		if sib != self and sib is CollisionObject3D:
-			excl.append((sib as CollisionObject3D).get_rid())
+			# Only exclude nearby enemies within 10m (avoids building 144-RID array every physics tick!)
+			if global_position.distance_squared_to((sib as Node3D).global_position) <= 100.0:
+				excl.append((sib as CollisionObject3D).get_rid())
 
-	var angles_deg := [0.0, 28.0, -28.0, 56.0, -56.0, 88.0, -88.0, 118.0, -118.0]
+	var angles_deg: Array = [0.0, 36.0, -36.0, 82.0, -82.0] if is_web_st else [0.0, 28.0, -28.0, 56.0, -56.0, 88.0, -88.0, 118.0, -118.0]
 	var best_dir: Vector3 = base_dir
 	var best_score: float = -999.0
 	var prev_steer: Vector3 = smoothed_steer_dir if smoothed_steer_dir.length_squared() > 0.01 else base_dir
@@ -3185,19 +3210,28 @@ func _process_boss_charge_slam(delta: float) -> bool:
 
 
 func _spawn_boss_shockwave(origin: Vector3, skip_player_hit: bool = false) -> void:
+	if _shock_torus == null:
+		_shock_torus = TorusMesh.new()
+		_shock_torus.inner_radius = 0.84
+		_shock_torus.outer_radius = 1.00
+		_shock_torus.rings = 18
+		_shock_torus.ring_segments = 8
+	if _shock_mat_frost == null:
+		_shock_mat_frost = StandardMaterial3D.new()
+		_shock_mat_frost.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_shock_mat_frost.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_shock_mat_frost.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_shock_mat_frost.albedo_color = Color(0.76, 0.94, 1.0, 0.88)
+	if _shock_mat_rage == null:
+		_shock_mat_rage = StandardMaterial3D.new()
+		_shock_mat_rage.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_shock_mat_rage.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_shock_mat_rage.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_shock_mat_rage.albedo_color = Color(1.0, 0.38, 0.20, 0.90)
 	var ring := MeshInstance3D.new()
 	ring.name = "BossFrostShockwave"
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.84
-	torus.outer_radius = 1.00
-	torus.rings = 18
-	torus.ring_segments = 8
-	ring.mesh = torus
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.albedo_color = Color(1.0, 0.38, 0.20, 0.90) if boss_phase >= 3 else Color(0.76, 0.94, 1.0, 0.88)
+	ring.mesh = _shock_torus
+	var mat := (_shock_mat_rage if boss_phase >= 3 else _shock_mat_frost).duplicate() as StandardMaterial3D
 	ring.material_override = mat
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var parent_n: Node = get_parent() if get_parent() != null else self

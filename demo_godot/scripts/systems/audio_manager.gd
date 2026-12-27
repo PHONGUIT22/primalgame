@@ -231,6 +231,32 @@ func has_audio_file(rel_id: String) -> bool:
 	return _get_stream(rel_id, false) != null
 
 
+func prewarm_combat_audio() -> void:
+	# Preload core combat SFX & music streams during WebGL loading screen to prevent mid-combat decode hitches!
+	var sfx_ids: Array[String] = [
+		"combat/hit_flesh",
+		"combat/hit_headshot",
+		"combat/swing_knife",
+		"combat/swing_spear",
+		"combat/throw_whoosh",
+		"combat/takedown_stab",
+		"combat/armor_shatter",
+		"combat/armor_block",
+		"player/player_hurt",
+		"enemies/udam_hurt",
+		"enemies/udam_alert_call",
+		"enemies/udam_attack_shout",
+		"enemies/udam_club_smash",
+		"enemies/boss_enrage_roar",
+		"ui/ui_eat_meat",
+		"ui/ui_campfire_light",
+	]
+	for sid in sfx_ids:
+		_get_stream(sid, false)
+	for mid in ["music/mus_combat", "music/mus_boss_ull", "music/mus_outpost_captured"]:
+		_get_stream(mid, mid != "music/mus_outpost_captured")
+
+
 func _check_cooldown(rel_id: String, min_cd: float) -> bool:
 	if min_cd <= 0.0:
 		return true

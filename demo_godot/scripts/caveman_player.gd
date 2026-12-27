@@ -288,6 +288,7 @@ var bot_move: Vector2 = Vector2.ZERO
 var bot_sprint: bool = false
 
 var projectiles: Array[Node3D] = []
+var proj_scene_cache: Dictionary = {}
 
 
 func _clear_aim() -> void:
@@ -1070,13 +1071,14 @@ func _setup_combat_vfx_pools() -> void:
 	])
 	b_grad.offsets = PackedFloat32Array([0.0, 0.50, 1.0])
 
-	for i in range(4):
+	var is_web_fx: bool = OS.has_feature("web")
+	for i in range(2 if is_web_fx else 4):
 		var bp := CPUParticles3D.new()
 		bp.name = "BloodBurst_%d" % i
 		bp.top_level = true
 		bp.mesh = b_quad
-		bp.amount = 22
-		bp.lifetime = 0.52
+		bp.amount = 12 if is_web_fx else 24
+		bp.lifetime = 0.48 if is_web_fx else 0.52
 		bp.one_shot = true
 		bp.explosiveness = 0.92
 		bp.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
@@ -1115,7 +1117,7 @@ func _setup_combat_vfx_pools() -> void:
 	blood_decal_mat = StandardMaterial3D.new()
 	blood_decal_mat.albedo_texture = ImageTexture.create_from_image(d_img)
 	blood_decal_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	blood_decal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	blood_decal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if is_web_fx else BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	blood_decal_mat.roughness = 0.38
 	blood_decal_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	blood_decal_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
@@ -1146,12 +1148,12 @@ func _setup_combat_vfx_pools() -> void:
 	env_dirt_grad.colors = PackedColorArray([Color(0.68, 0.58, 0.44, 0.88), Color(0.52, 0.44, 0.34, 0.58), Color(0.42, 0.36, 0.28, 0.0)])
 	env_dirt_grad.offsets = PackedFloat32Array([0.0, 0.50, 1.0])
 
-	for i in range(3):
+	for i in range(2 if is_web_fx else 3):
 		var ep := CPUParticles3D.new()
 		ep.name = "EnvImpactFX_%d" % i
 		ep.top_level = true
 		ep.mesh = e_quad
-		ep.amount = 16
+		ep.amount = 10 if is_web_fx else 16
 		ep.lifetime = 0.42
 		ep.one_shot = true
 		ep.explosiveness = 0.94
@@ -1176,24 +1178,27 @@ func _spawn_blood_burst(hit_pos: Vector3, hit_norm: Vector3, heavy: bool = false
 		bp.global_position = hit_pos
 		var d: Vector3 = hit_norm.normalized() if hit_norm.length_squared() > 0.01 else Vector3.UP
 		bp.direction = (d + Vector3(0.0, 0.35, 0.0)).normalized()
-		bp.amount = 30 if heavy else 20
+		# Never mutate bp.amount on WebGL2 (avoids mid-combat CPUParticles3D buffer reallocation hitch!)
+		if not OS.has_feature("web"):
+			bp.amount = 30 if heavy else 20
 		bp.restart()
 		bp.emitting = true
 
 	# Paint a lingering irregular blood blotch on the ground below the wounded/killed mob!
-	# Exclude all mob/enemy bodies so the ray passes straight down to terrain/rock/floor!
+	# Only exclude nearby mobs within 5m of hit_pos (avoids scanning 270+ mobs across the 1km map on every hit!)
 	var space := get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.create(hit_pos + Vector3(0.0, 0.35, 0.0), hit_pos - Vector3(0.0, 5.5, 0.0))
 	var excl_rids: Array[RID] = [get_rid()]
 	for mn in get_tree().get_nodes_in_group("demo_mobs"):
+		if not (mn is Node3D) or (mn as Node3D).global_position.distance_squared_to(hit_pos) > 25.0:
+			continue
 		if mn is CollisionObject3D:
 			excl_rids.append((mn as CollisionObject3D).get_rid())
-		if mn is Node:
-			var mb := (mn as Node).get_node_or_null("MobBody")
-			if mb == null:
-				mb = (mn as Node).get_node_or_null("EnemyBody")
-			if mb is CollisionObject3D:
-				excl_rids.append((mb as CollisionObject3D).get_rid())
+		var mb := (mn as Node).get_node_or_null("MobBody")
+		if mb == null:
+			mb = (mn as Node).get_node_or_null("EnemyBody")
+		if mb is CollisionObject3D:
+			excl_rids.append((mb as CollisionObject3D).get_rid())
 	q.exclude = excl_rids
 	var ghit := space.intersect_ray(q)
 	if not ghit.is_empty() and blood_decal_mat != null:
@@ -1215,7 +1220,8 @@ func _spawn_blood_burst(hit_pos: Vector3, hit_norm: Vector3, heavy: bool = false
 		dec.global_position = gpos + gn * 0.03
 		dec.global_basis = Basis(x_ax, gn, z_ax).rotated(gn, randf_range(0.0, TAU))
 		blood_decals.append(dec)
-		if blood_decals.size() > 26:
+		var max_decals: int = 8 if OS.has_feature("web") else 26
+		if blood_decals.size() > max_decals:
 			var old_d: MeshInstance3D = blood_decals.pop_front()
 			if is_instance_valid(old_d):
 				old_d.queue_free()
@@ -2719,11 +2725,14 @@ func _launch_projectile(kind: int) -> void:
 			path = PEBBLE_PATH
 			scl = Vector3.ONE * 0.26
 			proj_name = "ThrownPebble"
-		if not ResourceLoader.exists(path):
-			return
-		var ps := load(path) as PackedScene
+		var ps: PackedScene = proj_scene_cache.get(path, null) as PackedScene
 		if ps == null:
-			return
+			if not ResourceLoader.exists(path):
+				return
+			ps = load(path) as PackedScene
+			if ps == null:
+				return
+			proj_scene_cache[path] = ps
 		proj = ps.instantiate() as Node3D
 		proj.name = proj_name
 		proj.scale = scl

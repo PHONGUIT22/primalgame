@@ -10,6 +10,12 @@ const SPEAR_GLB_PATH := "res://assets/weapons/weapon_stone_spear.glb"
 const GRAVITY := 18.0
 const GRAV_MULT := 0.52
 
+static var _cached_spear_ps: PackedScene = null
+static var _cached_flame_mesh: SphereMesh = null
+static var _cached_flame_mat: StandardMaterial3D = null
+static var _cached_spark_mesh: SphereMesh = null
+static var _cached_spark_mat: StandardMaterial3D = null
+
 var vel: Vector3 = Vector3.ZERO
 var damage: float = 18.0
 var shooter: Node3D = null
@@ -34,29 +40,31 @@ func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_sh
 	var is_boss_spear: bool = p_boss_style or shatter_on_impact
 	name = "BossWarSpear" if is_boss_spear else "EnemyThrownSpear"
 
-	if ResourceLoader.exists(SPEAR_GLB_PATH):
-		var ps := load(SPEAR_GLB_PATH) as PackedScene
-		if ps != null:
-			var mesh_inst := ps.instantiate() as Node3D
-			add_child(mesh_inst)
-			_apply_nearest_filter(mesh_inst)
-			if is_boss_spear or is_fire_spear:
-				mesh_inst.scale = Vector3.ONE * (1.14 if is_boss_spear else 1.08)
-				_apply_warlord_spear_tint(mesh_inst)
-			if is_fire_spear:
-				var f_out := MeshInstance3D.new()
-				var fm := SphereMesh.new()
-				fm.radius = 0.14
-				fm.height = 0.34
-				fm.radial_segments = 6
-				fm.rings = 4
-				f_out.mesh = fm
-				var fmat := StandardMaterial3D.new()
-				fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-				fmat.albedo_color = Color(1.0, 0.56, 0.12)
-				f_out.material_override = fmat
-				f_out.position = Vector3(0.0, 1.05, 0.0)
-				add_child(f_out)
+	if _cached_spear_ps == null and ResourceLoader.exists(SPEAR_GLB_PATH):
+		_cached_spear_ps = load(SPEAR_GLB_PATH) as PackedScene
+	if _cached_spear_ps != null:
+		var mesh_inst := _cached_spear_ps.instantiate() as Node3D
+		add_child(mesh_inst)
+		_apply_nearest_filter(mesh_inst)
+		if is_boss_spear or is_fire_spear:
+			mesh_inst.scale = Vector3.ONE * (1.14 if is_boss_spear else 1.08)
+			_apply_warlord_spear_tint(mesh_inst)
+		if is_fire_spear:
+			if _cached_flame_mesh == null:
+				_cached_flame_mesh = SphereMesh.new()
+				_cached_flame_mesh.radius = 0.14
+				_cached_flame_mesh.height = 0.34
+				_cached_flame_mesh.radial_segments = 6
+				_cached_flame_mesh.rings = 4
+			if _cached_flame_mat == null:
+				_cached_flame_mat = StandardMaterial3D.new()
+				_cached_flame_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				_cached_flame_mat.albedo_color = Color(1.0, 0.56, 0.12)
+			var f_out := MeshInstance3D.new()
+			f_out.mesh = _cached_flame_mesh
+			f_out.material_override = _cached_flame_mat
+			f_out.position = Vector3(0.0, 1.05, 0.0)
+			add_child(f_out)
 
 	global_position = origin
 	exclude_rids.clear()
@@ -207,17 +215,19 @@ func _physics_process(delta: float) -> void:
 			player_ref.call("_spawn_env_impact_fx", hpos, hnorm, col)
 		if is_fire_spear:
 			AudioManager.play_sfx_3d("ui/ui_campfire_light", hpos, -4.0, 0.14, 34.0, 0.14)
+			if _cached_spark_mesh == null:
+				_cached_spark_mesh = SphereMesh.new()
+				_cached_spark_mesh.radius = 0.28
+				_cached_spark_mesh.height = 0.36
+				_cached_spark_mesh.radial_segments = 6
+				_cached_spark_mesh.rings = 4
+			if _cached_spark_mat == null:
+				_cached_spark_mat = StandardMaterial3D.new()
+				_cached_spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				_cached_spark_mat.albedo_color = Color(1.0, 0.62, 0.14)
 			var spark := MeshInstance3D.new()
-			var sm := SphereMesh.new()
-			sm.radius = 0.28
-			sm.height = 0.36
-			sm.radial_segments = 6
-			sm.rings = 4
-			spark.mesh = sm
-			var smat := StandardMaterial3D.new()
-			smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			smat.albedo_color = Color(1.0, 0.62, 0.14)
-			spark.material_override = smat
+			spark.mesh = _cached_spark_mesh
+			spark.material_override = _cached_spark_mat
 			get_parent().add_child(spark)
 			spark.global_position = hpos + hnorm * 0.12
 			var tw := spark.create_tween()
