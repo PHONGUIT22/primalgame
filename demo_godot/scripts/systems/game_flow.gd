@@ -50,6 +50,60 @@ var hunt_hint_timer: float = 0.0
 
 # Phase 1+2 Progression: Tribal Totems, Kravn Ice Wards & Run Stats
 const KRAVN_TOTAL_WARDS := 4
+const WARLORD_STRONGHOLDS := {
+	"foothill_sw": {
+		"archetype": "beastmaster",
+		"title": "ZUG — WILD HOUND KEEPER",
+		"short_name": "ZUG",
+		"region": "WEST FOREST",
+		"weapon_kind": 0,
+		"enemy_class": "warrior",
+		"visual_scale": 1.18,
+		"max_hp": 700.0,
+		"buff_id": "warlord_zug",
+		"buff_desc": "+25 HP PER MEAT EATEN",
+		"kill_toast": "ZUG DEFEATED — NO MORE 5AM HOUND WALKS! · +2 TOTEM PTS · +25 MEAT HEAL",
+	},
+	"foothill_se_canyon": {
+		"archetype": "pyromancer",
+		"title": "GRUG — 5AM HUT ARSONIST",
+		"short_name": "GRUG",
+		"region": "EAST REDROCK",
+		"weapon_kind": 0,
+		"enemy_class": "warrior",
+		"visual_scale": 1.20,
+		"max_hp": 800.0,
+		"buff_id": "warlord_grug",
+		"buff_desc": "FIRE SPEAR DURATION 2X (90S)",
+		"kill_toast": "GRUG EXTINGUISHED — SLEEP IN PEACE! · +2 TOTEM PTS · FIRE SPEAR 2X",
+	},
+	"central_island": {
+		"archetype": "horn_chieftain",
+		"title": "BORK — TRIBAL TIMEKEEPER",
+		"short_name": "BORK",
+		"region": "KARGOR LAKE",
+		"weapon_kind": 2,
+		"enemy_class": "tanker",
+		"visual_scale": 1.26,
+		"max_hp": 900.0,
+		"buff_id": "warlord_bork",
+		"buff_desc": "+20 PERMANENT MAX HP",
+		"kill_toast": "BORK CLOCKED OUT FOREVER! · +2 TOTEM PTS · +20 MAX HP",
+	},
+	"foothill_north_chief": {
+		"archetype": "shield_breaker",
+		"title": "KRAG — ICE CRUSHER CAPTAIN",
+		"short_name": "KRAG",
+		"region": "NORTH GLACIER",
+		"weapon_kind": 2,
+		"enemy_class": "tanker",
+		"visual_scale": 1.34,
+		"max_hp": 1100.0,
+		"buff_id": "warlord_krag",
+		"buff_desc": "+25% MELEE & ARMOR-BREAK DMG",
+		"kill_toast": "KRAG SHATTERED — ICE WARD CRACKED! · +2 TOTEM PTS · +25% MELEE DMG",
+	},
+}
 const TOTEM_PERKS := {
 	"shadow_1": {"branch": "SHADOW SLACKER", "name": "SILENT FEET",     "tier": 1, "cost": 1, "req": "",         "desc": "• -55% footstep noise\n• +30% crouch speed\n• +25% night damage"},
 	"shadow_2": {"branch": "SHADOW SLACKER", "name": "CHAIN TAKEDOWN",  "tier": 2, "cost": 2, "req": "shadow_1", "desc": "• Takedown auto-throws\n  a lethal knife at a 2nd\n  enemy within 10m"},
@@ -60,6 +114,8 @@ const TOTEM_PERKS := {
 }
 var totem_points: int = 0
 var unlocked_perks: Dictionary = {}
+var defeated_warlords: Dictionary = {}
+var unlocked_warlord_buffs: Dictionary = {}
 var ghost_clears_count: int = 0
 var power_naps_count: int = 0
 var elder_kills_count: int = 0
@@ -773,6 +829,7 @@ func _on_summary_title_menu() -> void:
 func reset_all_outposts() -> void:
 	close_run_summary()
 	outpost_reset_count += 1
+	defeated_warlords.clear()
 	var hp_mult: float = 1.0 + 0.20 * float(outpost_reset_count)
 	for op in outposts:
 		if is_instance_valid(op) and op.has_method("force_reset_for_replay"):
@@ -957,10 +1014,8 @@ func unlock_perk(perk_id: String) -> bool:
 	var spec: Dictionary = TOTEM_PERKS[perk_id]
 	totem_points = maxi(0, totem_points - int(spec["cost"]))
 	unlocked_perks[perk_id] = true
-	if perk_id == "brute_1" and player != null:
-		var new_max: float = maxf(float(player.get("player_max_hp")), 140.0)
-		player.set("player_max_hp", new_max)
-		player.set("player_hp", minf(new_max, float(player.get("player_hp")) + 40.0))
+	if perk_id == "brute_1":
+		sync_player_max_hp(true, 40.0)
 	AudioManager.play_sfx_2d("ui/ui_craft", 0.0, 0.05, 0.12)
 	if main != null and main.has_method("show_toast"):
 		main.call("show_toast", "TOTEM UNLOCKED · %s" % String(spec["name"]), Color(0.68, 0.98, 0.62))
@@ -1007,7 +1062,7 @@ func _refresh_totem_ui() -> void:
 		totem_pts_label.text = "TOTEM POINTS: %d   ·   GHOST CLEARS: %d" % [totem_points, ghost_clears_count]
 	if totem_wards_label != null:
 		var wards_left: int = get_kravn_wards_remaining()
-		totem_wards_label.text = ("KRAVN ICE WARDS: %d/%d" % [wards_left, KRAVN_TOTAL_WARDS]) if wards_left > 0 else "KRAVN ICE WARDS: ALL BROKEN"
+		totem_wards_label.text = ("KRAVN ICE WARDS: %d/%d · SLAY 4 WARLORD CAPTAINS" % [wards_left, KRAVN_TOTAL_WARDS]) if wards_left > 0 else "KRAVN ICE WARDS: ALL 4 BROKEN"
 		totem_wards_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0) if wards_left > 0 else Color(0.56, 1.0, 0.64))
 	for pid in totem_btn_map.keys():
 		var row: Dictionary = totem_btn_map[pid]
@@ -1041,6 +1096,46 @@ func _refresh_totem_ui() -> void:
 			sb.border_color = Color(0.30, 0.26, 0.22, 0.72)
 
 
+func is_warlord_stronghold(outpost_id: String) -> bool:
+	return WARLORD_STRONGHOLDS.has(outpost_id)
+
+
+func get_warlord_spec(outpost_id: String) -> Dictionary:
+	return WARLORD_STRONGHOLDS.get(outpost_id, {})
+
+
+func is_warlord_defeated(outpost_id: String) -> bool:
+	return bool(defeated_warlords.get(outpost_id, false))
+
+
+func has_warlord_buff(buff_id: String) -> bool:
+	return bool(unlocked_warlord_buffs.get(buff_id, false))
+
+
+func sync_player_max_hp(heal_delta: bool = false, bonus_heal: float = 0.0) -> void:
+	if player == null:
+		return
+	var target_max: float = 100.0
+	if has_perk("brute_1"):
+		target_max += 40.0
+	if has_warlord_buff("warlord_bork"):
+		target_max += 20.0
+	var old_max: float = float(player.get("player_max_hp"))
+	player.set("player_max_hp", target_max)
+	if heal_delta:
+		var cur_hp: float = float(player.get("player_hp"))
+		var add_hp: float = bonus_heal if bonus_heal > 0.0 else maxf(0.0, target_max - old_max)
+		player.set("player_hp", minf(target_max, cur_hp + add_hp))
+
+
+func get_warlords_defeated_count() -> int:
+	var n: int = 0
+	for wid in WARLORD_STRONGHOLDS.keys():
+		if bool(defeated_warlords.get(wid, false)):
+			n += 1
+	return n
+
+
 func get_captured_non_citadel_count() -> int:
 	var n: int = 0
 	for op in outposts:
@@ -1055,7 +1150,34 @@ func get_captured_non_citadel_count() -> int:
 
 
 func get_kravn_wards_remaining() -> int:
-	return maxi(0, KRAVN_TOTAL_WARDS - get_captured_non_citadel_count())
+	return maxi(0, KRAVN_TOTAL_WARDS - get_warlords_defeated_count())
+
+
+func notify_warlord_defeated(outpost_id: String, silent: bool = false) -> void:
+	if not WARLORD_STRONGHOLDS.has(outpost_id):
+		return
+	var already_this_wave: bool = bool(defeated_warlords.get(outpost_id, false))
+	defeated_warlords[outpost_id] = true
+	var spec: Dictionary = WARLORD_STRONGHOLDS[outpost_id]
+	var bid: String = String(spec.get("buff_id", ""))
+	var newly_unlocked_buff: bool = false
+	if bid != "" and not bool(unlocked_warlord_buffs.get(bid, false)):
+		unlocked_warlord_buffs[bid] = true
+		newly_unlocked_buff = true
+	if bid == "warlord_bork":
+		sync_player_max_hp(not silent and newly_unlocked_buff, 20.0)
+	if not silent and not already_this_wave:
+		totem_points += 2
+		AudioManager.play_music_stinger("music/mus_outpost_captured", -1.5)
+		var rem: int = get_kravn_wards_remaining()
+		var broken_n: int = KRAVN_TOTAL_WARDS - rem
+		if main != null and main.has_method("show_toast"):
+			if rem == 0:
+				main.call("show_toast", "ALL 4 ICE WARDS BROKEN (%s FALLEN) — KRAVN IS VULNERABLE! · +2 TOTEM PTS" % String(spec.get("short_name", "WARLORD")), Color(0.54, 1.0, 0.72))
+			else:
+				main.call("show_toast", "%s · WARD %d/%d BROKEN" % [String(spec.get("kill_toast", "WARLORD DEFEATED!")), broken_n, KRAVN_TOTAL_WARDS], Color(0.62, 0.94, 1.0))
+	_refresh_totem_ui()
+	_update_objective_hud()
 
 
 func notify_outpost_captured(outpost: Node, silent: bool = false) -> void:
@@ -1076,21 +1198,15 @@ func notify_outpost_captured(outpost: Node, silent: bool = false) -> void:
 		active_checkpoint_name = cp_name
 		if player != null:
 			player.set("spawn_point", active_checkpoint_pos)
+	var oid_n: String = String(outpost.get("outpost_id"))
+	if is_warlord_stronghold(oid_n):
+		notify_warlord_defeated(oid_n, silent)
 	if not silent:
 		var ghost_clear: bool = not bool(outpost.get("was_alerted_before_clear"))
 		var pts: int = 2 if ghost_clear else 1
 		if ghost_clear:
 			ghost_clears_count += 1
 		totem_points += pts
-		var oid_n: String = String(outpost.get("outpost_id"))
-		if oid_n != "glacier_canyon" and oid_n != "ice_cave_citadel":
-			var cap_n: int = get_captured_non_citadel_count()
-			if cap_n <= KRAVN_TOTAL_WARDS and main != null and main.has_method("show_toast"):
-				var rem: int = maxi(0, KRAVN_TOTAL_WARDS - cap_n)
-				if rem > 0:
-					main.call("show_toast", "KRAVN'S ICE WARD SHATTERED (%d/%d) · +%d TOTEM PT" % [cap_n, KRAVN_TOTAL_WARDS, pts], Color(0.62, 0.94, 1.0))
-				else:
-					main.call("show_toast", "ALL 4 ICE WARDS BROKEN — KRAVN IS VULNERABLE! · +%d TOTEM PT" % pts, Color(0.56, 1.0, 0.68))
 	outpost_captured.emit(outpost)
 
 

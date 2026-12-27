@@ -1207,6 +1207,7 @@ func _load_oros_map() -> void:
 			terrain_mi = _find_terrain_mesh(base_inst)
 			base_terrain_mi = terrain_mi
 			if terrain_mi != null:
+				_sculpt_sw_stronghold_approach(terrain_mi)
 				terrain_mi.create_trimesh_collision()
 				_tag_terrain_ground_layer(terrain_mi)
 				_bake_terrain_height_grid(terrain_mi)
@@ -1579,6 +1580,13 @@ func _build_map_prop_collisions(map_root: Node3D) -> void:
 			if "Loot_" in mname:
 				_register_existing_loot_node(mi)
 			continue
+
+		# Clear trees/rocks/boulders buried or obstructing the sculpted SW Foothill Stronghold approach trails!
+		if not ("Cave_" in mname or "_Hut_" in mname or "_Tent_" in mname or "Campfire" in mname or "Pyre" in mname):
+			var sw_chk_pos: Vector3 = mi.global_transform * mi.mesh.get_aabb().get_center()
+			if _is_in_sw_stronghold_ramp(sw_chk_pos):
+				mi.visible = false
+				continue
 
 		# Exact trimesh collision for hollow walkable structures AND all boulders/rocks
 		# (eliminates BoxShape3D sinking knee-deep into rocks & floating box corners on tilted stones!).
@@ -2081,6 +2089,148 @@ func _ground_height_at(x: float, z: float, fallback_y: float = 28.0) -> float:
 	if not hit.is_empty():
 		return (hit["position"] as Vector3).y
 	return fallback_y
+
+
+func _eval_sw_ramp_blend(wx: float, wz: float) -> Vector2:
+	# Returns Vector2(blend_weight_0_to_1, target_y) for the sculpted walkable approach to SW Foothill Stronghold!
+	if wx < -338.0 or wx > -182.0 or wz < 172.0 or wz > 318.0:
+		return Vector2.ZERO
+	const SW_C := Vector2(-305.02, 285.07)
+	var p2 := Vector2(wx, wz)
+	if p2.distance_squared_to(SW_C) <= (13.5 * 13.5):
+		return Vector2.ZERO
+
+	# 3 wide overlapping mountain trails merged smoothly by weighted average (zero seams/creases!)
+	# Max slope ~28-33 deg across the entire N -> NE -> E valley approach!
+	var trails := [
+		[Vector2(-296.0, 273.0), Vector2(-258.0, 200.0), 61.7, 15.2, 12.0, 20.0],
+		[Vector2(-294.5, 274.5), Vector2(-240.0, 218.0), 61.7, 11.5, 11.0, 18.0],
+		[Vector2(-290.5, 283.0), Vector2(-216.0, 270.0), 61.7, 19.0, 12.0, 20.0],
+	]
+	var max_w: float = 0.0
+	var sum_w: float = 0.0
+	var sum_wy: float = 0.0
+	for tr in trails:
+		var a: Vector2 = tr[0]
+		var b: Vector2 = tr[1]
+		var ya: float = float(tr[2])
+		var yb: float = float(tr[3])
+		var core_w: float = float(tr[4])
+		var feath_w: float = float(tr[5])
+		var ab: Vector2 = b - a
+		var ab_len2: float = ab.length_squared()
+		if ab_len2 < 0.001:
+			continue
+		var t_raw: float = (p2 - a).dot(ab) / ab_len2
+		if t_raw < -0.18 or t_raw > 1.15:
+			continue
+		var t: float = clampf(t_raw, 0.0, 1.0)
+		var closest: Vector2 = a + ab * t
+		var dist: float = p2.distance_to(closest)
+		if dist >= core_w + feath_w:
+			continue
+		var w_lat: float = 1.0
+		if dist > core_w:
+			var u: float = clampf((dist - core_w) / feath_w, 0.0, 1.0)
+			w_lat = 0.5 * (1.0 + cos(u * PI))
+		var w_end: float = 1.0
+		if t_raw < 0.0:
+			w_end = clampf(1.0 + t_raw / 0.18, 0.0, 1.0)
+		elif t_raw > 1.0:
+			w_end = clampf(1.0 - (t_raw - 1.0) / 0.15, 0.0, 1.0)
+		elif t > 0.88:
+			w_end = clampf(1.0 - (t - 0.88) / 0.12 * 0.45, 0.55, 1.0)
+		var w: float = w_lat * w_end
+		if w > 0.001:
+			max_w = maxf(max_w, w)
+			sum_w += w
+			sum_wy += w * lerpf(ya, yb, t)
+	if sum_w <= 0.001:
+		return Vector2.ZERO
+	return Vector2(max_w, sum_wy / sum_w)
+
+
+func _is_in_sw_stronghold_ramp(pos: Vector3) -> bool:
+	var res: Vector2 = _eval_sw_ramp_blend(pos.x, pos.z)
+	return res.x >= 0.42
+
+
+func _sculpt_sw_stronghold_approach(terrain_mi: MeshInstance3D) -> void:
+	if terrain_mi == null or terrain_mi.mesh == null:
+		return
+	var orig_mesh: Mesh = terrain_mi.mesh
+	var scount: int = orig_mesh.get_surface_count()
+	if scount <= 0:
+		return
+	var gxform: Transform3D = terrain_mi.global_transform
+	var inv_gxform: Transform3D = gxform.affine_inverse()
+	var new_mesh := ArrayMesh.new()
+	var total_mod: int = 0
+
+	for si in range(scount):
+		var arrays: Array = orig_mesh.surface_get_arrays(si)
+		if arrays.is_empty():
+			continue
+		var verts: PackedVector3Array = (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).duplicate()
+		var norms: PackedVector3Array = (arrays[Mesh.ARRAY_NORMAL] as PackedVector3Array).duplicate() if arrays[Mesh.ARRAY_NORMAL] != null else PackedVector3Array()
+		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX] if arrays[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+		var mod_flags := PackedByteArray()
+		mod_flags.resize(verts.size())
+		mod_flags.fill(0)
+
+		for i in range(verts.size()):
+			var wp: Vector3 = gxform * verts[i]
+			var blend: Vector2 = _eval_sw_ramp_blend(wp.x, wp.z)
+			if blend.x > 0.001:
+				wp.y = lerpf(wp.y, blend.y, blend.x)
+				verts[i] = inv_gxform * wp
+				mod_flags[i] = 1
+				total_mod += 1
+
+		# Recompute smooth vertex normals only for vertices touched by the sculpted ramp!
+		if norms.size() == verts.size() and indices.size() >= 3:
+			var acc_n: Dictionary = {}
+			var ti: int = 0
+			while ti + 2 < indices.size():
+				var ia: int = indices[ti]
+				var ib: int = indices[ti + 1]
+				var ic: int = indices[ti + 2]
+				ti += 3
+				if mod_flags[ia] == 1 or mod_flags[ib] == 1 or mod_flags[ic] == 1:
+					var fn: Vector3 = (verts[ic] - verts[ia]).cross(verts[ib] - verts[ia])
+					if fn.length_squared() > 0.0000001:
+						fn = fn.normalized()
+						if fn.y < 0.0:
+							fn = -fn
+						if mod_flags[ia] == 1:
+							acc_n[ia] = (acc_n.get(ia, Vector3.ZERO) as Vector3) + fn
+						if mod_flags[ib] == 1:
+							acc_n[ib] = (acc_n.get(ib, Vector3.ZERO) as Vector3) + fn
+						if mod_flags[ic] == 1:
+							acc_n[ic] = (acc_n.get(ic, Vector3.ZERO) as Vector3) + fn
+			for k in acc_n.keys():
+				var nv: Vector3 = acc_n[k]
+				if nv.length_squared() > 0.0001:
+					norms[int(k)] = nv.normalized()
+
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		if norms.size() == verts.size():
+			arrays[Mesh.ARRAY_NORMAL] = norms
+		var prim: Mesh.PrimitiveType = (orig_mesh as ArrayMesh).surface_get_primitive_type(si) if (orig_mesh is ArrayMesh) else Mesh.PRIMITIVE_TRIANGLES
+		new_mesh.add_surface_from_arrays(prim, arrays)
+		var smat: Material = orig_mesh.surface_get_material(si)
+		if smat != null:
+			new_mesh.surface_set_material(si, smat)
+		var ov_mat: Material = terrain_mi.get_surface_override_material(si)
+		if ov_mat != null:
+			new_mesh.surface_set_material(si, ov_mat)
+
+	terrain_mi.mesh = new_mesh
+	for si in range(scount):
+		var ov_m: Material = terrain_mi.get_surface_override_material(si)
+		if ov_m != null:
+			terrain_mi.set_surface_override_material(si, ov_m)
+	print("SCULPTED SW FOOTHILL STRONGHOLD APPROACH: modified_verts=", total_mod)
 
 
 func _bake_terrain_height_grid(terrain_mi: MeshInstance3D) -> void:
@@ -3061,7 +3211,47 @@ func _init_gameplay_systems() -> void:
 			fspec[10],
 		])
 	for co in camp_outposts:
+		var cid: String = String(co[0])
 		var cpos: Vector3 = co[3]
+		var squad_arr: Array = _make_camp_squad(Vector2(cpos.x, cpos.z), cpos.y, int(co[5]), int(co[6]), int(co[7]), float(co[8]))
+		# Inject the 4 Ice Ward Warlord Lieutenants at their 4 Regional Strongholds (100% reused Club & Stone Spear!)
+		if game_flow != null and game_flow.has_method("is_warlord_stronghold") and bool(game_flow.call("is_warlord_stronghold", cid)):
+			var wspec: Dictionary = game_flow.call("get_warlord_spec", cid)
+			var w_cls: String = String(wspec.get("enemy_class", "warrior"))
+			var w_kind: int = int(wspec.get("weapon_kind", 0))
+			var w_arch: String = String(wspec.get("archetype", ""))
+			var cpt_pos2 := Vector2(cpos.x + 3.4, cpos.z - 2.6)
+			var cpt_patrol: Array = [
+				cpt_pos2,
+				Vector2(cpos.x - 3.6, cpos.z + 2.8),
+			]
+			squad_arr.append({
+				"enemy_class": w_cls,
+				"weapon_kind": w_kind,
+				"display_name": String(wspec.get("title", "Krok Warlord Captain")),
+				"boss_title": String(wspec.get("title", "KROK WARLORD CAPTAIN")),
+				"model_path": "res://assets/characters/enemy_tanker_animated.glb" if w_cls == "tanker" else "res://assets/characters/enemy_warrior_animated.glb",
+				"weapon_path": "res://assets/weapons/weapon_heavy_club.glb" if w_kind == 2 else "res://assets/weapons/weapon_stone_spear.glb",
+				"visual_scale": float(wspec.get("visual_scale", 1.24)),
+				"max_hp": float(wspec.get("max_hp", 420.0)),
+				"is_elite_tanker": (w_arch == "shield_breaker"),
+				"is_outpost_boss": true,
+				"captain_archetype": w_arch,
+				"captain_region": String(wspec.get("region", "")),
+				"pos": cpt_pos2,
+				"ref_y": cpos.y,
+				"yaw_deg": 25.0,
+				"patrol": cpt_patrol,
+			})
+			# Zug's Beastmaster Stronghold: 2 Guard War Hounds (allied to Krok, never fight Zug's camp!)
+			if w_arch == "beastmaster":
+				var hound_rng := RandomNumberGenerator.new()
+				hound_rng.seed = 40771
+				for h_off in [Vector2(10.5, -7.5), Vector2(-9.5, 8.0)]:
+					var hp2 := Vector2(cpos.x + (h_off as Vector2).x, cpos.z + (h_off as Vector2).y)
+					var h_inst := _spawn_single_mob("res://assets/mobs/mob_mountain_lion.glb", hp2, hound_rng.randf_range(0.0, 360.0), "Zug's War Hound", 240.0, 2, "lion", "predator", hound_rng, false)
+					if h_inst != null:
+						h_inst.set_meta("krok_ally", true)
 		var op := Node.new()
 		op.set_script(OutpostControllerScript)
 		add_child(op)
@@ -3070,7 +3260,7 @@ func _init_gameplay_systems() -> void:
 			"main": self,
 			"player": player,
 			"game_flow": game_flow,
-			"outpost_id": String(co[0]),
+			"outpost_id": cid,
 			"zone_id": "",
 			"display_name": String(co[1]),
 			"campfire_name": String(co[2]),
@@ -3079,7 +3269,7 @@ func _init_gameplay_systems() -> void:
 			"campfire_pos": cpos,
 			"checkpoint_pos": Vector3(cp_clear.x, cp_clear.y + 0.12, cp_clear.z),
 			"rewards": co[9],
-			"squad": _make_camp_squad(Vector2(cpos.x, cpos.z), cpos.y, int(co[5]), int(co[6]), int(co[7]), float(co[8])),
+			"squad": squad_arr,
 		})
 	_spawn_roaming_udam_patrols()
 	_spawn_cave_guards()

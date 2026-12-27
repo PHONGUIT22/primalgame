@@ -28,7 +28,11 @@ var title_fade_rect: ColorRect = null
 var main_box: VBoxContainer = null
 var options_box: VBoxContainer = null
 var mode_box: VBoxContainer = null
+var web_demo_box: VBoxContainer = null
 var in_mode_select: bool = false
+var in_web_demo_notice: bool = false
+var web_demo_notice_seen: bool = false
+var force_web_demo_notice: bool = false
 var title_lbl: Label = null
 var subtitle_lbl: Label = null
 var records_lbl: Label = null
@@ -323,6 +327,38 @@ void fragment() {
 	var btn_back := _make_menu_button("BACK", _on_options_back_pressed, 24)
 	options_box.add_child(btn_back)
 
+	# --- WEBGL-ONLY PRE-MENU DEMO NOTICE ---
+	web_demo_box = VBoxContainer.new()
+	web_demo_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	web_demo_box.add_theme_constant_override("separation", 16)
+	web_demo_box.visible = false
+	center_vb.add_child(web_demo_box)
+
+	var wd_hdr := Label.new()
+	wd_hdr.text = "WEB DEMO VERSION"
+	wd_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(wd_hdr, 26, Color(1.0, 0.86, 0.36), 5)
+	web_demo_box.add_child(wd_hdr)
+
+	var wd_body := Label.new()
+	wd_body.text = "This Web version is a demo.\nPlease download the PC version for the best experience."
+	wd_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(wd_body, 20, Color(0.96, 0.92, 0.84), 4)
+	web_demo_box.add_child(wd_body)
+
+	var wd_sub := Label.new()
+	wd_sub.text = "(Full Graphics · Higher FPS · Instant Loading on Desktop)"
+	wd_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(wd_sub, 14, Color(0.76, 0.72, 0.64), 3)
+	web_demo_box.add_child(wd_sub)
+
+	var wd_sp := Control.new()
+	wd_sp.custom_minimum_size = Vector2(0, 10)
+	web_demo_box.add_child(wd_sp)
+
+	var btn_wd_ok := _make_menu_button("CONTINUE TO MENU", _on_web_demo_continue_pressed, 24)
+	web_demo_box.add_child(btn_wd_ok)
+
 	# Status feedback line (e.g. "GAME SAVED")
 	status_lbl = Label.new()
 	status_lbl.text = ""
@@ -346,14 +382,19 @@ func open_menu(title_mode: bool = false) -> void:
 	in_mode_select = false
 	status_lbl.text = ""
 
+	var show_web_notice: bool = title_mode and (OS.has_feature("web") or force_web_demo_notice) and (not web_demo_notice_seen)
+	in_web_demo_notice = show_web_notice
+
 	if root_ctrl != null:
 		root_ctrl.visible = true
 	if main_box != null:
-		main_box.visible = true
+		main_box.visible = not show_web_notice
 	if options_box != null:
 		options_box.visible = false
 	if mode_box != null:
 		mode_box.visible = false
+	if web_demo_box != null:
+		web_demo_box.visible = show_web_notice
 	if hud_canvas != null:
 		hud_canvas.visible = false
 
@@ -395,7 +436,7 @@ func open_menu(title_mode: bool = false) -> void:
 	_sync_option_sliders()
 
 	if dim_mat != null:
-		dim_mat.set_shader_parameter("overlay_strength", 0.0 if title_mode else 1.0)
+		dim_mat.set_shader_parameter("overlay_strength", 0.84 if in_web_demo_notice else (0.0 if title_mode else 1.0))
 	if title_mode:
 		_start_title_flythrough()
 	else:
@@ -622,6 +663,10 @@ func _input(event: InputEvent) -> void:
 		var ed: Variant = main.get("ending_director")
 		if ed is Node and bool(ed.call("is_playing")):
 			return
+	if is_open and in_web_demo_notice and event.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_ESCAPE]:
+		_on_web_demo_continue_pressed()
+		get_viewport().set_input_as_handled()
+		return
 	if event.keycode != KEY_ESCAPE:
 		return
 
@@ -661,6 +706,17 @@ func _input(event: InputEvent) -> void:
 # ==============================================================================
 # BUTTON HANDLERS
 # ==============================================================================
+
+func _on_web_demo_continue_pressed() -> void:
+	web_demo_notice_seen = true
+	in_web_demo_notice = false
+	if web_demo_box != null:
+		web_demo_box.visible = false
+	if main_box != null:
+		main_box.visible = true
+	if dim_mat != null:
+		dim_mat.set_shader_parameter("overlay_strength", 0.0 if is_title_mode else 1.0)
+
 
 func _on_continue_pressed() -> void:
 	if is_title_mode:
@@ -802,6 +858,8 @@ func save_game() -> bool:
 			"captured_outpost_ids": captured_ids,
 			"totem_points": int(game_flow.get("totem_points")),
 			"unlocked_perks": (game_flow.get("unlocked_perks") as Dictionary).duplicate(),
+			"defeated_warlords": (game_flow.get("defeated_warlords") as Dictionary).duplicate(),
+			"unlocked_warlord_buffs": (game_flow.get("unlocked_warlord_buffs") as Dictionary).duplicate(),
 			"ghost_clears_count": int(game_flow.get("ghost_clears_count")),
 			"power_naps_count": int(game_flow.get("power_naps_count")),
 			"elder_kills_count": int(game_flow.get("elder_kills_count")),
@@ -878,6 +936,12 @@ func load_game() -> bool:
 		game_flow.set("unlocked_perks", (saved_perks as Dictionary).duplicate())
 	else:
 		game_flow.set("unlocked_perks", {})
+	var saved_dw: Variant = w.get("defeated_warlords", {})
+	game_flow.set("defeated_warlords", (saved_dw as Dictionary).duplicate() if saved_dw is Dictionary else {})
+	var saved_wb: Variant = w.get("unlocked_warlord_buffs", {})
+	game_flow.set("unlocked_warlord_buffs", (saved_wb as Dictionary).duplicate() if saved_wb is Dictionary else {})
+	if game_flow.has_method("sync_player_max_hp"):
+		game_flow.call("sync_player_max_hp", false)
 	if is_hostile:
 		var cguards: Variant = game_flow.get("cave_guards")
 		if cguards is Array:

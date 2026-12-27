@@ -287,6 +287,9 @@ func _collect_map_markers() -> Array[Dictionary]:
 					cpos = op.get("center_pos")
 				var ost: int = int(op.get("state"))
 				var is_boss_site: bool = (oid == "glacier_canyon")
+				var is_warlord_site: bool = (game_flow != null and game_flow.has_method("is_warlord_stronghold") and bool(game_flow.call("is_warlord_stronghold", oid)))
+				var warlord_spec: Dictionary = game_flow.call("get_warlord_spec", oid) if is_warlord_site else {}
+				var ward_broken: bool = (game_flow != null and game_flow.has_method("is_warlord_defeated") and bool(game_flow.call("is_warlord_defeated", oid))) if is_warlord_site else false
 				markers.append({
 					"id": oid,
 					"name": oname,
@@ -295,6 +298,9 @@ func _collect_map_markers() -> Array[Dictionary]:
 					"state": ost,
 					"outpost": op,
 					"is_boss_site": is_boss_site,
+					"is_warlord_site": is_warlord_site,
+					"warlord_spec": warlord_spec,
+					"ward_broken": ward_broken,
 				})
 	return markers
 
@@ -526,6 +532,8 @@ func _draw_full_map() -> void:
 		var kind: String = String(mk["kind"])
 		var ost: int = int(mk["state"])
 		var is_boss_site: bool = bool(mk["is_boss_site"])
+		var is_warlord_site: bool = bool(mk.get("is_warlord_site", false))
+		var ward_broken: bool = bool(mk.get("ward_broken", false))
 		var is_sel: bool = (active_id != "" and String(mk["id"]) == active_id)
 		var is_hov: bool = (hover_id != "" and String(mk["id"]) == hover_id)
 
@@ -558,6 +566,26 @@ func _draw_full_map() -> void:
 					hide_perm_lbl = true
 			if not hide_perm_lbl:
 				_draw_text_shadow(map_canvas, pt + Vector2(18.0, 5.0), "ICE CAVE CITADEL", 12, Color(1.0, 0.84, 0.46, 0.96))
+		elif is_warlord_site:
+			# Distinct Crowned Warlord Stronghold marker for the 4 Kravn Ice Ward Captains!
+			var wp: float = 0.5 + 0.5 * sin(anim_t * 4.4)
+			var w_sc: float = 1.18 if (is_hov or is_sel) else 1.02
+			var crown_c: Color = Color(0.28, 0.82, 0.64, 1.0) if (ost == 3 or ward_broken) else Color(1.0, 0.78, 0.24, 1.0)
+			var body_c: Color = Color(0.18, 0.58, 0.48, 0.98) if (ost == 3) else (Color(0.94, 0.72, 0.16, 0.98) if ost == 2 else Color(0.84, 0.16, 0.14, 0.98))
+			var gem_c: Color = Color(0.54, 1.0, 0.78, 1.0) if ward_broken else Color(0.46, 0.92, 1.0, 1.0)
+			if not ward_broken:
+				map_canvas.draw_circle(pt, 13.0 + wp * 2.2, Color(0.36, 0.84, 1.0, 0.18 + 0.10 * wp))
+			_draw_stronghold_crown(pt, w_sc, body_c, crown_c, gem_c)
+			var hide_w_lbl: bool = false
+			if not hovered_marker.is_empty():
+				var hpt_w: Vector2 = _world_to_map_px(hovered_marker["pos"], map_rect_px)
+				if hpt_w.distance_to(pt) < 135.0:
+					hide_w_lbl = true
+			if not hide_w_lbl:
+				var wspec_l: Dictionary = mk.get("warlord_spec", {})
+				var sname: String = String(wspec_l.get("short_name", "WARLORD"))
+				var lbl_c: Color = Color(0.62, 0.94, 0.82, 0.90) if ward_broken else Color(1.0, 0.86, 0.42, 0.96)
+				_draw_text_shadow(map_canvas, pt + Vector2(13.0, 4.0), sname, 11, lbl_c)
 		else:
 			var r_ic: float = 7.4 if (is_hov or is_sel) else 6.4
 			map_canvas.draw_circle(pt, r_ic + 1.5, Color(0.04, 0.02, 0.02, 0.94))
@@ -617,6 +645,18 @@ func _draw_full_map() -> void:
 		elif bool(hovered_marker["is_boss_site"]):
 			hstatus = "FINAL BOSS KRAVN · %dM" % hdist
 			hcol = Color(1.0, 0.56, 0.34, 1.0)
+		elif bool(hovered_marker.get("is_warlord_site", false)):
+			var hw_spec: Dictionary = hovered_marker.get("warlord_spec", {})
+			var hw_broken: bool = bool(hovered_marker.get("ward_broken", false))
+			if st_i == 3:
+				hstatus = "ICE WARD BROKEN · CLAIMED · %dM" % hdist
+				hcol = Color(0.56, 0.96, 0.78, 1.0)
+			elif hw_broken:
+				hstatus = "WARD BROKEN · LIGHT BONFIRE · %dM" % hdist
+				hcol = Color(1.0, 0.88, 0.34, 1.0)
+			else:
+				hstatus = "ICE WARD · %s · %dM" % [String(hw_spec.get("title", "WARLORD CAPTAIN")), hdist]
+				hcol = Color(0.56, 0.94, 1.0, 1.0)
 		elif st_i == 2:
 			hstatus = "LIGHT BONFIRE · %dM" % hdist
 			hcol = Color(1.0, 0.88, 0.34, 1.0)
@@ -657,9 +697,12 @@ func _draw_full_map() -> void:
 	var leg_y: float = foot_y - 3.0
 	var lx_clm: float = map_rect_px.end.x - 68.0
 	var lx_host: float = lx_clm - 82.0
-	var lx_boss: float = lx_host - 66.0
+	var lx_ward: float = lx_host - 66.0
+	var lx_boss: float = lx_ward - 62.0
 	_draw_warlord_skull(Vector2(lx_boss, leg_y - 2.0), 0.72, Color(0.92, 0.16, 0.12, 1.0), Color(0.98, 0.95, 0.86, 1.0), Color(0.98, 0.28, 0.12, 0.95))
 	_draw_text_shadow(map_canvas, Vector2(lx_boss + 13.0, leg_y + 3.0), "BOSS", 12, Color(1.0, 0.82, 0.46, 0.94))
+	_draw_stronghold_crown(Vector2(lx_ward, leg_y - 1.0), 0.72, Color(0.84, 0.16, 0.14, 0.98), Color(1.0, 0.78, 0.24, 1.0), Color(0.46, 0.92, 1.0, 1.0))
+	_draw_text_shadow(map_canvas, Vector2(lx_ward + 11.0, leg_y + 3.0), "WARD", 12, Color(0.62, 0.94, 1.0, 0.94))
 	map_canvas.draw_circle(Vector2(lx_host, leg_y - 1.0), 5.0, Color(0.78, 0.16, 0.13, 0.98))
 	_draw_map_diamond(Vector2(lx_host, leg_y - 1.0), 2.3, Color(0.99, 0.94, 0.88, 1.0))
 	_draw_text_shadow(map_canvas, Vector2(lx_host + 11.0, leg_y + 3.0), "HOSTILE", 12, Color(0.94, 0.68, 0.62, 0.92))
@@ -763,6 +806,36 @@ func _draw_warlord_skull(pt: Vector2, sc: float, accent_col: Color, bone_col: Co
 			maxf(1.1, 1.25 * sc),
 			false
 		)
+
+
+func _draw_stronghold_crown(pt: Vector2, sc: float, body_col: Color, crown_col: Color, gem_col: Color) -> void:
+	var dark := Color(0.04, 0.02, 0.015, 0.98)
+	# Dark octagonal stronghold shield backing
+	map_canvas.draw_circle(pt, 9.6 * sc, dark)
+	map_canvas.draw_circle(pt, 8.0 * sc, body_col)
+	# Crown silhouette above center
+	var crown_bg := PackedVector2Array([
+		pt + Vector2(-6.8 * sc, 3.2 * sc),
+		pt + Vector2(-7.8 * sc, -4.8 * sc),
+		pt + Vector2(-3.4 * sc, -1.0 * sc),
+		pt + Vector2(0.0, -7.2 * sc),
+		pt + Vector2(3.4 * sc, -1.0 * sc),
+		pt + Vector2(7.8 * sc, -4.8 * sc),
+		pt + Vector2(6.8 * sc, 3.2 * sc),
+	])
+	map_canvas.draw_colored_polygon(crown_bg, dark)
+	var crown_fg := PackedVector2Array([
+		pt + Vector2(-5.4 * sc, 2.0 * sc),
+		pt + Vector2(-6.2 * sc, -3.6 * sc),
+		pt + Vector2(-2.6 * sc, -0.2 * sc),
+		pt + Vector2(0.0, -5.6 * sc),
+		pt + Vector2(2.6 * sc, -0.2 * sc),
+		pt + Vector2(6.2 * sc, -3.6 * sc),
+		pt + Vector2(5.4 * sc, 2.0 * sc),
+	])
+	map_canvas.draw_colored_polygon(crown_fg, crown_col)
+	# Frost Ice Ward gem in center of crown
+	_draw_map_diamond(pt + Vector2(0.0, 0.2 * sc), 2.3 * sc, gem_col)
 
 
 func _draw_map_diamond(pt: Vector2, r: float, col: Color) -> void:

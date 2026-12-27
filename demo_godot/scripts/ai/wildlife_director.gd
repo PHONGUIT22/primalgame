@@ -885,6 +885,32 @@ func _apply_mob_strike(attacker_e: Dictionary, target_node: Node3D, damage: floa
 	player.call("_react_mob_hit", target_node, push_dir, final_dmg, target_node.global_position + Vector3(0.0, 0.65, 0.0), -push_dir, an, hinfo)
 
 
+func rally_zug_hounds(target: Node3D, from_pos: Vector3) -> int:
+	if main == null or target == null or not is_instance_valid(target):
+		return 0
+	var entries: Variant = main.get("wildlife_entries")
+	if not (entries is Array):
+		return 0
+	var rallied: int = 0
+	for e in entries:
+		var node: Variant = e.get("node", null)
+		if not (node is Node3D) or not is_instance_valid(node):
+			continue
+		if not bool((node as Node3D).get_meta("krok_ally", false)):
+			continue
+		if bool((node as Node3D).get_meta("is_dead", false)):
+			continue
+		if (node as Node3D).global_position.distance_to(from_pos) <= 58.0:
+			e["target"] = target
+			if target == player:
+				e["hostile_to_player"] = true
+				e["provoked_by_player"] = true
+				e["player_alert"] = 1.0
+			e["state"] = "chase"
+			rallied += 1
+	return rallied
+
+
 func update_wildlife(delta: float) -> void:
 	if main == null or player == null:
 		return
@@ -1298,12 +1324,13 @@ func update_wildlife(delta: float) -> void:
 
 				if is_night_hunting:
 					# === NIGHTTIME HUNTING MODE ===
-					# Priority 1: Nearby Udam enemy
-					var udam_r: float = PREDATOR_UDAM_DETECT_NIGHT_PROWL if is_prowling else PREDATOR_UDAM_DETECT_NIGHT
-					var near_udam := _find_nearest_udam(pos, udam_r)
-					if near_udam != null:
-						tgt_node = near_udam
-						e["target"] = near_udam
+					# Priority 1: Nearby Udam enemy (skip Krok-allied War Hounds!)
+					if not bool(node.get_meta("krok_ally", false)):
+						var udam_r: float = PREDATOR_UDAM_DETECT_NIGHT_PROWL if is_prowling else PREDATOR_UDAM_DETECT_NIGHT
+						var near_udam := _find_nearest_udam(pos, udam_r)
+						if near_udam != null:
+							tgt_node = near_udam
+							e["target"] = near_udam
 
 					# Priority 2: Actively stalk Player outside safe havens (respects tall stealth grass!)
 					if tgt_node == null and not player_dead and not player_in_haven and not _is_in_safe_haven(pos):
@@ -1343,7 +1370,7 @@ func update_wildlife(delta: float) -> void:
 					# Only clash with Udam if PEBBLE-lured right onto them, and only defend personal space (<6.2m) vs Player!
 					if is_prowling:
 						var bait_r: float = 28.0 if bool(e.get("bait_lured", false)) else PREDATOR_UDAM_DETECT_DAY_PROWL
-						var near_udam_d := _find_nearest_udam(pos, bait_r)
+						var near_udam_d: Node3D = null if bool(node.get_meta("krok_ally", false)) else _find_nearest_udam(pos, bait_r)
 						if near_udam_d != null:
 							tgt_node = near_udam_d
 							e["target"] = near_udam_d

@@ -63,6 +63,10 @@ var max_hp: float = 85.0
 var hp: float = 85.0
 var is_elite_tanker: bool = false
 var is_boss: bool = false
+var is_outpost_boss: bool = false
+var captain_archetype: String = ""    # "beastmaster" | "pyromancer" | "horn_chieftain" | "shield_breaker"
+var captain_region: String = ""
+var captain_hound_rally_cd: float = 0.0
 var is_cave_guard: bool = false
 var is_war_horn_scout: bool = false
 var war_horn_called: bool = false
@@ -194,7 +198,10 @@ func configure(cfg: Dictionary) -> void:
 	enemy_class = String(cfg.get("enemy_class", "warrior"))
 	is_elite_tanker = bool(cfg.get("is_elite_tanker", false))
 	is_boss = bool(cfg.get("is_boss", false))
-	is_war_horn_scout = bool(cfg.get("is_war_horn_scout", false)) and (not is_boss)
+	is_outpost_boss = bool(cfg.get("is_outpost_boss", false)) and (not is_boss)
+	captain_archetype = String(cfg.get("captain_archetype", "")) if is_outpost_boss else ""
+	captain_region = String(cfg.get("captain_region", "")) if is_outpost_boss else ""
+	is_war_horn_scout = (bool(cfg.get("is_war_horn_scout", false)) or captain_archetype == "horn_chieftain") and (not is_boss)
 	war_horn_called = false
 	war_horn_windup = 0.0
 	burn_timer = 0.0
@@ -207,6 +214,11 @@ func configure(cfg: Dictionary) -> void:
 		boss_has_cave_bounds = true
 		if cfg.has("boss_cave_origin"):
 			boss_cave_origin = cfg.get("boss_cave_origin", Vector3(-112.0, 48.5, -396.0))
+	elif is_outpost_boss:
+		boss_title = String(cfg.get("boss_title", String(cfg.get("display_name", "KROK WARLORD CAPTAIN")).to_upper()))
+		boss_has_cave_bounds = false
+		if captain_archetype == "shield_breaker":
+			boss_charge_cd = 6.0
 	if cfg.has("boss_cave_mouth"):
 		boss_cave_mouth = cfg.get("boss_cave_mouth", Vector3(11.203, 29.780, -273.082))
 	if cfg.has("boss_cave_exit_dir"):
@@ -264,11 +276,14 @@ func configure(cfg: Dictionary) -> void:
 	# Core metadata (compatible with caveman_player.gd HP bar, blood decals & group queries!)
 	add_to_group("demo_mobs")
 	add_to_group("demo_enemies")
-	if is_boss:
+	if is_boss or is_outpost_boss:
 		add_to_group("demo_bosses")
 	set_meta("enemy_class", enemy_class)
 	set_meta("is_elite_tanker", is_elite_tanker)
 	set_meta("is_boss", is_boss)
+	set_meta("is_outpost_boss", is_outpost_boss)
+	set_meta("captain_archetype", captain_archetype)
+	set_meta("captain_region", captain_region)
 	set_meta("is_cave_guard", is_cave_guard)
 	set_meta("boss_title", boss_title)
 	set_meta("weapon_kind", weapon_kind)
@@ -367,10 +382,11 @@ func _build_model(model_path: String, weapon_path: String) -> void:
 		main.call("_apply_ps1_materials_recursive", inst)
 
 	# Visual warlord distinction: dark iron-crimson war paint for Elite Heavy Tankers & Final Boss!
-	if is_boss or is_elite_tanker:
+	if is_boss or (is_elite_tanker and not is_outpost_boss):
 		_apply_warlord_tint(inst, is_boss)
 
 	# Attach weapon(s) into Mixamo RightHand (+ BackHolster for Final Boss Club <-> Infinite Spear swapping!)
+	var hand_weapon_inst: Node3D = null
 	var skel := _find_first_type(inst, "Skeleton3D") as Skeleton3D
 	if skel != null:
 		var bname := "mixamorig:RightHand"
@@ -392,8 +408,13 @@ func _build_model(model_path: String, weapon_path: String) -> void:
 				if is_elite_tanker:
 					w_inst.scale = Vector3.ONE * 1.12
 				ba.add_child(w_inst)
+				hand_weapon_inst = w_inst
 				if main != null and main.has_method("_apply_ps1_materials_recursive"):
 					main.call("_apply_ps1_materials_recursive", w_inst)
+
+	# Procedural PS1 visual flair for the 4 Warlord Lieutenants (reuses 100% existing Spear & Club!)
+	if is_outpost_boss:
+		_apply_captain_visuals(inst, skel, hand_weapon_inst)
 
 	# Build off-hand burning tribal torch for designated nighttime torchbearers!
 	if can_carry_torch:
@@ -443,6 +464,150 @@ func _apply_warlord_tint(root_node: Node, boss_style: bool) -> void:
 						sm.emission = Color(0.38, 0.08, 0.03)
 						sm.emission_energy_multiplier = 0.35
 					mi.set_surface_override_material(si, sm)
+
+
+func _tint_meshes_custom(root_node: Node, tint: Color, emit_col: Color = Color.BLACK, emit_energy: float = 0.0) -> void:
+	if root_node == null:
+		return
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			var sc: int = mi.mesh.get_surface_count() if mi.mesh != null else 0
+			for si in range(sc):
+				var mat := mi.get_active_material(si)
+				if mat is StandardMaterial3D:
+					var sm := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+					sm.albedo_color = sm.albedo_color * tint
+					sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+					sm.roughness = 0.96
+					if emit_energy > 0.01:
+						sm.emission_enabled = true
+						sm.emission = emit_col
+						sm.emission_energy_multiplier = emit_energy
+					mi.set_surface_override_material(si, sm)
+
+
+func _apply_captain_visuals(inst: Node3D, skel: Skeleton3D, weapon_inst: Node3D) -> void:
+	var spine_ba: BoneAttachment3D = null
+	if skel != null:
+		var back_b := "mixamorig_Spine2"
+		if skel.find_bone(back_b) == -1:
+			back_b = "mixamorig:Spine2"
+		if skel.find_bone(back_b) != -1:
+			spine_ba = BoneAttachment3D.new()
+			spine_ba.name = "CaptainFlairSocket"
+			spine_ba.bone_name = back_b
+			spine_ba.override_pose = false
+			skel.add_child(spine_ba)
+
+	match captain_archetype:
+		"beastmaster":
+			# Zug: hunter moss-brown warpaint + twin PS1 bone shoulder horns + pale bone-tinted Stone Spear
+			_tint_meshes_custom(inst, Color(0.72, 0.84, 0.58))
+			_tint_meshes_custom(weapon_inst, Color(1.12, 1.06, 0.88))
+			if spine_ba != null:
+				var bone_mat := StandardMaterial3D.new()
+				bone_mat.albedo_color = Color(0.90, 0.84, 0.70)
+				bone_mat.roughness = 0.92
+				bone_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+				for side in [-1.0, 1.0]:
+					var horn := MeshInstance3D.new()
+					var cm := CylinderMesh.new()
+					cm.top_radius = 0.012
+					cm.bottom_radius = 0.065
+					cm.height = 0.42
+					cm.radial_segments = 6
+					horn.mesh = cm
+					horn.material_override = bone_mat
+					horn.position = Vector3(0.28 * side, 0.24, -0.06)
+					horn.rotation_degrees = Vector3(-16.0, 0.0, -34.0 * side)
+					spine_ba.add_child(horn)
+		"pyromancer":
+			# Grug: ember-charcoal warpaint + flaming Stone Spear tip (reusing PS1 unshaded flame spheres)
+			_tint_meshes_custom(inst, Color(0.96, 0.52, 0.36), Color(0.75, 0.22, 0.06), 0.22)
+			_tint_meshes_custom(weapon_inst, Color(1.15, 0.60, 0.36), Color(0.95, 0.32, 0.08), 0.55)
+			if weapon_inst != null:
+				var fl_out := MeshInstance3D.new()
+				var fm := SphereMesh.new()
+				fm.radius = 0.13
+				fm.height = 0.34
+				fm.radial_segments = 6
+				fm.rings = 4
+				fl_out.mesh = fm
+				var fmat := StandardMaterial3D.new()
+				fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				fmat.albedo_color = Color(1.0, 0.48, 0.08)
+				fl_out.material_override = fmat
+				fl_out.position = Vector3(0.0, 1.52, 0.0)
+				weapon_inst.add_child(fl_out)
+				var fl_in := MeshInstance3D.new()
+				var fm2 := SphereMesh.new()
+				fm2.radius = 0.075
+				fm2.height = 0.20
+				fm2.radial_segments = 5
+				fm2.rings = 3
+				fl_in.mesh = fm2
+				var fmat2 := StandardMaterial3D.new()
+				fmat2.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				fmat2.albedo_color = Color(1.0, 0.90, 0.42)
+				fl_in.material_override = fmat2
+				fl_in.position = Vector3(0.0, 1.52, 0.0)
+				weapon_inst.add_child(fl_in)
+				if not OS.has_feature("web"):
+					var gl := OmniLight3D.new()
+					gl.position = Vector3(0.0, 1.55, 0.0)
+					gl.light_color = Color(1.0, 0.52, 0.16)
+					gl.light_energy = 1.6
+					gl.omni_range = 5.5
+					gl.shadow_enabled = false
+					weapon_inst.add_child(gl)
+		"horn_chieftain":
+			# Bork: gilded bronze-crimson chieftain paint + PS1 tribal back war-banner + bronze Heavy Club
+			_tint_meshes_custom(inst, Color(1.02, 0.74, 0.40), Color(0.55, 0.24, 0.05), 0.18)
+			_tint_meshes_custom(weapon_inst, Color(1.10, 0.76, 0.34), Color(0.55, 0.28, 0.06), 0.25)
+			if spine_ba != null:
+				var pole_mat := StandardMaterial3D.new()
+				pole_mat.albedo_color = Color(0.36, 0.22, 0.12)
+				pole_mat.roughness = 0.96
+				pole_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+				var pole := MeshInstance3D.new()
+				var pm := CylinderMesh.new()
+				pm.top_radius = 0.03
+				pm.bottom_radius = 0.035
+				pm.height = 1.35
+				pm.radial_segments = 6
+				pole.mesh = pm
+				pole.material_override = pole_mat
+				pole.position = Vector3(0.0, 0.52, -0.26)
+				spine_ba.add_child(pole)
+				var flag_mat := StandardMaterial3D.new()
+				flag_mat.albedo_color = Color(0.82, 0.14, 0.10)
+				flag_mat.roughness = 0.94
+				flag_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+				var flag := MeshInstance3D.new()
+				var bm := BoxMesh.new()
+				bm.size = Vector3(0.56, 0.48, 0.04)
+				flag.mesh = bm
+				flag.material_override = flag_mat
+				flag.position = Vector3(0.0, 0.92, -0.29)
+				spine_ba.add_child(flag)
+				var xbar := MeshInstance3D.new()
+				var xbm := BoxMesh.new()
+				xbm.size = Vector3(0.70, 0.06, 0.06)
+				xbar.mesh = xbm
+				xbar.material_override = pole_mat
+				xbar.position = Vector3(0.0, 1.16, -0.26)
+				spine_ba.add_child(xbar)
+		"shield_breaker":
+			# Krag: frost-slate ice warpaint + oversized frost-glowing Heavy Club!
+			_tint_meshes_custom(inst, Color(0.64, 0.86, 1.08), Color(0.20, 0.58, 0.86), 0.24)
+			if weapon_inst != null:
+				weapon_inst.scale = Vector3.ONE * 1.20
+				_tint_meshes_custom(weapon_inst, Color(0.72, 0.94, 1.15), Color(0.28, 0.78, 1.0), 0.48)
 
 
 func _setup_boss_weapons(skel: Skeleton3D, hand_bone: String) -> void:
@@ -943,7 +1108,7 @@ func relocate_patrol(new_home: Vector3, new_patrol: Array[Vector3]) -> void:
 
 
 func enter_takedown_victim(attacker: Node3D) -> void:
-	if state == State.DEAD or is_boss or is_elite_tanker or enemy_class == "tanker":
+	if state == State.DEAD or is_boss or is_outpost_boss or is_elite_tanker or enemy_class == "tanker":
 		return
 	_set_lod_culled(false)
 	is_takedown_locked = true
@@ -1000,6 +1165,11 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 			final_dmg *= maxf(0.56, 1.0 - float(wards_n) * 0.11)
 	elif is_elite_tanker and not is_hs and weapon_k != "thrown_spear" and weapon_k != "heavy_club":
 		final_dmg *= lerpf(0.78, 0.96, armor_pierce)
+	if is_outpost_boss and captain_archetype == "shield_breaker":
+		if weapon_k == "heavy_club":
+			final_dmg *= 1.45
+		elif boss_vulnerable_timer > 0.0:
+			final_dmg *= 1.25
 
 	if is_fire_hit:
 		burn_timer = maxf(burn_timer, 5.0)
@@ -1095,6 +1265,24 @@ func take_hit(hit_info: Dictionary) -> Dictionary:
 			boss_vulnerable_timer = maxf(boss_vulnerable_timer, 1.4)
 			boss_charge_stage = 0
 			boss_combo_followup = false
+		else:
+			can_stagger = false
+			super_armored = true
+	elif is_outpost_boss:
+		var is_heavy_hit: bool = (is_hs or weapon_k == "thrown_spear" or weapon_k == "heavy_club" or stagger_power >= 2.0)
+		if captain_archetype == "shield_breaker" and weapon_k == "heavy_club" and boss_stagger_cd <= 0.0:
+			can_stagger = true
+			boss_stagger_cd = 3.2
+			boss_stagger_dur = 0.95
+			boss_vulnerable_timer = maxf(boss_vulnerable_timer, 2.0)
+			boss_charge_stage = 0
+			_set_boss_banner("HEAVY CLUB CRACKED KRAG'S GUARD!", 2.0)
+			AudioManager.play_sfx_3d("combat/armor_shatter", global_position, 2.0, 0.06, 60.0, 0.20)
+		elif is_heavy_hit and boss_stagger_cd <= 0.0:
+			can_stagger = true
+			boss_stagger_cd = 2.8 if enemy_class == "tanker" else 2.2
+			boss_stagger_dur = 0.56
+			boss_charge_stage = 0
 		else:
 			can_stagger = false
 			super_armored = true
@@ -1464,6 +1652,8 @@ func _handle_death() -> void:
 	corpse_discovered_by_allies = false
 	loot_dropped = true
 	enemy_died.emit(self)
+	if is_outpost_boss and game_flow != null and outpost != null and is_instance_valid(outpost) and game_flow.has_method("notify_warlord_defeated"):
+		game_flow.call("notify_warlord_defeated", String(outpost.get("outpost_id")), false)
 
 	# Squad Alert & Search: when an Udam is killed (especially by thrown knife/spear/melee),
 	# nearby allies & camp squadmates become alert and actively SEARCH the area (without psychic lock)!
@@ -1841,6 +2031,8 @@ func _find_threatening_predator(max_dist: float) -> Node3D:
 		var pn: Variant = e.get("node", null)
 		if not (pn is Node3D) or not is_instance_valid(pn) or bool((pn as Node3D).get_meta("is_dead", false)):
 			continue
+		if bool((pn as Node3D).get_meta("krok_ally", false)):
+			continue
 		var d2: float = global_position.distance_squared_to((pn as Node3D).global_position)
 		if d2 < best_d2:
 			best_d2 = d2
@@ -2079,7 +2271,8 @@ func _start_attack_sequence() -> void:
 				boss_combo_followup = (boss_phase >= 3)
 	elif enemy_class == "tanker":
 		# Every 2nd Tanker strike is the heavy telegraphed overhead Club_Smash!
-		if attack_counter % 2 == 0:
+		if boss_force_smash or attack_counter % 2 == 0:
+			boss_force_smash = false
 			attack_kind = "Club_Smash"
 			attack_hit_time = 0.72    # Frame 22/42 @ 30fps (clear wind-up!)
 			attack_duration = 1.40
@@ -2088,7 +2281,8 @@ func _start_attack_sequence() -> void:
 			attack_hit_time = 0.48    # Frame 15/34 @ 30fps
 			attack_duration = 1.13
 	elif weapon_kind == WeaponKind.SPEAR:
-		if dist >= 6.8 and throw_cooldown <= 0.0:
+		var min_sp_r: float = 5.2 if (is_outpost_boss and captain_archetype in ["beastmaster", "pyromancer"]) else 6.8
+		if dist >= min_sp_r and throw_cooldown <= 0.0:
 			attack_kind = "Spear_Throw"
 			attack_hit_time = 0.45    # Frame 14/30 @ 30fps
 			attack_duration = 1.00
@@ -2111,13 +2305,19 @@ func _execute_attack_hit() -> void:
 
 	# Ranged Spear Throw (Boss fires shattering Warlord Spears; Phase II+ fires a Triple Spear Fan Volley!)
 	if attack_kind == "Spear_Throw":
+		var is_pyro_cpt: bool = is_outpost_boss and captain_archetype == "pyromancer"
+		var is_beast_cpt: bool = is_outpost_boss and captain_archetype == "beastmaster"
 		if is_boss:
 			throw_cooldown = 1.25 if boss_phase >= 3 else (1.55 if boss_phase >= 2 else 1.85)
+		elif is_beast_cpt:
+			throw_cooldown = 2.6
+		elif is_pyro_cpt:
+			throw_cooldown = 3.0
 		else:
 			throw_cooldown = 4.2
 		var hand_origin: Vector3 = global_position + Vector3(0.0, 1.52 * visual_scale, 0.0) + global_transform.basis.z * (0.62 if is_boss else 0.48)
 		var aim_tgt: Vector3 = target_node.global_position + Vector3(0.0, 1.12, 0.0)
-		var proj_spd: float = (38.0 if boss_phase >= 3 else (35.5 if boss_phase >= 2 else 33.0)) if is_boss else 22.5
+		var proj_spd: float = (38.0 if boss_phase >= 3 else (35.5 if boss_phase >= 2 else 33.0)) if is_boss else (27.5 if is_beast_cpt else (26.5 if is_pyro_cpt else 22.5))
 		if target_node == player:
 			var st: int = int(player.get("stance"))
 			aim_tgt.y = target_node.global_position.y + (0.38 if st == 2 else (0.82 if st == 1 else 1.24))
@@ -2131,7 +2331,7 @@ func _execute_attack_hit() -> void:
 				if lead_v.length() > 5.2:
 					lead_v = lead_v.normalized() * 5.2
 				aim_tgt += lead_v
-		var proj_dmg: float = (26.0 if boss_phase >= 3 else (22.0 if boss_phase >= 2 else 18.0)) if is_boss else 18.0
+		var proj_dmg: float = (26.0 if boss_phase >= 3 else (22.0 if boss_phase >= 2 else 18.0)) if is_boss else (20.0 if is_outpost_boss else 18.0)
 		if game_flow != null and game_flow.has_method("is_hardcore_rules") and bool(game_flow.call("is_hardcore_rules")):
 			proj_dmg *= 1.35
 		var volley_angles: Array = [0.0, -7.5, 7.5] if (is_boss and boss_phase >= 2) else [0.0]
@@ -2139,7 +2339,7 @@ func _execute_attack_hit() -> void:
 			var proj := Node3D.new()
 			proj.set_script(EnemyProjectileScript)
 			get_parent().add_child(proj)
-			proj.call("launch", hand_origin, aim_tgt, proj_spd, proj_dmg, self, player, display_name, false, float(yaw_off), is_boss)
+			proj.call("launch", hand_origin, aim_tgt, proj_spd, proj_dmg, self, player, display_name, false, float(yaw_off), is_boss, is_pyro_cpt)
 		AudioManager.play_sfx_3d("combat/throw_whoosh", hand_origin, 0.8 if is_boss else -0.5, 0.10, 48.0, 0.15)
 		if game_flow != null and game_flow.has_method("emit_noise"):
 			game_flow.call("emit_noise", global_position, 12.0, self, "combat_impact")
@@ -2267,7 +2467,18 @@ func _physics_process(delta: float) -> void:
 		boss_switch_cd = maxf(0.0, boss_switch_cd - delta)
 	if boss_dodge_cd > 0.0:
 		boss_dodge_cd = maxf(0.0, boss_dodge_cd - delta)
-	if is_boss:
+	if is_boss or is_outpost_boss:
+		if captain_hound_rally_cd > 0.0:
+			captain_hound_rally_cd = maxf(0.0, captain_hound_rally_cd - delta)
+		if is_outpost_boss and captain_archetype == "beastmaster" and state in [State.CHASE, State.FLANK_CIRCLE, State.ATTACK] and target_node != null and is_instance_valid(target_node) and captain_hound_rally_cd <= 0.0:
+			captain_hound_rally_cd = 12.0
+			if main != null:
+				var wd_z: Variant = main.get("wildlife_director")
+				if wd_z != null and wd_z.has_method("rally_zug_hounds"):
+					var r_cnt: int = int(wd_z.call("rally_zug_hounds", target_node, global_position))
+					if r_cnt > 0:
+						AudioManager.play_sfx_3d("enemies/udam_alert_call", global_position, 2.0, 0.12, 68.0, 0.30)
+						_set_boss_banner("ZUG UNLEASHED HIS WAR HOUNDS!", 2.4)
 		if boss_rage_guard_timer > 0.0:
 			boss_rage_guard_timer = maxf(0.0, boss_rage_guard_timer - delta)
 		if boss_vulnerable_timer > 0.0:
@@ -2278,7 +2489,8 @@ func _physics_process(delta: float) -> void:
 			boss_alert_banner_timer = maxf(0.0, boss_alert_banner_timer - delta)
 			if boss_alert_banner_timer <= 0.0:
 				boss_alert_banner = ""
-		_update_boss_shockwaves(delta)
+		if is_boss:
+			_update_boss_shockwaves(delta)
 	if boss_aura_light != null:
 		boss_aura_light.visible = (not is_lod_culled) and (d2_player <= 54.0 * 54.0)
 		if boss_aura_light.visible:
@@ -2298,8 +2510,8 @@ func _physics_process(delta: float) -> void:
 				boss_aura_light.light_color = Color(1.0, 0.42, 0.18)
 				boss_aura_light.light_energy = 1.5
 
-	# Boss Bull-Rush Charge Slam execution (Phase II & III anti-kiting gap closer!)
-	if is_boss and boss_charge_stage > 0:
+	# Boss Bull-Rush Charge Slam execution (Final Boss Phase II+ AND Shield-Breaker Captain Krag!)
+	if (is_boss or (is_outpost_boss and captain_archetype == "shield_breaker")) and boss_charge_stage > 0:
 		if _process_boss_charge_slam(delta):
 			return
 
@@ -2363,10 +2575,14 @@ func _physics_process(delta: float) -> void:
 					outpost.call("spawn_scout_reinforcements", self, target_node if target_node != null else player)
 			return
 		elif state == State.CHASE and target_node == player and outpost != null and is_instance_valid(outpost) and not bool(outpost.get("war_horn_used")):
-			war_horn_windup = 3.2
-			AudioManager.play_sfx_3d("enemies/udam_alert_call", global_position, 2.0, 0.06, 72.0, 0.4)
+			var is_bork: bool = (is_outpost_boss and captain_archetype == "horn_chieftain")
+			war_horn_windup = 2.1 if is_bork else 3.2
+			AudioManager.play_sfx_3d("enemies/udam_alert_call", global_position, 2.5 if is_bork else 2.0, 0.06, 78.0, 0.4)
+			if is_bork:
+				_set_boss_banner("CALLING THE NIGHT SHIFT — STAGGER HIM!", 2.2)
 			if main != null and main.has_method("show_toast"):
-				main.call("show_toast", "KROK HORN SCOUT CALLING REINFORCEMENTS — STOP HIM!", Color(1.0, 0.72, 0.22))
+				var hmsg: String = "BORK SOUNDING SHIFT HORN — STOP HIM!" if is_bork else "KROK HORN SCOUT CALLING REINFORCEMENTS — STOP HIM!"
+				main.call("show_toast", hmsg, Color(1.0, 0.72, 0.22))
 			return
 
 	# Gravity
@@ -2553,15 +2769,17 @@ func _physics_process(delta: float) -> void:
 					var melee_r: float = (3.85 if boss_mode == 0 else 3.35) if is_boss else (3.30 if is_elite_tanker else (3.05 if enemy_class == "tanker" else (2.75 if weapon_kind == WeaponKind.SPEAR else 2.25)))
 					var standoff_r: float = melee_r * (0.86 if is_boss else 0.90)
 
-					# Phase II+ Bull-Rush Charge Slam punishes mid-range kiting inside the Glacier Corridor!
-					if is_boss and boss_phase >= 2 and boss_charge_cd <= 0.0 and boss_charge_stage == 0 and not boss_hold_mouth and can_see_target and dist_t >= 9.2 and dist_t <= 19.5:
+					# Phase II+ Bull-Rush Charge Slam (Kravn & Shield-Breaker Captain Krag!)
+					var can_charge_now: bool = (is_boss and boss_phase >= 2 and not boss_hold_mouth) or (is_outpost_boss and captain_archetype == "shield_breaker")
+					if can_charge_now and boss_charge_cd <= 0.0 and boss_charge_stage == 0 and can_see_target and dist_t >= 8.5 and dist_t <= 19.5:
 						_start_boss_charge_slam(goal)
 						return
 
 					# Spear Raider / Boss Spear-Phase infinite javelin throw!
 					var can_spear_throw: bool = (is_boss and boss_mode == 1) or (not is_boss and weapon_kind == WeaponKind.SPEAR)
-					var throw_min_r: float = 6.2 if is_boss else 7.2
-					var throw_max_r: float = 36.0 if is_boss else 16.5
+					var is_ranged_cpt: bool = is_outpost_boss and captain_archetype in ["beastmaster", "pyromancer"]
+					var throw_min_r: float = 6.2 if is_boss else (5.5 if is_ranged_cpt else 7.2)
+					var throw_max_r: float = 36.0 if is_boss else (24.0 if is_ranged_cpt else 16.5)
 					if can_spear_throw and can_see_target and dist_t >= throw_min_r and dist_t <= throw_max_r and throw_cooldown <= 0.0 and attack_cooldown <= 0.0:
 						_enter_state(State.ATTACK)
 					elif dist_t <= melee_r and attack_cooldown <= 0.0 and can_see_target:
@@ -2872,18 +3090,19 @@ func _tick_boss_disengage_regen(delta: float) -> void:
 
 
 func _start_boss_charge_slam(goal: Vector3) -> void:
-	if boss_mode != 0:
+	if is_boss and boss_mode != 0:
 		_set_boss_mode(0, false)
 	boss_charge_stage = 1
-	boss_charge_timer = 0.55
-	boss_charge_cd = 7.2 if boss_phase >= 3 else 9.5
+	boss_charge_timer = 0.65 if is_outpost_boss else 0.55
+	boss_charge_cd = 8.8 if is_outpost_boss else (7.2 if boss_phase >= 3 else 9.5)
 	var to_g := Vector3(goal.x - global_position.x, 0.0, goal.z - global_position.z)
 	boss_charge_dir = to_g.normalized() if to_g.length_squared() > 0.001 else global_transform.basis.z.normalized()
 	_set_boss_banner("CHARGE SLAM INCOMING!", 1.8)
 	AudioManager.play_sfx_3d("enemies/boss_enrage_roar", global_position, 2.2, 0.08, 75.0, 0.35)
 	_play_anim("Hit_React", true, 0.06)
 	if main != null and main.has_method("show_toast"):
-		main.call("show_toast", "KRAVN CHARGES — DODGE SIDEWAYS!", Color(1.0, 0.32, 0.18))
+		var c_who: String = "KRAG" if is_outpost_boss else "KRAVN"
+		main.call("show_toast", "%s CHARGES — DODGE SIDEWAYS!" % c_who, Color(1.0, 0.32, 0.18))
 
 
 func _process_boss_charge_slam(delta: float) -> bool:
@@ -2906,21 +3125,22 @@ func _process_boss_charge_slam(delta: float) -> bool:
 			_face_direction(boss_charge_dir, 10.0, delta)
 		if boss_charge_timer <= 0.0:
 			boss_charge_stage = 2
-			boss_charge_timer = 1.35
+			boss_charge_timer = 1.25 if is_outpost_boss else 1.35
 			AudioManager.play_sfx_3d("enemies/udam_attack_shout", global_position, 2.2, 0.08, 65.0, 0.25)
 		move_and_slide()
-		_enforce_corridor_safe_bounds()
+		if boss_has_cave_bounds:
+			_enforce_corridor_safe_bounds()
 		set_meta("base_y", global_position.y)
 		return true
 
 	if boss_charge_stage == 2:
-		# Bull-Rush Sprint guided smoothly along the Glacier Corridor!
+		# Bull-Rush Sprint (guided along Glacier Corridor for Kravn, direct rush for Captain Krag!)
 		boss_charge_timer -= delta
-		var rush_goal: Vector3 = _boss_guided_goal(target_node.global_position)
+		var rush_goal: Vector3 = _boss_guided_goal(target_node.global_position) if boss_has_cave_bounds else target_node.global_position
 		var to_g := Vector3(rush_goal.x - global_position.x, 0.0, rush_goal.z - global_position.z)
 		if to_g.length_squared() > 0.04:
 			boss_charge_dir = boss_charge_dir.lerp(to_g.normalized(), clampf(4.2 * delta, 0.0, 1.0)).normalized()
-		var rush_spd: float = 11.4 if boss_phase >= 3 else 10.6
+		var rush_spd: float = 9.4 if is_outpost_boss else (11.4 if boss_phase >= 3 else 10.6)
 		velocity.x = boss_charge_dir.x * rush_spd
 		velocity.z = boss_charge_dir.z * rush_spd
 		_face_direction(boss_charge_dir, 9.0, delta)
@@ -2928,7 +3148,8 @@ func _process_boss_charge_slam(delta: float) -> bool:
 		if anim_player != null:
 			anim_player.speed_scale = 1.48
 		move_and_slide()
-		_enforce_corridor_safe_bounds()
+		if boss_has_cave_bounds:
+			_enforce_corridor_safe_bounds()
 		set_meta("base_y", global_position.y)
 
 		var dist_now: float = Vector2(target_node.global_position.x - global_position.x, target_node.global_position.z - global_position.z).length()
@@ -2940,9 +3161,9 @@ func _process_boss_charge_slam(delta: float) -> bool:
 		if boss_charge_timer <= 0.0:
 			# Whiff recovery window if player sidestepped the Bull-Rush!
 			boss_charge_stage = 3
-			boss_charge_timer = 0.78
-			boss_vulnerable_timer = maxf(boss_vulnerable_timer, 1.15)
-			_set_boss_banner("CHARGE MISSED — HEADSHOT NOW!", 1.2)
+			boss_charge_timer = 0.95 if is_outpost_boss else 0.78
+			boss_vulnerable_timer = maxf(boss_vulnerable_timer, 1.35 if is_outpost_boss else 1.15)
+			_set_boss_banner("CHARGE MISSED — COUNTER NOW!", 1.2)
 			_play_anim("Club_Idle", false, 0.10)
 		return true
 
@@ -2951,7 +3172,8 @@ func _process_boss_charge_slam(delta: float) -> bool:
 		velocity.x = move_toward(velocity.x, 0.0, 18.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, 18.0 * delta)
 		move_and_slide()
-		_enforce_corridor_safe_bounds()
+		if boss_has_cave_bounds:
+			_enforce_corridor_safe_bounds()
 		set_meta("base_y", global_position.y)
 		if boss_charge_timer <= 0.0:
 			boss_charge_stage = 0

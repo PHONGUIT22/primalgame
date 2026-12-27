@@ -20,15 +20,17 @@ var exclude_rids: Array[RID] = []
 var flight_life: float = 8.0
 var is_stuck: bool = false
 var shatter_on_impact: bool = false
+var is_fire_spear: bool = false
 
 
-func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_shooter: Node3D, p_player: CharacterBody3D, p_label: String = "Krok Spear Raider", p_shatter: bool = false, p_yaw_offset_deg: float = 0.0, p_boss_style: bool = false) -> void:
+func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_shooter: Node3D, p_player: CharacterBody3D, p_label: String = "Krok Spear Raider", p_shatter: bool = false, p_yaw_offset_deg: float = 0.0, p_boss_style: bool = false, p_fire: bool = false) -> void:
 	damage = dmg
 	shooter = p_shooter
 	shooter_pos = p_shooter.global_position if p_shooter != null else origin
 	player_ref = p_player
 	attacker_label = p_label
 	shatter_on_impact = p_shatter
+	is_fire_spear = p_fire
 	var is_boss_spear: bool = p_boss_style or shatter_on_impact
 	name = "BossWarSpear" if is_boss_spear else "EnemyThrownSpear"
 
@@ -38,9 +40,23 @@ func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_sh
 			var mesh_inst := ps.instantiate() as Node3D
 			add_child(mesh_inst)
 			_apply_nearest_filter(mesh_inst)
-			if is_boss_spear:
-				mesh_inst.scale = Vector3.ONE * 1.14
+			if is_boss_spear or is_fire_spear:
+				mesh_inst.scale = Vector3.ONE * (1.14 if is_boss_spear else 1.08)
 				_apply_warlord_spear_tint(mesh_inst)
+			if is_fire_spear:
+				var f_out := MeshInstance3D.new()
+				var fm := SphereMesh.new()
+				fm.radius = 0.14
+				fm.height = 0.34
+				fm.radial_segments = 6
+				fm.rings = 4
+				f_out.mesh = fm
+				var fmat := StandardMaterial3D.new()
+				fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				fmat.albedo_color = Color(1.0, 0.56, 0.12)
+				f_out.material_override = fmat
+				f_out.position = Vector3(0.0, 1.05, 0.0)
+				add_child(f_out)
 
 	global_position = origin
 	exclude_rids.clear()
@@ -141,6 +157,8 @@ func _physics_process(delta: float) -> void:
 	if player_ref != null and col == player_ref:
 		if not bool(player_ref.get("is_dead")):
 			player_ref.call("take_damage", damage, shooter_pos, attacker_label)
+			if is_fire_spear and player_ref.has_method("apply_player_burn"):
+				player_ref.call("apply_player_burn", 3.0, 4.0, attacker_label)
 		queue_free()
 		return
 
@@ -187,6 +205,25 @@ func _physics_process(delta: float) -> void:
 	if player_ref != null and is_instance_valid(player_ref):
 		if player_ref.has_method("_spawn_env_impact_fx"):
 			player_ref.call("_spawn_env_impact_fx", hpos, hnorm, col)
+		if is_fire_spear:
+			AudioManager.play_sfx_3d("ui/ui_campfire_light", hpos, -4.0, 0.14, 34.0, 0.14)
+			var spark := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 0.28
+			sm.height = 0.36
+			sm.radial_segments = 6
+			sm.rings = 4
+			spark.mesh = sm
+			var smat := StandardMaterial3D.new()
+			smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			smat.albedo_color = Color(1.0, 0.62, 0.14)
+			spark.material_override = smat
+			get_parent().add_child(spark)
+			spark.global_position = hpos + hnorm * 0.12
+			var tw := spark.create_tween()
+			tw.tween_property(spark, "scale", Vector3.ONE * 2.1, 0.14)
+			tw.tween_property(spark, "scale", Vector3.ONE * 0.05, 0.14)
+			tw.tween_callback(spark.queue_free)
 		var projs: Variant = player_ref.get("projectiles")
 		if projs is Array:
 			(projs as Array).append(self)

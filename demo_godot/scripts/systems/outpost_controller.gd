@@ -19,6 +19,8 @@ enum State { HOSTILE, ALERTED, CLEARED_UNLIT, CAPTURED }
 var outpost_id: String = ""
 var zone_id: String = ""
 var display_name: String = "Enemy Outpost"
+var is_warlord_stronghold: bool = false
+var warlord_spec: Dictionary = {}
 var center_pos: Vector3 = Vector3.ZERO
 var detect_radius: float = 115.0
 var campfire_pos: Vector3 = Vector3.ZERO
@@ -51,6 +53,9 @@ func setup(cfg: Dictionary) -> void:
 	outpost_id = String(cfg.get("outpost_id", "outpost_0"))
 	zone_id = String(cfg.get("zone_id", ""))
 	display_name = String(cfg.get("display_name", "Glacier Outpost"))
+	if game_flow != null and game_flow.has_method("is_warlord_stronghold") and bool(game_flow.call("is_warlord_stronghold", outpost_id)):
+		is_warlord_stronghold = true
+		warlord_spec = game_flow.call("get_warlord_spec", outpost_id)
 	center_pos = cfg.get("center_pos", Vector3.ZERO)
 	detect_radius = float(cfg.get("detect_radius", 115.0))
 	campfire_pos = cfg.get("campfire_pos", center_pos)
@@ -92,7 +97,12 @@ func _spawn_squad(squad_specs: Array) -> void:
 	var ray_excl: Variant = main.get("ground_ray_exclude") if main != null else null
 
 	var assigned_horn_scout: bool = false
-	var allow_horn_scout: bool = (outpost_id != "glacier_canyon" and outpost_id != "ice_cave_citadel" and squad_specs.size() >= 4)
+	var has_captain_horn: bool = false
+	for sp_chk in squad_specs:
+		if String((sp_chk as Dictionary).get("captain_archetype", "")) == "horn_chieftain":
+			has_captain_horn = true
+			break
+	var allow_horn_scout: bool = (not has_captain_horn and outpost_id != "glacier_canyon" and outpost_id != "ice_cave_citadel" and squad_specs.size() >= 4)
 
 	for idx in range(squad_specs.size()):
 		var spec: Dictionary = squad_specs[idx]
@@ -120,8 +130,10 @@ func _spawn_squad(squad_specs: Array) -> void:
 		var enemy := CharacterBody3D.new()
 		enemy.set_script(UdamEnemyAIScript)
 		var eclass: String = String(spec.get("enemy_class", "warrior"))
-		var is_horn_scout: bool = false
-		if allow_horn_scout and not assigned_horn_scout and eclass == "warrior" and not bool(spec.get("is_boss", false)):
+		var is_cpt: bool = bool(spec.get("is_outpost_boss", false))
+		var cpt_arch: String = String(spec.get("captain_archetype", ""))
+		var is_horn_scout: bool = (cpt_arch == "horn_chieftain")
+		if allow_horn_scout and not assigned_horn_scout and eclass == "warrior" and not bool(spec.get("is_boss", false)) and not is_cpt:
 			is_horn_scout = true
 			assigned_horn_scout = true
 		enemy.name = "Udam_%s_%s_%d" % [outpost_id, eclass.capitalize(), idx]
@@ -134,16 +146,19 @@ func _spawn_squad(squad_specs: Array) -> void:
 			"outpost": self,
 			"enemy_class": eclass,
 			"weapon_kind": int(spec.get("weapon_kind", 0)),
-			"display_name": "Krok Horn Scout" if is_horn_scout else String(spec.get("display_name", "Krok Tanker" if eclass == "tanker" else "Krok Raider")),
+			"display_name": String(spec.get("display_name", "Krok Warlord Captain")) if is_cpt else ("Krok Horn Scout" if is_horn_scout else String(spec.get("display_name", "Krok Tanker" if eclass == "tanker" else "Krok Raider"))),
 			"model_path": String(spec.get("model_path", "res://assets/characters/enemy_tanker_animated.glb" if eclass == "tanker" else "res://assets/characters/enemy_warrior_animated.glb")),
 			"weapon_path": String(spec.get("weapon_path", "res://assets/weapons/weapon_heavy_club.glb" if eclass == "tanker" else "res://assets/weapons/weapon_stone_spear.glb")),
 			"visual_scale": float(spec.get("visual_scale", 1.16 if eclass == "tanker" else 1.0)),
 			"max_hp": float(spec.get("max_hp", 185.0 if eclass == "tanker" else 85.0)),
 			"is_elite_tanker": bool(spec.get("is_elite_tanker", false)),
 			"is_boss": bool(spec.get("is_boss", false)),
+			"is_outpost_boss": is_cpt,
+			"captain_archetype": cpt_arch,
+			"captain_region": String(spec.get("captain_region", "")),
 			"is_war_horn_scout": is_horn_scout,
 			"boss_title": String(spec.get("boss_title", "KRAVN — ICE CAVE WARLORD")),
-			"can_carry_torch": bool(spec.get("can_carry_torch", (idx % 2 == 0))) and (eclass == "warrior"),
+			"can_carry_torch": bool(spec.get("can_carry_torch", (idx % 2 == 0))) and (eclass == "warrior") and (not is_cpt),
 			"home_pos": home_v,
 			"home_yaw": deg_to_rad(float(spec.get("yaw_deg", 0.0))),
 			"patrol_points": p_pts,
@@ -375,7 +390,8 @@ func spawn_scout_reinforcements(scout_node: Node3D, target_node: Node3D) -> Arra
 		return spawned
 	war_horn_used = true
 	var anchor: Vector3 = campfire_pos if campfire_pos != Vector3.ZERO else center_pos
-	var offsets := [Vector2(-7.5, -5.0), Vector2(7.5, 5.0)]
+	var is_bork_call: bool = (scout_node != null and String(scout_node.get("captain_archetype")) == "horn_chieftain")
+	var offsets: Array = [Vector2(-7.5, -5.0), Vector2(7.5, 5.0), Vector2(0.0, -8.5)] if is_bork_call else [Vector2(-7.5, -5.0), Vector2(7.5, 5.0)]
 	var ray_excl: Variant = main.get("ground_ray_exclude")
 	for i in range(offsets.size()):
 		var off: Vector2 = offsets[i]

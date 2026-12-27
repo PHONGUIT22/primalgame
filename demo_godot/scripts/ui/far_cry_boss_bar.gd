@@ -11,8 +11,12 @@ extends Control
 const BAR_W := 460.0
 const BAR_H := 14.0
 const SHOW_RANGE := 62.0
+const LIEUTENANT_SHOW_RANGE := 46.0
 
-var boss_node: Node3D = null
+var boss_node: Node3D = null          # Final Boss Kravn (always priority #1 when active)
+var active_target: Node3D = null      # Dynamic active boss (Kravn OR nearest engaged Warlord Lieutenant!)
+var is_active_lieutenant: bool = false
+var scan_timer: float = 0.0
 var player_node: CharacterBody3D = null
 var ui_font: Font = null
 
@@ -59,37 +63,81 @@ func is_boss_bar_active() -> bool:
 	return visible and fade_alpha > 0.15
 
 
+func _pick_dynamic_boss() -> Node3D:
+	if player_node == null or not is_instance_valid(player_node) or bool(player_node.get("is_dead")):
+		return null
+	var ppos: Vector3 = player_node.global_position
+	# 1. Priority #1: Final Boss Kravn whenever inside SHOW_RANGE or actively engaged!
+	if boss_node != null and is_instance_valid(boss_node) and not bool(boss_node.get_meta("is_dead", false)):
+		var dk: float = Vector2(boss_node.global_position.x - ppos.x, boss_node.global_position.z - ppos.z).length()
+		var eng_k: bool = boss_node.has_method("get_threat_level") and int(boss_node.call("get_threat_level")) >= 2
+		if dk <= SHOW_RANGE or eng_k:
+			return boss_node
+	# 2. Priority #2: Nearest alive Warlord Lieutenant within LIEUTENANT_SHOW_RANGE or actively engaged!
+	var best_lt: Node3D = null
+	var best_d: float = INF
+	for node in get_tree().get_nodes_in_group("demo_bosses"):
+		if not (node is Node3D) or not is_instance_valid(node) or node == boss_node:
+			continue
+		if bool(node.get_meta("is_dead", false)):
+			continue
+		var bn := node as Node3D
+		var dl: float = Vector2(bn.global_position.x - ppos.x, bn.global_position.z - ppos.z).length()
+		var eng_l: bool = bn.has_method("get_threat_level") and int(bn.call("get_threat_level")) >= 2
+		if (dl <= LIEUTENANT_SHOW_RANGE or eng_l) and dl < best_d:
+			best_d = dl
+			best_lt = bn
+	return best_lt
+
+
 func _process(delta: float) -> void:
 	pulse_time += delta
+	scan_timer -= delta
+	if scan_timer <= 0.0 or active_target == null or not is_instance_valid(active_target) or bool(active_target.get_meta("is_dead", false)):
+		scan_timer = 0.14
+		var picked := _pick_dynamic_boss()
+		if picked != active_target:
+			active_target = picked
+			if active_target != null:
+				boss_title = String(active_target.get_meta("boss_title", "KRAVN — ICE CAVE WARLORD"))
+				max_hp = maxf(1.0, float(active_target.get_meta("max_hp", 420.0)))
+				cur_hp = clampf(float(active_target.get_meta("hp", max_hp)), 0.0, max_hp)
+				display_hp = cur_hp
+				lag_hp = cur_hp
+
 	var should_show: bool = false
-	if boss_node != null and is_instance_valid(boss_node) and player_node != null and is_instance_valid(player_node):
-		var b_dead: bool = bool(boss_node.get_meta("is_dead", false))
+	if active_target != null and is_instance_valid(active_target) and player_node != null and is_instance_valid(player_node):
+		var b_dead: bool = bool(active_target.get_meta("is_dead", false))
 		var p_dead: bool = bool(player_node.get("is_dead"))
 		if not b_dead and not p_dead:
-			var dist: float = Vector2(
-				boss_node.global_position.x - player_node.global_position.x,
-				boss_node.global_position.z - player_node.global_position.z
-			).length()
-			var engaged: bool = boss_node.has_method("get_threat_level") and int(boss_node.call("get_threat_level")) >= 2
-			should_show = (dist <= SHOW_RANGE) or engaged
-
-			max_hp = maxf(1.0, float(boss_node.get_meta("max_hp", 1900.0)))
-			var new_hp: float = clampf(float(boss_node.get_meta("hp", max_hp)), 0.0, max_hp)
+			should_show = true
+			is_active_lieutenant = bool(active_target.get_meta("is_outpost_boss", false))
+			boss_title = String(active_target.get_meta("boss_title", "KRAVN — ICE CAVE WARLORD"))
+			max_hp = maxf(1.0, float(active_target.get_meta("max_hp", 1900.0)))
+			var new_hp: float = clampf(float(active_target.get_meta("hp", max_hp)), 0.0, max_hp)
 			if new_hp < cur_hp - 0.5:
 				hurt_flash = 1.0
 			cur_hp = new_hp
-			boss_phase = maxi(1, int(boss_node.get("boss_phase")))
-			is_enraged = bool(boss_node.get("boss_enraged")) or boss_phase >= 2
-			is_rage_guard = float(boss_node.get("boss_rage_guard_timer")) > 0.01
-			is_vulnerable = float(boss_node.get("boss_vulnerable_timer")) > 0.01
-			alert_banner = String(boss_node.get("boss_alert_banner")) if float(boss_node.get("boss_alert_banner_timer")) > 0.01 else ""
-			var bmode: int = int(boss_node.get("boss_mode"))
-			var w_lbl: String = "WAR SPEAR VOLLEY" if (bmode == 1 and boss_phase >= 2) else ("WAR SPEARS" if bmode == 1 else "HEAVY CLUB")
-			var phase_prefix: String = "PHASE III · BERSERKER" if boss_phase >= 3 else ("PHASE II · BLOODIED WARLORD" if boss_phase >= 2 else "PHASE I · ICE WARLORD")
-			var gf: Variant = boss_node.get("game_flow")
-			var wards_left: int = int(gf.call("get_kravn_wards_remaining")) if (gf != null and gf.has_method("get_kravn_wards_remaining")) else 0
-			var ward_tag: String = ("  ·  %d ICE WARDS" % wards_left) if wards_left > 0 else ""
-			stance_text = "%s  ·  %s%s" % [phase_prefix, w_lbl, ward_tag]
+			is_vulnerable = float(active_target.get("boss_vulnerable_timer")) > 0.01
+			alert_banner = String(active_target.get("boss_alert_banner")) if float(active_target.get("boss_alert_banner_timer")) > 0.01 else ""
+			if is_active_lieutenant:
+				boss_phase = 1
+				is_enraged = false
+				is_rage_guard = false
+				var reg: String = String(active_target.get_meta("captain_region", "STRONGHOLD"))
+				var arch: String = String(active_target.get_meta("captain_archetype", "")).replace("_", " ").to_upper()
+				stance_text = "ICE WARD CAPTAIN  ·  %s  ·  %s" % [reg, arch]
+			else:
+				boss_phase = maxi(1, int(active_target.get("boss_phase")))
+				is_enraged = bool(active_target.get("boss_enraged")) or boss_phase >= 2
+				is_rage_guard = float(active_target.get("boss_rage_guard_timer")) > 0.01
+				var bmode: int = int(active_target.get("boss_mode"))
+				var w_lbl: String = "WAR SPEAR VOLLEY" if (bmode == 1 and boss_phase >= 2) else ("WAR SPEARS" if bmode == 1 else "HEAVY CLUB")
+				var phase_prefix: String = "PHASE III · BERSERKER" if boss_phase >= 3 else ("PHASE II · BLOODIED WARLORD" if boss_phase >= 2 else "PHASE I · ICE WARLORD")
+				var gf: Variant = active_target.get("game_flow")
+				var wards_left: int = int(gf.call("get_kravn_wards_remaining")) if (gf != null and gf.has_method("get_kravn_wards_remaining")) else 0
+				var ward_tag: String = ("  ·  %d ICE WARDS" % wards_left) if wards_left > 0 else ""
+				stance_text = "%s  ·  %s%s" % [phase_prefix, w_lbl, ward_tag]
 		else:
 			cur_hp = 0.0
 
@@ -141,9 +189,9 @@ func _draw() -> void:
 	var by: float = 44.0
 
 	# 1. Floating Special Elite Boss Title & Live Phase / Weapon Mode (zero boxes!)
-	var title_col := Color(1.0, 0.24, 0.18) if boss_phase >= 3 else (Color(1.0, 0.44, 0.24) if boss_phase >= 2 else Color(0.98, 0.90, 0.74))
+	var title_col := Color(1.0, 0.84, 0.36) if is_active_lieutenant else (Color(1.0, 0.24, 0.18) if boss_phase >= 3 else (Color(1.0, 0.44, 0.24) if boss_phase >= 2 else Color(0.98, 0.90, 0.74)))
 	_draw_outlined_centered(22.0, boss_title, 21, title_col)
-	var sub_col := Color(0.56, 0.94, 1.0) if is_rage_guard else (Color(1.0, 0.54, 0.22) if is_enraged else Color(0.94, 0.78, 0.46))
+	var sub_col := Color(0.64, 0.92, 1.0) if is_active_lieutenant else (Color(0.56, 0.94, 1.0) if is_rage_guard else (Color(1.0, 0.54, 0.22) if is_enraged else Color(0.94, 0.78, 0.46)))
 	_draw_outlined_centered(39.0, stance_text, 13, sub_col)
 
 	# 2. Weathered tapered dark bar slot (+ frost-cyan rim when Phase III Rage Guard is active!)
@@ -158,9 +206,9 @@ func _draw() -> void:
 	if lag_frac > disp_frac + 0.002:
 		draw_colored_polygon(_make_tapered(bx, by, BAR_W * lag_frac, BAR_H, 3.6), Color(1.0, 0.84, 0.52, 0.82 * a))
 
-	# 4. Crimson Warlord HP fill (pulses fiery orange-red in Phase II-III; frost-sheen during Rage Guard!)
+	# 4. Crimson Warlord HP fill (amber-crimson for Ice Ward Lieutenants; fiery/frost for Kravn!)
 	if disp_frac > 0.002:
-		var fill_col := Color(0.84, 0.14, 0.10, 0.96 * a)
+		var fill_col := Color(0.90, 0.34, 0.12, 0.96 * a) if is_active_lieutenant else Color(0.84, 0.14, 0.10, 0.96 * a)
 		if is_rage_guard:
 			var pw_g: float = 0.5 + 0.5 * sin(pulse_time * 9.0)
 			fill_col = fill_col.lerp(Color(0.32, 0.78, 0.98, 0.98 * a), 0.35 + pw_g * 0.25)
@@ -176,10 +224,11 @@ func _draw() -> void:
 		# Crisp upper highlight glint
 		draw_colored_polygon(_make_tapered(bx + 2.0, by + 1.0, maxf(0.0, BAR_W * disp_frac - 4.0), 3.0, 1.2), Color(1.0, 0.72, 0.62, 0.36 * a))
 
-	# 5. Dual Phase Divider Notches at 35% (Phase III) and 70% (Phase II)
-	for frac in [0.35, 0.70]:
-		var nx: float = bx + BAR_W * float(frac)
-		draw_line(Vector2(nx + 1.5, by - 2.0), Vector2(nx - 1.5, by + BAR_H + 2.0), Color(0.98, 0.86, 0.58, 0.86 * a), 2.0)
+	# 5. Dual Phase Divider Notches at 35% (Phase III) and 70% (Phase II) for Final Boss Kravn
+	if not is_active_lieutenant:
+		for frac in [0.35, 0.70]:
+			var nx: float = bx + BAR_W * float(frac)
+			draw_line(Vector2(nx + 1.5, by - 2.0), Vector2(nx - 1.5, by + BAR_H + 2.0), Color(0.98, 0.86, 0.58, 0.86 * a), 2.0)
 
 	# 6. Clean floating numeric HP counter right under the bar
 	_draw_outlined_centered(by + BAR_H + 17.0, "%d / %d" % [int(ceil(cur_hp)), int(round(max_hp))], 13, Color(0.96, 0.92, 0.84, 0.92))

@@ -248,6 +248,10 @@ var player_hp: float = 100.0
 var player_max_hp: float = 100.0
 var meat_heal_cd: float = 0.0
 const BOSS_MEAT_HEAL_CD := 3.5
+var player_burn_timer: float = 0.0
+var player_burn_tick_cd: float = 0.0
+var player_burn_dps: float = 4.0
+var player_burn_source: String = "Fire"
 var is_wheel_open: bool = false
 var is_resting: bool = false
 var hit_marker_timer: float = 0.0
@@ -1840,14 +1844,15 @@ func try_ignite_spear() -> bool:
 	if not has_fire_src:
 		_notify_toast("STAND BY A LIT FIRE OR CARRY A TORCH TO IGNITE SPEAR", Color(1.0, 0.62, 0.34))
 		return false
-	fire_spear_timer = 45.0
+	var fs_dur: float = 90.0 if _has_warlord_buff("warlord_grug") else 45.0
+	fire_spear_timer = fs_dur
 	if weapon_mode != WeaponMode.SPEAR:
 		_equip_weapon(WeaponMode.SPEAR)
 	else:
 		_sync_weapon_visibility()
 		_refresh_weapon_label()
 	AudioManager.play_sfx_2d("ui/ui_campfire_light", -2.0, 0.08, 0.25)
-	_notify_toast("FIRE SPEAR IGNITED · 45S BURN DAMAGE!", Color(1.0, 0.66, 0.24))
+	_notify_toast("FIRE SPEAR IGNITED · %dS BURN DAMAGE!" % int(fs_dur), Color(1.0, 0.66, 0.24))
 	return true
 
 
@@ -1922,12 +1927,31 @@ func _update_power_nap(delta: float) -> void:
 		_notify_toast("WELL-RESTED (4:00) · +15% SPEED · +20% HEADSHOT · +30 HP", Color(0.68, 0.98, 0.58))
 
 
+func _has_warlord_buff(buff_id: String) -> bool:
+	var p := get_parent()
+	if p == null:
+		return false
+	var gf: Variant = p.get("game_flow")
+	return gf != null and gf.has_method("has_warlord_buff") and bool(gf.call("has_warlord_buff", buff_id))
+
+
+func apply_player_burn(duration: float = 3.0, dps: float = 4.0, src_name: String = "Grug's Fire Spear") -> void:
+	if is_dead or is_swimming:
+		return
+	player_burn_timer = maxf(player_burn_timer, duration)
+	player_burn_dps = dps
+	player_burn_source = src_name
+	if player_burn_tick_cd <= 0.0:
+		player_burn_tick_cd = 0.75
+	_notify_toast("BURNING! (%s)" % src_name.to_upper(), Color(1.0, 0.46, 0.16))
+
+
 func eat_meat() -> bool:
 	if int(inv.get("meat", 0)) <= 0:
 		_notify_toast("NO MEAT — HUNT & SKIN WILDLIFE", Color(1.0, 0.56, 0.38))
 		return false
 	inv["meat"] = int(inv["meat"]) - 1
-	var heal_amt: float = 50.0 if _has_perk("brute_1") else 40.0
+	var heal_amt: float = (50.0 if _has_perk("brute_1") else 40.0) + (25.0 if _has_warlord_buff("warlord_zug") else 0.0)
 	var healed: float = minf(player_max_hp - player_hp, heal_amt)
 	player_hp = minf(player_max_hp, player_hp + heal_amt)
 	AudioManager.play_sfx_2d("ui/ui_eat_meat", -1.5, 0.07, 0.18)
@@ -2364,6 +2388,8 @@ func _check_melee_hit(range_m: float) -> void:
 	var is_torch: bool = (weapon_mode == WeaponMode.TORCH)
 	var is_club: bool = (weapon_mode == WeaponMode.CLUB)
 	var dmg: float = 68.0 if is_club else (22.0 if is_torch else ((36.0 if knife_tier >= 1 else 28.0) if is_knife else (56.0 if spear_tier >= 1 else 42.0)))
+	if _has_warlord_buff("warlord_krag"):
+		dmg *= 1.25
 
 	var ray_dirs: Array[Vector3] = []
 	if is_knife or is_torch or is_club:
@@ -3151,6 +3177,7 @@ func _cancel_skinning() -> void:
 	action_locked = false
 	cam_pitch = skin_prev_pitch
 	_set_stance(Stance.STAND)
+	# Re-equip previous weapon cleanly after skinning (including Heavy Club!)
 	_equip_weapon(skin_prev_weapon)
 
 
@@ -3203,6 +3230,7 @@ func _finish_skinning() -> void:
 			carve_fx_particles.global_position = target.global_position + Vector3(0.0, 0.52, 0.0)
 			carve_fx_particles.restart()
 			carve_fx_particles.emitting = true
+	# Re-equip previous weapon cleanly after skinning (including Heavy Club!)
 	_equip_weapon(skin_prev_weapon)
 
 
@@ -3562,6 +3590,8 @@ func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bo
 func _respawn() -> void:
 	is_dead = false
 	_clear_aim()
+	player_burn_timer = 0.0
+	player_burn_tick_cd = 0.0
 	action_locked = false
 	throw_pending = false
 	melee_hit_pending = false
@@ -3647,7 +3677,7 @@ func find_takedown_target() -> CharacterBody3D:
 		if not (node is CharacterBody3D) or not is_instance_valid(node):
 			continue
 		var en := node as CharacterBody3D
-		if bool(en.get_meta("is_dead", false)) or bool(en.get_meta("is_boss", false)) or bool(en.get_meta("is_elite_tanker", false)) or String(en.get_meta("enemy_class", "")) == "tanker":
+		if bool(en.get_meta("is_dead", false)) or bool(en.get_meta("is_boss", false)) or bool(en.get_meta("is_outpost_boss", false)) or bool(en.get_meta("is_elite_tanker", false)) or String(en.get_meta("enemy_class", "")) == "tanker":
 			continue
 		var epos: Vector3 = en.global_position
 		var diff: Vector3 = epos - ppos
@@ -3806,16 +3836,30 @@ func _finish_takedown() -> void:
 	is_takedown = false
 	takedown_victim = null
 	action_locked = false
+	melee_hit_pending = false
+	throw_pending = false
 	weapon_mode = takedown_prev_weapon
 	var wkey: String = _weapon_inv_key(weapon_mode)
-	ammo_in_hand = (weapon_mode == WeaponMode.NONE) or (wkey != "" and int(inv.get(wkey, 0)) > 0)
+	ammo_in_hand = (weapon_mode == WeaponMode.NONE) or (weapon_mode == WeaponMode.CLUB and has_heavy_club) or (wkey != "" and int(inv.get(wkey, 0)) > 0)
 	_sync_weapon_visibility()
 	_refresh_weapon_label()
+	if not is_dead and not is_swimming:
+		_play_anim(_idle_anim(), true, 0.12)
 
 
 func _physics_process(delta: float) -> void:
 	if meat_heal_cd > 0.0:
 		meat_heal_cd = maxf(0.0, meat_heal_cd - delta)
+	if player_burn_timer > 0.0:
+		if is_dead or is_swimming:
+			player_burn_timer = 0.0
+			player_burn_tick_cd = 0.0
+		else:
+			player_burn_timer = maxf(0.0, player_burn_timer - delta)
+			player_burn_tick_cd -= delta
+			if player_burn_tick_cd <= 0.0:
+				player_burn_tick_cd = 1.0
+				take_damage(player_burn_dps, Vector3.ZERO, player_burn_source)
 	if fire_spear_timer > 0.0:
 		fire_spear_timer = maxf(0.0, fire_spear_timer - delta)
 		if fire_spear_timer <= 0.0:
