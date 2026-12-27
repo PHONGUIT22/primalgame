@@ -697,6 +697,8 @@ func _draw_icons() -> void:
 					_draw_diamond(pt, psz, pcol)
 
 	# 2. UDAM ENEMIES (within ~110m — directional facing arrow for stealth & combat!)
+	# Hardcore / Ironman mode hides normal Krok enemy arrows from the minimap (only Boss Skull shows!)
+	var hide_enemy_radar: bool = (game_flow != null and game_flow.has_method("is_hardcore_rules") and bool(game_flow.call("is_hardcore_rules")))
 	var max_u2: float = UDAM_RADAR_RANGE * UDAM_RADAR_RANGE
 	for en_node in get_tree().get_nodes_in_group("demo_enemies"):
 		if not (en_node is Node3D) or not is_instance_valid(en_node):
@@ -704,11 +706,13 @@ func _draw_icons() -> void:
 		var en := en_node as Node3D
 		if bool(en.get_meta("is_dead", false)):
 			continue
+		var is_boss_e: bool = bool(en.get_meta("is_boss", false))
+		if hide_enemy_radar and not is_boss_e:
+			continue
 		var ep: Vector3 = en.global_position
 		var dx: float = ep.x - ppos.x
 		var dz: float = ep.z - ppos.z
 		var d2: float = dx * dx + dz * dz
-		var is_boss_e: bool = bool(en.get_meta("is_boss", false))
 		var radar_lim2: float = (165.0 * 165.0) if is_boss_e else max_u2
 		if d2 > radar_lim2:
 			continue

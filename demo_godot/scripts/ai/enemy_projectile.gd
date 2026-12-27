@@ -63,6 +63,7 @@ func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_sh
 	vel = dir * speed
 	set_meta("base_scale", Vector3.ONE)
 	set_meta("stuck", false)
+	set_meta("kind", 2)
 	set_meta("is_boss_spear", is_boss_spear)
 	if not shatter_on_impact:
 		set_meta("pickup_id", "spear")
@@ -178,6 +179,7 @@ func _physics_process(delta: float) -> void:
 	global_position = hpos - embed_dir * 1.000
 	is_stuck = true
 	set_meta("stuck", true)
+	set_meta("kind", 2)
 	set_meta("pickup_id", "spear")
 	set_meta("life", 45.0)
 	set_physics_process(false)

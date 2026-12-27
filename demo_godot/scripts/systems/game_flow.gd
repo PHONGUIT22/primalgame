@@ -51,18 +51,36 @@ var hunt_hint_timer: float = 0.0
 # Phase 1+2 Progression: Tribal Totems, Kravn Ice Wards & Run Stats
 const KRAVN_TOTAL_WARDS := 4
 const TOTEM_PERKS := {
-	"shadow_1": {"branch": "SHADOW SLACKER", "name": "SILENT FEET",     "cost": 1, "req": "",         "desc": "-55% footstep noise · +30% crouch speed · +25% night dmg"},
-	"shadow_2": {"branch": "SHADOW SLACKER", "name": "CHAIN TAKEDOWN",  "cost": 2, "req": "shadow_1", "desc": "Takedown auto-hurls a lethal knife at a nearby enemy (10m)"},
-	"hunter_1": {"branch": "APEX HUNTER",    "name": "MASTER SKINNER",  "cost": 1, "req": "",         "desc": "2x rare hides/horns/fangs/tusks · 40% faster skinning"},
-	"hunter_2": {"branch": "APEX HUNTER",    "name": "BEAST CALLER",    "cost": 2, "req": "hunter_1", "desc": "2x Meat Bait & Pebble attract range · +25% dmg vs Beasts & Boss"},
-	"brute_1":  {"branch": "KROK BREAKER",   "name": "THICK HIDE",      "cost": 1, "req": "",         "desc": "+40 Max HP (140) · +50 HP per meat eaten"},
-	"brute_2":  {"branch": "KROK BREAKER",   "name": "BONE CRUSHER",    "cost": 2, "req": "brute_1",  "desc": "2x Club/Spear stagger + AoE knockback · Spears pierce warriors"},
+	"shadow_1": {"branch": "SHADOW SLACKER", "name": "SILENT FEET",     "tier": 1, "cost": 1, "req": "",         "desc": "• -55% footstep noise\n• +30% crouch speed\n• +25% night damage"},
+	"shadow_2": {"branch": "SHADOW SLACKER", "name": "CHAIN TAKEDOWN",  "tier": 2, "cost": 2, "req": "shadow_1", "desc": "• Takedown auto-throws\n  a lethal knife at a 2nd\n  enemy within 10m"},
+	"hunter_1": {"branch": "APEX HUNTER",    "name": "MASTER SKINNER",  "tier": 1, "cost": 1, "req": "",         "desc": "• 2x rare hides, horns,\n  fangs & tusks\n• 40% faster skinning"},
+	"hunter_2": {"branch": "APEX HUNTER",    "name": "BEAST CALLER",    "tier": 2, "cost": 2, "req": "hunter_1", "desc": "• 2x Meat Bait & Pebble\n  attract range\n• +25% dmg vs Beasts & Boss"},
+	"brute_1":  {"branch": "KROK BREAKER",   "name": "THICK HIDE",      "tier": 1, "cost": 1, "req": "",         "desc": "• +40 Max HP (140 HP)\n• +50 HP per meat eaten\n• Instant +40 HP heal"},
+	"brute_2":  {"branch": "KROK BREAKER",   "name": "BONE CRUSHER",    "tier": 2, "cost": 2, "req": "brute_1",  "desc": "• 2x Club/Spear stagger\n• Club AoE knockback\n• Spears pierce warriors"},
 }
 var totem_points: int = 0
 var unlocked_perks: Dictionary = {}
 var ghost_clears_count: int = 0
 var power_naps_count: int = 0
 var elder_kills_count: int = 0
+
+# Phase 3 Replayability Engine: Modes, Run Telemetry, Best Records & Outpost Reset
+const RECORDS_PATH := "user://primal_records.json"
+const SAVE_FILE_PATH := "user://primal_save.json"
+var game_mode: String = "survivor" # "survivor", "hardcore", "ironman"
+var run_elapsed_seconds: float = 0.0
+var headshot_kills: int = 0
+var takedown_kills: int = 0
+var deaths_count: int = 0
+var boss_defeated: bool = false
+var boss_wards_at_kill: int = 0
+var outpost_reset_count: int = 0
+var run_summary_panel: Control = null
+var run_summary_grade_lbl: Label = null
+var run_summary_title_lbl: Label = null
+var run_summary_body_lbl: Label = null
+var run_summary_record_lbl: Label = null
+var run_summary_open: bool = false
 
 var combat_linger_timer: float = 0.0
 var ai_manual_pause_timer: float = 0.0
@@ -83,10 +101,12 @@ var buff_label: Label = null
 
 # Borderless Campfire Rest Overlay & Tribal Totem Sub-Panel
 var rest_panel: Control = null
+var rest_dim: ColorRect = null
 var rest_subtitle: Label = null
 var rest_main_vb: VBoxContainer = null
 var totem_vb: VBoxContainer = null
 var totem_pts_label: Label = null
+var totem_wards_label: Label = null
 var totem_btn_map: Dictionary = {}
 var in_totem_view: bool = false
 
@@ -108,10 +128,15 @@ func setup(demo_main: Node3D, player_node: CharacterBody3D, hud_canvas: CanvasLa
 		"name": "Mountain Cave",
 		"pos": active_checkpoint_pos,
 	})
+	var pend_mode: String = String(AudioManager.get_meta("pending_game_mode", ""))
+	if pend_mode in ["survivor", "hardcore", "ironman"]:
+		game_mode = pend_mode
+		AudioManager.set_meta("pending_game_mode", "")
 	if hud_canvas != null:
 		_build_objective_hud(hud_canvas)
 		_build_rest_panel(hud_canvas)
 		_build_death_overlay(hud_canvas)
+		_build_run_summary_panel(hud_canvas)
 
 
 func register_cave_guards(guards: Array) -> void:
@@ -225,11 +250,11 @@ func _build_rest_panel(canvas: CanvasLayer) -> void:
 	rest_panel.visible = false
 	canvas.add_child(rest_panel)
 
-	var dim := ColorRect.new()
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.04, 0.03, 0.02, 0.58)
-	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	rest_panel.add_child(dim)
+	rest_dim = ColorRect.new()
+	rest_dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rest_dim.color = Color(0.04, 0.03, 0.02, 0.62)
+	rest_dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rest_panel.add_child(rest_dim)
 
 	var vb := VBoxContainer.new()
 	vb.set_anchors_preset(Control.PRESET_CENTER)
@@ -277,51 +302,142 @@ func _build_rest_panel(canvas: CanvasLayer) -> void:
 	btn_exit.pressed.connect(close_campfire_rest)
 	vb.add_child(btn_exit)
 
-	# Tribal Totem Perks sub-view inside Campfire Rest overlay
+	# Tribal Totem Perks — Clear 3-Column Skill Tree Layout (Shadow / Hunter / Brute)
 	totem_vb = VBoxContainer.new()
 	totem_vb.set_anchors_preset(Control.PRESET_CENTER)
-	totem_vb.position = Vector2(-340, -255)
-	totem_vb.custom_minimum_size = Vector2(680, 0)
-	totem_vb.add_theme_constant_override("separation", 8)
+	totem_vb.position = Vector2(-460, -295)
+	totem_vb.custom_minimum_size = Vector2(920, 0)
+	totem_vb.add_theme_constant_override("separation", 14)
 	totem_vb.visible = false
 	rest_panel.add_child(totem_vb)
 
 	var t_hdr := Label.new()
 	t_hdr.text = "TRIBAL TOTEMS"
 	t_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	t_hdr.add_theme_font_size_override("font_size", 28)
-	t_hdr.add_theme_color_override("font_color", Color(1.0, 0.86, 0.44))
-	t_hdr.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.96))
+	t_hdr.add_theme_font_size_override("font_size", 32)
+	t_hdr.add_theme_color_override("font_color", Color(1.0, 0.88, 0.44))
+	t_hdr.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.98))
 	t_hdr.add_theme_constant_override("outline_size", 6)
 	totem_vb.add_child(t_hdr)
 
+	var stats_hb := HBoxContainer.new()
+	stats_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	stats_hb.add_theme_constant_override("separation", 34)
+	totem_vb.add_child(stats_hb)
+
 	totem_pts_label = Label.new()
-	totem_pts_label.text = "TOTEM POINTS: 0  ·  EARN BY CAPTURING OUTPOSTS & SLAYING ELDER BEASTS"
-	totem_pts_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	totem_pts_label.add_theme_font_size_override("font_size", 14)
-	totem_pts_label.add_theme_color_override("font_color", Color(0.84, 0.94, 0.78))
-	totem_pts_label.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.96))
-	totem_pts_label.add_theme_constant_override("outline_size", 4)
-	totem_vb.add_child(totem_pts_label)
+	totem_pts_label.text = "TOTEM POINTS: 0"
+	totem_pts_label.add_theme_font_size_override("font_size", 18)
+	totem_pts_label.add_theme_color_override("font_color", Color(1.0, 0.90, 0.40))
+	totem_pts_label.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.98))
+	totem_pts_label.add_theme_constant_override("outline_size", 5)
+	stats_hb.add_child(totem_pts_label)
+
+	totem_wards_label = Label.new()
+	totem_wards_label.text = "KRAVN ICE WARDS: 4/4"
+	totem_wards_label.add_theme_font_size_override("font_size", 16)
+	totem_wards_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0))
+	totem_wards_label.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.98))
+	totem_wards_label.add_theme_constant_override("outline_size", 4)
+	stats_hb.add_child(totem_wards_label)
+
+	var cols_hb := HBoxContainer.new()
+	cols_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	cols_hb.add_theme_constant_override("separation", 20)
+	totem_vb.add_child(cols_hb)
 
 	totem_btn_map.clear()
-	for pid in ["shadow_1", "shadow_2", "hunter_1", "hunter_2", "brute_1", "brute_2"]:
-		var spec: Dictionary = TOTEM_PERKS[pid]
-		var pbtn := _make_rest_button("%s · %s (%d PT)" % [String(spec["branch"]), String(spec["name"]), int(spec["cost"])])
-		pbtn.add_theme_font_size_override("font_size", 16)
-		pbtn.pressed.connect(_on_totem_perk_pressed.bind(pid))
-		totem_vb.add_child(pbtn)
-		var pdesc := Label.new()
-		pdesc.text = String(spec["desc"])
-		pdesc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		pdesc.add_theme_font_size_override("font_size", 13)
-		pdesc.add_theme_color_override("font_color", Color(0.84, 0.80, 0.72))
-		pdesc.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.95))
-		pdesc.add_theme_constant_override("outline_size", 3)
-		totem_vb.add_child(pdesc)
-		totem_btn_map[pid] = {"btn": pbtn, "desc": pdesc}
+	var branch_defs := [
+		{"title": "SHADOW SLACKER", "sub": "STEALTH & TAKEDOWN", "col": Color(0.64, 0.84, 1.0), "ids": ["shadow_1", "shadow_2"]},
+		{"title": "APEX HUNTER",    "sub": "HUNTING & BEASTS",   "col": Color(1.0, 0.76, 0.34), "ids": ["hunter_1", "hunter_2"]},
+		{"title": "KROK BREAKER",   "sub": "HP & HEAVY COMBAT",  "col": Color(1.0, 0.46, 0.38), "ids": ["brute_1", "brute_2"]},
+	]
+	for bdef in branch_defs:
+		var col_vb := VBoxContainer.new()
+		col_vb.custom_minimum_size = Vector2(288, 0)
+		col_vb.add_theme_constant_override("separation", 8)
+		cols_hb.add_child(col_vb)
 
-	var btn_back := _make_rest_button("ESC  BACK TO CAMPFIRE")
+		var bh := Label.new()
+		bh.text = String(bdef["title"])
+		bh.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		bh.add_theme_font_size_override("font_size", 20)
+		bh.add_theme_color_override("font_color", bdef["col"])
+		bh.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.98))
+		bh.add_theme_constant_override("outline_size", 5)
+		col_vb.add_child(bh)
+
+		var bs := Label.new()
+		bs.text = String(bdef["sub"])
+		bs.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		bs.add_theme_font_size_override("font_size", 12)
+		bs.add_theme_color_override("font_color", Color(0.76, 0.72, 0.64))
+		bs.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+		bs.add_theme_constant_override("outline_size", 3)
+		col_vb.add_child(bs)
+
+		var pids: Array = bdef["ids"]
+		for idx_p in range(pids.size()):
+			var pid: String = String(pids[idx_p])
+			var spec: Dictionary = TOTEM_PERKS[pid]
+			if idx_p > 0:
+				var arr := Label.new()
+				arr.text = "▼"
+				arr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				arr.add_theme_font_size_override("font_size", 16)
+				arr.add_theme_color_override("font_color", Color(0.82, 0.74, 0.54, 0.9))
+				col_vb.add_child(arr)
+
+			var card := PanelContainer.new()
+			card.custom_minimum_size = Vector2(288, 152)
+			var card_sb := StyleBoxFlat.new()
+			card_sb.bg_color = Color(0.075, 0.062, 0.050, 0.94)
+			card_sb.border_color = Color(0.36, 0.31, 0.25, 0.85)
+			card_sb.set_border_width_all(2)
+			card_sb.set_corner_radius_all(6)
+			card_sb.content_margin_left = 14
+			card_sb.content_margin_right = 14
+			card_sb.content_margin_top = 10
+			card_sb.content_margin_bottom = 10
+			card.add_theme_stylebox_override("panel", card_sb)
+			card.mouse_filter = Control.MOUSE_FILTER_STOP
+			card.gui_input.connect(func(ev: InputEvent) -> void:
+				if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+					_on_totem_perk_pressed(pid)
+			)
+			col_vb.add_child(card)
+
+			var cvb := VBoxContainer.new()
+			cvb.add_theme_constant_override("separation", 6)
+			card.add_child(cvb)
+
+			var pbtn := _make_rest_button("TIER %d · %s" % [int(spec["tier"]), String(spec["name"])])
+			pbtn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			pbtn.add_theme_font_size_override("font_size", 16)
+			pbtn.pressed.connect(_on_totem_perk_pressed.bind(pid))
+			cvb.add_child(pbtn)
+
+			var pdesc := Label.new()
+			pdesc.text = String(spec["desc"])
+			pdesc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			pdesc.add_theme_font_size_override("font_size", 13)
+			pdesc.add_theme_color_override("font_color", Color(0.92, 0.89, 0.82))
+			pdesc.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+			pdesc.add_theme_constant_override("outline_size", 3)
+			cvb.add_child(pdesc)
+
+			var pstat := Label.new()
+			pstat.text = "COST: %d PT" % int(spec["cost"])
+			pstat.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			pstat.add_theme_font_size_override("font_size", 12)
+			pstat.add_theme_color_override("font_color", Color(0.86, 0.80, 0.66))
+			pstat.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+			pstat.add_theme_constant_override("outline_size", 3)
+			cvb.add_child(pstat)
+
+			totem_btn_map[pid] = {"btn": pbtn, "desc": pdesc, "stat": pstat, "card": card, "sb": card_sb}
+
+	var btn_back := _make_rest_button("ESC   BACK TO CAMPFIRE")
 	btn_back.pressed.connect(close_totem_view)
 	totem_vb.add_child(btn_back)
 
@@ -396,6 +512,294 @@ func _build_death_overlay(canvas: CanvasLayer) -> void:
 	death_prompt_label.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.02, 0.95))
 	death_prompt_label.add_theme_constant_override("outline_size", 4)
 	vb.add_child(death_prompt_label)
+
+
+func _build_run_summary_panel(canvas: CanvasLayer) -> void:
+	run_summary_panel = Control.new()
+	run_summary_panel.name = "RunSummaryPanel"
+	run_summary_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	run_summary_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	run_summary_panel.visible = false
+	canvas.add_child(run_summary_panel)
+
+	var dim := ColorRect.new()
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.03, 0.024, 0.018, 0.84)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	run_summary_panel.add_child(dim)
+
+	var vb := VBoxContainer.new()
+	vb.set_anchors_preset(Control.PRESET_CENTER)
+	vb.position = Vector2(-340, -255)
+	vb.custom_minimum_size = Vector2(680, 0)
+	vb.add_theme_constant_override("separation", 10)
+	run_summary_panel.add_child(vb)
+
+	var hdr := Label.new()
+	hdr.text = "PRIMAL SLACKER · RUN COMPLETE"
+	hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hdr.add_theme_font_size_override("font_size", 22)
+	hdr.add_theme_color_override("font_color", Color(0.94, 0.88, 0.72))
+	hdr.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+	hdr.add_theme_constant_override("outline_size", 5)
+	vb.add_child(hdr)
+
+	run_summary_grade_lbl = Label.new()
+	run_summary_grade_lbl.text = "RANK S"
+	run_summary_grade_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	run_summary_grade_lbl.add_theme_font_size_override("font_size", 52)
+	run_summary_grade_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.30))
+	run_summary_grade_lbl.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.01, 0.98))
+	run_summary_grade_lbl.add_theme_constant_override("outline_size", 8)
+	vb.add_child(run_summary_grade_lbl)
+
+	run_summary_title_lbl = Label.new()
+	run_summary_title_lbl.text = "GRANDMASTER OF THE NAP"
+	run_summary_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	run_summary_title_lbl.add_theme_font_size_override("font_size", 20)
+	run_summary_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.34))
+	run_summary_title_lbl.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.01, 0.96))
+	run_summary_title_lbl.add_theme_constant_override("outline_size", 5)
+	vb.add_child(run_summary_title_lbl)
+
+	run_summary_body_lbl = Label.new()
+	run_summary_body_lbl.text = ""
+	run_summary_body_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	run_summary_body_lbl.add_theme_font_size_override("font_size", 16)
+	run_summary_body_lbl.add_theme_color_override("font_color", Color(0.95, 0.92, 0.84))
+	run_summary_body_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+	run_summary_body_lbl.add_theme_constant_override("outline_size", 4)
+	vb.add_child(run_summary_body_lbl)
+
+	run_summary_record_lbl = Label.new()
+	run_summary_record_lbl.text = ""
+	run_summary_record_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	run_summary_record_lbl.add_theme_font_size_override("font_size", 14)
+	run_summary_record_lbl.add_theme_color_override("font_color", Color(0.58, 1.0, 0.62))
+	run_summary_record_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
+	run_summary_record_lbl.add_theme_constant_override("outline_size", 4)
+	vb.add_child(run_summary_record_lbl)
+
+	var btn_cont := _make_rest_button("CONTINUE EXPLORING VALLEY")
+	btn_cont.pressed.connect(close_run_summary)
+	vb.add_child(btn_cont)
+
+	var btn_reset := _make_rest_button("RESET ALL 22 OUTPOSTS  (KEEP GEAR & PERKS)")
+	btn_reset.pressed.connect(reset_all_outposts)
+	vb.add_child(btn_reset)
+
+	var btn_menu := _make_rest_button("RETURN TO TITLE MENU")
+	btn_menu.pressed.connect(_on_summary_title_menu)
+	vb.add_child(btn_menu)
+
+
+func is_hardcore_rules() -> bool:
+	return game_mode == "hardcore" or game_mode == "ironman"
+
+
+func is_ironman() -> bool:
+	return game_mode == "ironman"
+
+
+func get_mode_label() -> String:
+	if game_mode == "ironman":
+		return "IRONMAN SLACKER"
+	if game_mode == "hardcore":
+		return "PRIMAL HARDCORE"
+	return "SURVIVOR"
+
+
+func record_kill_stat(is_hs: bool, is_td: bool) -> void:
+	if is_hs:
+		headshot_kills += 1
+	if is_td:
+		takedown_kills += 1
+
+
+func on_boss_slain() -> void:
+	boss_defeated = true
+	boss_wards_at_kill = get_kravn_wards_remaining()
+
+
+func is_run_summary_open() -> bool:
+	return run_summary_open
+
+
+func load_records() -> Dictionary:
+	if not FileAccess.file_exists(RECORDS_PATH):
+		return {}
+	var f := FileAccess.open(RECORDS_PATH, FileAccess.READ)
+	if f == null:
+		return {}
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	return parsed if parsed is Dictionary else {}
+
+
+func _grade_rank_val(g: String) -> int:
+	match g:
+		"S":
+			return 4
+		"A":
+			return 3
+		"B":
+			return 2
+		_:
+			return 1
+
+
+func compute_run_grade() -> Dictionary:
+	var cap_total: int = 0
+	for op in outposts:
+		if is_instance_valid(op) and op.has_method("is_captured") and bool(op.call("is_captured")):
+			cap_total += 1
+	var score: int = 40
+	score += cap_total * 3
+	score += ghost_clears_count * 10
+	score += boss_wards_at_kill * 14
+	score += elder_kills_count * 6
+	score += mini(headshot_kills, 30)
+	score += mini(takedown_kills, 20) * 2
+	score += mini(power_naps_count, 5) * 3
+	if game_mode == "ironman":
+		score += 45
+	elif game_mode == "hardcore":
+		score += 25
+	score -= deaths_count * 12
+	if run_elapsed_seconds <= 1200.0:
+		score += 15
+	elif run_elapsed_seconds <= 2400.0:
+		score += 8
+
+	var grade: String = "C"
+	var gcol := Color(0.86, 0.82, 0.74)
+	if score >= 115:
+		grade = "S"
+		gcol = Color(1.0, 0.86, 0.28)
+	elif score >= 85:
+		grade = "A"
+		gcol = Color(0.58, 1.0, 0.62)
+	elif score >= 55:
+		grade = "B"
+		gcol = Color(0.62, 0.88, 1.0)
+
+	var title: String = "PRIMAL SURVIVOR"
+	if game_mode == "ironman":
+		title = "IRONMAN SLACKER LEGEND"
+	elif boss_wards_at_kill >= 3:
+		title = "UNWARDED WARLORD SLAYER"
+	elif ghost_clears_count >= 5:
+		title = "GHOST OF THE VALLEY"
+	elif power_naps_count >= 3:
+		title = "GRANDMASTER OF THE NAP"
+	elif game_mode == "hardcore":
+		title = "APEX HARDCORE HUNTER"
+
+	return {"grade": grade, "color": gcol, "title": title, "score": score, "captured": cap_total}
+
+
+func _save_run_record(res: Dictionary) -> bool:
+	var rec: Dictionary = load_records()
+	var grade: String = String(res["grade"])
+	var title: String = String(res["title"])
+	var is_new_best: bool = false
+	var prev_grade: String = String(rec.get("best_grade", ""))
+	if prev_grade == "" or _grade_rank_val(grade) > _grade_rank_val(prev_grade):
+		rec["best_grade"] = grade
+		rec["best_title"] = title
+		is_new_best = true
+	var prev_time: float = float(rec.get("best_time_sec", 999999.0))
+	if run_elapsed_seconds > 1.0 and run_elapsed_seconds < prev_time:
+		rec["best_time_sec"] = run_elapsed_seconds
+		is_new_best = true
+	rec["best_ghosts"] = maxi(int(rec.get("best_ghosts", 0)), ghost_clears_count)
+	rec["total_clears"] = int(rec.get("total_clears", 0)) + 1
+	if game_mode == "ironman":
+		rec["ironman_clears"] = int(rec.get("ironman_clears", 0)) + 1
+	rec["last_mode"] = get_mode_label()
+	var f := FileAccess.open(RECORDS_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(rec, "\t"))
+		f.close()
+	return is_new_best
+
+
+func show_run_summary() -> void:
+	if run_summary_panel == null:
+		return
+	var res: Dictionary = compute_run_grade()
+	var new_rec: bool = _save_run_record(res)
+	var mins: int = int(run_elapsed_seconds) / 60
+	var secs: int = int(run_elapsed_seconds) % 60
+	var tot_ops: int = outposts.size()
+	run_summary_grade_lbl.text = "RANK %s" % String(res["grade"])
+	run_summary_grade_lbl.add_theme_color_override("font_color", res["color"])
+	run_summary_title_lbl.text = String(res["title"])
+	run_summary_body_lbl.text = (
+		"MODE: %s   ·   TIME: %02d:%02d\n" % [get_mode_label(), mins, secs]
+		+ "OUTPOSTS LIBERATED: %d / %d   ·   GHOST CLEARS: %d\n" % [int(res["captured"]), tot_ops, ghost_clears_count]
+		+ "HEADSHOTS: %d   ·   TAKEDOWNS: %d   ·   POWER NAPS: %d\n" % [headshot_kills, takedown_kills, power_naps_count]
+		+ "DEATHS: %d   ·   KRAVN WARDS AT KILL: %d / %d   ·   SCORE: %d" % [deaths_count, boss_wards_at_kill, KRAVN_TOTAL_WARDS, int(res["score"])]
+	)
+	run_summary_record_lbl.text = "NEW PERSONAL RECORD SAVED!" if new_rec else "RECORD LOGGED · TRY HARDCORE OR IRONMAN NEXT!"
+	run_summary_open = true
+	run_summary_panel.visible = true
+	if player != null:
+		player.set("is_resting", true)
+		player.set("is_aiming", false)
+		player.set("mouse_locked", false)
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+
+
+func close_run_summary() -> void:
+	run_summary_open = false
+	if run_summary_panel != null:
+		run_summary_panel.visible = false
+	if player != null:
+		player.set("is_resting", false)
+		if bool(player.get("is_first_person")):
+			player.set("mouse_locked", true)
+			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+
+
+func _on_summary_title_menu() -> void:
+	close_run_summary()
+	if main != null:
+		var gm: Variant = main.get("game_menu")
+		if gm != null and gm.has_method("open_menu"):
+			gm.call("open_menu", true)
+
+
+func reset_all_outposts() -> void:
+	close_run_summary()
+	outpost_reset_count += 1
+	var hp_mult: float = 1.0 + 0.20 * float(outpost_reset_count)
+	for op in outposts:
+		if is_instance_valid(op) and op.has_method("force_reset_for_replay"):
+			op.call("force_reset_for_replay", hp_mult)
+	# Reset checkpoints back to Mountain Cave while keeping ALL gear, forged weapons, armor & perks!
+	checkpoints.clear()
+	var cave_p := Vector3(-278.8, 55.7, 59.3)
+	checkpoints.append({"id": "mountain_cave", "name": "Mountain Cave", "pos": cave_p})
+	active_checkpoint_pos = cave_p
+	active_checkpoint_name = "Mountain Cave"
+	if player != null:
+		player.set("spawn_point", cave_p)
+		player.global_position = cave_p
+		player.velocity = Vector3.ZERO
+		player.reset_physics_interpolation()
+		player.set("player_hp", float(player.get("player_max_hp")))
+	if main != null:
+		var ed: Variant = main.get("ending_director")
+		if ed != null:
+			ed.set("boss_defeat_played", false)
+		var wd: Variant = main.get("wildlife_director")
+		if wd != null and wd.has_method("reset_player_hostility"):
+			wd.call("reset_player_hostility")
+		if main.has_method("show_toast"):
+			main.call("show_toast", "ALL 22 OUTPOSTS RESET — VETERAN WAVE %d (+%d%% ENEMY HP)!" % [outpost_reset_count, int(roundf((hp_mult - 1.0) * 100.0))], Color(1.0, 0.78, 0.30))
+	combat_linger_timer = 0.0
+	_update_objective_hud()
 
 
 # ==============================================================================
@@ -566,6 +970,8 @@ func unlock_perk(perk_id: String) -> bool:
 
 func open_totem_view() -> void:
 	in_totem_view = true
+	if rest_dim != null:
+		rest_dim.color = Color(0.03, 0.024, 0.018, 0.84)
 	if rest_main_vb != null:
 		rest_main_vb.visible = false
 	if totem_vb != null:
@@ -575,6 +981,8 @@ func open_totem_view() -> void:
 
 func close_totem_view() -> void:
 	in_totem_view = false
+	if rest_dim != null:
+		rest_dim.color = Color(0.04, 0.03, 0.02, 0.62)
 	if totem_vb != null:
 		totem_vb.visible = false
 	if rest_main_vb != null:
@@ -596,22 +1004,41 @@ func _on_totem_perk_pressed(perk_id: String) -> void:
 
 func _refresh_totem_ui() -> void:
 	if totem_pts_label != null:
+		totem_pts_label.text = "TOTEM POINTS: %d   ·   GHOST CLEARS: %d" % [totem_points, ghost_clears_count]
+	if totem_wards_label != null:
 		var wards_left: int = get_kravn_wards_remaining()
-		var ward_txt: String = "KRAVN ICE WARDS: %d/%d" % [wards_left, KRAVN_TOTAL_WARDS] if wards_left > 0 else "KRAVN ICE WARDS: SHATTERED"
-		totem_pts_label.text = "TOTEM POINTS: %d  ·  GHOST CLEARS: %d  ·  %s" % [totem_points, ghost_clears_count, ward_txt]
+		totem_wards_label.text = ("KRAVN ICE WARDS: %d/%d" % [wards_left, KRAVN_TOTAL_WARDS]) if wards_left > 0 else "KRAVN ICE WARDS: ALL BROKEN"
+		totem_wards_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0) if wards_left > 0 else Color(0.56, 1.0, 0.64))
 	for pid in totem_btn_map.keys():
 		var row: Dictionary = totem_btn_map[pid]
 		var btn := row["btn"] as Button
+		var stat := row["stat"] as Label
+		var sb := row["sb"] as StyleBoxFlat
 		var spec: Dictionary = TOTEM_PERKS[pid]
+		var cost: int = int(spec["cost"])
+		var req: String = String(spec.get("req", ""))
+		btn.text = "T%d · %s" % [int(spec["tier"]), String(spec["name"])]
 		if has_perk(pid):
-			btn.text = "[ACTIVE]  %s · %s" % [String(spec["branch"]), String(spec["name"])]
-			btn.add_theme_color_override("font_color", Color(0.58, 1.0, 0.54))
+			btn.add_theme_color_override("font_color", Color(0.56, 1.0, 0.56))
+			stat.text = "★ ACTIVE"
+			stat.add_theme_color_override("font_color", Color(0.56, 1.0, 0.56))
+			sb.bg_color = Color(0.06, 0.14, 0.08, 0.95)
+			sb.border_color = Color(0.45, 0.95, 0.48, 0.95)
 		elif can_unlock_perk(pid):
-			btn.text = "UNLOCK  %s · %s (%d PT)" % [String(spec["branch"]), String(spec["name"]), int(spec["cost"])]
-			btn.add_theme_color_override("font_color", Color(1.0, 0.90, 0.44))
+			btn.add_theme_color_override("font_color", Color(1.0, 0.90, 0.40))
+			stat.text = "CLICK TO UNLOCK  ·  %d PT" % cost
+			stat.add_theme_color_override("font_color", Color(1.0, 0.88, 0.36))
+			sb.bg_color = Color(0.14, 0.11, 0.05, 0.95)
+			sb.border_color = Color(1.0, 0.82, 0.30, 0.95)
 		else:
-			btn.text = "%s · %s (%d PT)" % [String(spec["branch"]), String(spec["name"]), int(spec["cost"])]
-			btn.add_theme_color_override("font_color", Color(0.68, 0.64, 0.58))
+			btn.add_theme_color_override("font_color", Color(0.70, 0.66, 0.60))
+			if req != "" and not has_perk(req):
+				stat.text = "LOCKED  ·  UNLOCK TIER 1 FIRST"
+			else:
+				stat.text = "NEED %d PT" % cost
+			stat.add_theme_color_override("font_color", Color(0.66, 0.58, 0.52))
+			sb.bg_color = Color(0.07, 0.06, 0.05, 0.88)
+			sb.border_color = Color(0.30, 0.26, 0.22, 0.72)
 
 
 func get_captured_non_citadel_count() -> int:
@@ -910,13 +1337,22 @@ func handle_rest_key(keycode: int) -> bool:
 func on_player_died(attacker_name: String = "Enemy") -> void:
 	if session_state == SessionState.CAMPFIRE_REST:
 		close_campfire_rest(false)
+	deaths_count += 1
 	last_killer_name = attacker_name
 	death_respawn_timer = 4.5
 	set_session_state(SessionState.PLAYER_DEAD)
 
-	var nearest := find_nearest_checkpoint(player.global_position if player != null else active_checkpoint_pos)
-	if death_detail_label != null:
-		death_detail_label.text = "Killed by: %s  |  Nearest Campfire: %s" % [last_killer_name, String(nearest["name"])]
+	if is_ironman():
+		if FileAccess.file_exists(SAVE_FILE_PATH):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_FILE_PATH))
+		if death_detail_label != null:
+			death_detail_label.text = "IRONMAN RUN ENDED — Killed by: %s (Save Erased)" % last_killer_name
+		if death_prompt_label != null:
+			death_prompt_label.text = "Returning to Title Menu..."
+	else:
+		var nearest := find_nearest_checkpoint(player.global_position if player != null else active_checkpoint_pos)
+		if death_detail_label != null:
+			death_detail_label.text = "Killed by: %s  |  Nearest Campfire: %s" % [last_killer_name, String(nearest["name"])]
 	if death_overlay != null:
 		death_overlay.visible = true
 
@@ -1068,13 +1504,24 @@ func _process(delta: float) -> void:
 		if main != null and main.has_method("show_toast"):
 			main.call("show_toast", "DANGER NEARBY — LEFT CAMPFIRE", Color(1.0, 0.42, 0.28))
 
-	# Auto-respawn countdown when PLAYER_DEAD
+	if session_state == SessionState.EXPLORE and not run_summary_open:
+		run_elapsed_seconds += delta
+
+	# Auto-respawn countdown when PLAYER_DEAD (or return to Title Menu on IRONMAN permadeath!)
 	if session_state == SessionState.PLAYER_DEAD:
 		death_respawn_timer -= delta
 		if death_prompt_label != null:
-			death_prompt_label.text = "Respawning at nearest campfire · %.1fs" % maxf(0.0, death_respawn_timer)
+			if is_ironman():
+				death_prompt_label.text = "IRONMAN PERMADEATH · Returning to Title Menu · %.1fs" % maxf(0.0, death_respawn_timer)
+			else:
+				death_prompt_label.text = "Respawning at nearest campfire · %.1fs" % maxf(0.0, death_respawn_timer)
 		if death_respawn_timer <= 0.0:
-			respawn_player(true)
+			if is_ironman():
+				AudioManager.set_meta("pending_game_mode", "survivor")
+				get_tree().paused = false
+				get_tree().reload_current_scene()
+			else:
+				respawn_player(true)
 
 	# Natural sunrise crossing 06:00 triggers regional Dawn Respawn!
 	if main != null and player != null and session_state == SessionState.EXPLORE:

@@ -852,7 +852,10 @@ func _apply_mob_strike(attacker_e: Dictionary, target_node: Node3D, damage: floa
 	if target_node == player:
 		if game_flow != null and game_flow.has_method("notify_combat_activity"):
 			game_flow.call("notify_combat_activity", 6.0)
-		player.call("take_damage", damage, an.global_position, String(attacker_e["display_name"]))
+		var beast_pl_dmg: float = damage
+		if game_flow != null and game_flow.has_method("is_hardcore_rules") and bool(game_flow.call("is_hardcore_rules")):
+			beast_pl_dmg *= 1.30
+		player.call("take_damage", beast_pl_dmg, an.global_position, String(attacker_e["display_name"]))
 		return
 	if bool(target_node.get_meta("is_dead", false)):
 		return

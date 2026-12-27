@@ -274,6 +274,7 @@ func configure(cfg: Dictionary) -> void:
 	set_meta("weapon_kind", weapon_kind)
 	set_meta("display_name", display_name)
 	set_meta("max_hp", max_hp)
+	set_meta("base_max_hp", max_hp)
 	set_meta("hp", hp)
 	set_meta("meat_yield", 0)
 	set_meta("is_dead", false)
@@ -736,6 +737,10 @@ func _set_lod_culled(culled: bool) -> void:
 	visible = not culled
 	if anim_player != null and is_instance_valid(anim_player):
 		anim_player.active = not culled
+	var col_disabled: bool = culled or (state == State.DEAD)
+	for ch in get_children():
+		if ch is CollisionShape3D:
+			(ch as CollisionShape3D).disabled = col_disabled
 	if culled:
 		if alert_label != null:
 			alert_label.visible = false
@@ -1712,6 +1717,10 @@ func _update_perception(delta: float) -> void:
 		elif stance_id == 1:
 			vis_range *= 0.78
 
+	# Hardcore / Ironman mode: Krok soldiers spot the player 22% further away!
+	if game_flow != null and game_flow.has_method("is_hardcore_rules") and bool(game_flow.call("is_hardcore_rules")):
+		vis_range *= 1.22
+
 	# Once player becomes Enemy of the Udam Tribe, ALL outposts & war parties hunt more aggressively!
 	if eval_tgt == player and is_tribe_enemy and not is_cave_guard and not in_combat:
 		vis_range *= 1.15
@@ -2123,6 +2132,8 @@ func _execute_attack_hit() -> void:
 					lead_v = lead_v.normalized() * 5.2
 				aim_tgt += lead_v
 		var proj_dmg: float = (26.0 if boss_phase >= 3 else (22.0 if boss_phase >= 2 else 18.0)) if is_boss else 18.0
+		if game_flow != null and game_flow.has_method("is_hardcore_rules") and bool(game_flow.call("is_hardcore_rules")):
+			proj_dmg *= 1.35
 		var volley_angles: Array = [0.0, -7.5, 7.5] if (is_boss and boss_phase >= 2) else [0.0]
 		for yaw_off in volley_angles:
 			var proj := Node3D.new()
@@ -2172,6 +2183,8 @@ func _execute_attack_hit() -> void:
 		var wards_atk: int = int(game_flow.call("get_kravn_wards_remaining"))
 		if wards_atk > 0:
 			dmg *= (1.0 + float(wards_atk) * 0.08)
+	if game_flow != null and game_flow.has_method("is_hardcore_rules") and bool(game_flow.call("is_hardcore_rules")):
+		dmg *= 1.35
 
 	if flat_dist <= reach and height_diff <= 2.4 and (flat_dist <= 1.35 or fwd.dot(dir_n) >= min_dot):
 		if target_node == player:
@@ -2971,6 +2984,8 @@ func _spawn_boss_shockwave(origin: Vector3, skip_player_hit: bool = false) -> vo
 	ring.scale = Vector3(1.2, 0.45, 1.2)
 
 	var sw_dmg: float = 24.0 if boss_phase >= 3 else (20.0 if boss_phase >= 2 else 16.0)
+	if game_flow != null and game_flow.has_method("is_hardcore_rules") and bool(game_flow.call("is_hardcore_rules")):
+		sw_dmg *= 1.35
 	boss_shockwaves.append({
 		"mesh": ring,
 		"mat": mat,

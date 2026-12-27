@@ -74,6 +74,9 @@ var current_weapon_label: String = "Stone Spear"
 var current_stance_label: String = "Standing"
 var fast_explore_mode: bool = false
 var is_aiming: bool = false
+var rmb_down: bool = false
+var aim_release_grace: float = 0.0
+const AIM_RELEASE_DEBOUNCE := 0.12
 var is_first_person: bool = true
 
 var stance: int = Stance.STAND
@@ -281,6 +284,17 @@ var bot_move: Vector2 = Vector2.ZERO
 var bot_sprint: bool = false
 
 var projectiles: Array[Node3D] = []
+
+
+func _clear_aim() -> void:
+	rmb_down = false
+	aim_release_grace = 0.0
+	is_aiming = false
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_clear_aim()
 
 
 func _ready() -> void:
@@ -1517,7 +1531,9 @@ func _compute_throw_solution(kind: int) -> Dictionary:
 
 
 func _update_aim_arc() -> void:
-	var show_arc: bool = is_aiming and ammo_in_hand and not is_dead and weapon_mode in [WeaponMode.KNIFE, WeaponMode.SPEAR, WeaponMode.PEBBLE]
+	var wkey_arc: String = _weapon_inv_key(weapon_mode)
+	var has_throw_ammo: bool = ammo_in_hand or (respawn_weapon_timer > 0.0 and wkey_arc != "" and int(inv.get(wkey_arc, 0)) > 0)
+	var show_arc: bool = is_aiming and has_throw_ammo and not is_dead and not is_swimming and weapon_mode in [WeaponMode.KNIFE, WeaponMode.SPEAR, WeaponMode.PEBBLE, WeaponMode.BAIT]
 	if not show_arc:
 		for d in arc_dots:
 			d.visible = false
@@ -1620,7 +1636,7 @@ func add_item(item_id: String, amt: int = 1) -> int:
 	var added: int = maxi(0, new_val - cur)
 	inv[item_id] = new_val
 	# Auto-draw weapon if player is currently holding that empty slot!
-	if added > 0 and ((item_id == "knife" and weapon_mode == WeaponMode.KNIFE) or (item_id == "spear" and weapon_mode == WeaponMode.SPEAR) or (item_id == "stone" and weapon_mode == WeaponMode.PEBBLE)):
+	if added > 0 and ((item_id == "knife" and weapon_mode == WeaponMode.KNIFE) or (item_id == "spear" and weapon_mode == WeaponMode.SPEAR) or (item_id == "stone" and weapon_mode == WeaponMode.PEBBLE) or (item_id == "meat" and weapon_mode == WeaponMode.BAIT)):
 		if not ammo_in_hand and int(inv[item_id]) > 0:
 			ammo_in_hand = true
 			respawn_weapon_timer = 0.0
@@ -1851,7 +1867,7 @@ func try_power_nap() -> bool:
 	nap_timer = 0.0
 	nap_prev_pitch = cam_pitch
 	action_locked = true
-	is_aiming = false
+	_clear_aim()
 	_set_stance(Stance.PRONE)
 	_notify_toast("UNROLLING SLEEPING MAT · POWER NAP...", Color(1.0, 0.88, 0.52))
 	if p != null:
@@ -1963,11 +1979,16 @@ func _equip_weapon(mode: int) -> void:
 	if mode == WeaponMode.CLUB and not has_heavy_club:
 		_notify_toast("CRAFT HEAVY CLUB FIRST (TAB · 2 BEAR PELT + 2 WOOD)", Color(1.0, 0.68, 0.36))
 		return
+	if not is_dead and not is_skinning and not is_takedown and not is_napping:
+		throw_pending = false
+		melee_hit_pending = false
+		action_locked = false
 	weapon_mode = mode
 	var key: String = _weapon_inv_key(mode)
 	ammo_in_hand = (mode == WeaponMode.NONE) or (mode == WeaponMode.CLUB and has_heavy_club) or (key != "" and int(inv.get(key, 0)) > 0)
 	respawn_weapon_timer = 0.0
-	is_aiming = false
+	var can_keep_aim: bool = (not bot_active) and rmb_down and not is_dead and not is_swimming and not is_wheel_open and not is_resting and not is_skinning and not is_takedown and not is_napping
+	is_aiming = can_keep_aim and (mode in [WeaponMode.KNIFE, WeaponMode.SPEAR, WeaponMode.PEBBLE, WeaponMode.BAIT, WeaponMode.TORCH])
 	if not is_swimming and not is_skinning:
 		vm_equip_drop = 0.24
 	_sync_weapon_visibility()
@@ -2118,13 +2139,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 			if is_first_person:
-				_cycle_weapon(-1)
+				# Prevent accidental scroll-wheel weapon swap from breaking aim while holding Right-Click in combat!
+				if not is_aiming:
+					_cycle_weapon(-1)
 			else:
 				tp_cam_dist = clampf(tp_cam_dist - 0.55, 2.0, 11.0)
 				_apply_cam_rotation()
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
 			if is_first_person:
-				_cycle_weapon(1)
+				if not is_aiming:
+					_cycle_weapon(1)
 			else:
 				tp_cam_dist = clampf(tp_cam_dist + 0.55, 2.0, 11.0)
 				_apply_cam_rotation()
@@ -2145,21 +2169,30 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			if not is_dead and not is_swimming:
 				if event.pressed:
+					# Auto-capture mouse cleanly on RMB press too (prevents focus mismatch!)
+					if is_first_person and not mouse_locked and not OS.has_feature("web"):
+						mouse_locked = true
+						Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 					# Right-Click hold aims current throwable (if empty-handed, auto-pick Pebble!)
 					if weapon_mode == WeaponMode.NONE:
 						_equip_weapon(WeaponMode.PEBBLE)
+					rmb_down = true
+					aim_release_grace = 0.0
 					is_aiming = true
 				else:
-					is_aiming = false
+					# Short 120ms debounce absorbs hardware RMB micro-bounces during combat without delaying release!
+					rmb_down = false
+					if is_aiming:
+						aim_release_grace = AIM_RELEASE_DEBOUNCE
 			else:
-				is_aiming = false
+				_clear_aim()
 			dragging_cam = false
 
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_F2:
 				mouse_locked = not mouse_locked
-				is_aiming = false
+				_clear_aim()
 				Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if mouse_locked else Input.MOUSE_MODE_VISIBLE)
 			KEY_C:
 				if not is_dead and not is_swimming:
@@ -2463,7 +2496,7 @@ func take_damage(amount: float, from_pos: Vector3 = Vector3.ZERO, attacker_name:
 	if player_hp <= 0.0:
 		AudioManager.play_sfx_2d("player/player_death", 0.0, 0.04, 0.50)
 		is_dead = true
-		is_aiming = false
+		_clear_aim()
 		is_resting = false
 		action_locked = true
 		throw_pending = false
@@ -2497,6 +2530,12 @@ func _damage_mob(mob: Node3D, damage: float, attacker: Node3D = null, hit_info: 
 		hit_marker_kill = died
 		hit_marker_headshot = is_hs
 	_update_mob_hp_bar(mob)
+	if died and by_player:
+		var p_stat := get_parent()
+		if p_stat != null:
+			var gf_stat: Variant = p_stat.get("game_flow")
+			if gf_stat != null and gf_stat.has_method("record_kill_stat"):
+				gf_stat.call("record_kill_stat", is_hs, false)
 	if died:
 		# WildlifeDirector.on_mob_attacked() already starts Death without resetting to rest pose;
 		# only fallback-play here if no director handled it (and NEVER call ap.stop()!).
@@ -2581,6 +2620,12 @@ func _react_mob_hit(mob: Node3D, push_dir: Vector3, damage: float = 0.0, hit_pos
 		if by_player:
 			var ename: String = String(mob.get_meta("display_name", "Krok"))
 			if died:
+				var p_ks := get_parent()
+				if p_ks != null:
+					var gf_ks: Variant = p_ks.get("game_flow")
+					if gf_ks != null and gf_ks.has_method("record_kill_stat"):
+						var is_td_k: bool = (String(info.get("weapon_kind", "")) == "takedown" or bool(info.get("stealth_takedown", false)))
+						gf_ks.call("record_kill_stat", is_hs and not is_td_k, is_td_k)
 				if String(info.get("weapon_kind", "")) == "takedown":
 					_notify_toast("TAKEDOWN", Color(1.0, 0.38, 0.24))
 				elif is_hs:
@@ -2695,7 +2740,7 @@ func _launch_projectile(kind: int) -> void:
 	# Hide in-hand weapon briefly; auto-draw next ONLY if player still has ammo in inventory!
 	ammo_in_hand = false
 	if wkey != "" and int(inv.get(wkey, 0)) > 0:
-		respawn_weapon_timer = 0.56 if kind == WeaponMode.PEBBLE else 0.68
+		respawn_weapon_timer = 0.36 if kind == WeaponMode.KNIFE else (0.42 if (kind == WeaponMode.PEBBLE or kind == WeaponMode.BAIT) else 0.48)
 	else:
 		respawn_weapon_timer = 0.0
 	_refresh_weapon_label()
@@ -2764,7 +2809,17 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 	var hit_mob: Node3D = _find_hit_mob(hit.get("collider", null))
 
 	if kind == WeaponMode.BAIT:
-		p.global_position = hpos + hnorm * 0.08
+		var bait_bounces: int = int(p.get_meta("bounces", 0))
+		# If Meat Bait hits a vertical tree, rock, wall, or enemy, bounce lightly so it drops cleanly onto the ground!
+		if hnorm.y < 0.55 and bait_bounces < 3:
+			p.global_position = hpos + hnorm * 0.12
+			var b_vel: Vector3 = vel.bounce(hnorm) * 0.32
+			b_vel.y = minf(b_vel.y, 1.2)
+			p.set_meta("vel", b_vel)
+			p.set_meta("bounces", bait_bounces + 1)
+			return
+		p.global_position = hpos + Vector3(0.0, 0.08, 0.0)
+		p.global_rotation = Vector3(0.0, randf_range(0.0, TAU), 0.0)
 		p.set_meta("stuck", true)
 		p.set_meta("life", 18.0)
 		p.set_meta("bait_pulse_cd", 4.0)
@@ -2829,6 +2884,9 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 	p.set_meta("life", 120.0)
 
 	if hit_mob != null:
+		var may_pierce: bool = (kind == WeaponMode.SPEAR and _has_perk("brute_2") and not bool(hit_mob.get_meta("is_boss", false)) and not bool(p.get_meta("pierced_once", false)))
+		if not may_pierce:
+			_attach_weapon_to_mob(p, hit_mob, hpos)
 		var hzone: String = _detect_hit_zone(hit)
 		var is_hs: bool = (hzone == "head")
 		hitstop_timer = 0.058 if is_hs else 0.04
@@ -2851,14 +2909,14 @@ func _handle_projectile_impact(p: Node3D, kind: int, vel: Vector3, hit: Dictiona
 		}
 		_react_mob_hit(hit_mob, vel, p_dmg, hpos, hnorm, self, tinfo)
 		# Bone Crusher perk: thrown spears pierce straight through slain normal Krok warriors!
-		var can_pierce: bool = (kind == WeaponMode.SPEAR and _has_perk("brute_2") and bool(hit_mob.get_meta("is_dead", false)) and not bool(hit_mob.get_meta("is_boss", false)) and not bool(p.get_meta("pierced_once", false)))
-		if can_pierce:
-			p.set_meta("pierced_once", true)
-			p.set_meta("stuck", false)
-			p.global_position = hpos + hit_dir * 0.85
-			p.set_meta("vel", vel * 0.85)
-		else:
-			_attach_weapon_to_mob(p, hit_mob, hpos)
+		if may_pierce:
+			if bool(hit_mob.get_meta("is_dead", false)):
+				p.set_meta("pierced_once", true)
+				p.set_meta("stuck", false)
+				p.global_position = hpos + hit_dir * 0.85
+				p.set_meta("vel", vel * 0.85)
+			else:
+				_attach_weapon_to_mob(p, hit_mob, hpos)
 		_emit_noise(hpos, 12.0, "combat_impact")
 	else:
 		_spawn_env_impact_fx(hpos, hnorm, hit.get("collider", null))
@@ -2871,15 +2929,15 @@ func _update_projectiles(delta: float) -> void:
 	for p in projectiles:
 		if not is_instance_valid(p):
 			continue
-		var life: float = float(p.get_meta("life")) - delta
+		var life: float = float(p.get_meta("life", 0.0)) - delta
 		p.set_meta("life", life)
 		if life <= 0.0:
 			_free_projectile(p)
 			continue
-		if not bool(p.get_meta("stuck")):
-			var kind: int = int(p.get_meta("kind"))
-			var g_mult: float = float(p.get_meta("grav_mult"))
-			var vel: Vector3 = p.get_meta("vel")
+		var p_kind: int = int(p.get_meta("kind", -1))
+		if not bool(p.get_meta("stuck", true)):
+			var g_mult: float = float(p.get_meta("grav_mult", 0.58))
+			var vel: Vector3 = p.get_meta("vel", Vector3.ZERO)
 			vel.y -= GRAVITY * g_mult * delta
 			var cur: Vector3 = p.global_position
 			var nxt: Vector3 = cur + vel * delta
@@ -2887,20 +2945,20 @@ func _update_projectiles(delta: float) -> void:
 			q.exclude = [get_rid()]
 			var hit := space.intersect_ray(q)
 			if not hit.is_empty():
-				_handle_projectile_impact(p, kind, vel, hit)
+				_handle_projectile_impact(p, p_kind, vel, hit)
 			else:
 				p.global_position = nxt
 				p.set_meta("vel", vel)
-				if kind == WeaponMode.PEBBLE or kind == WeaponMode.BAIT:
+				if p_kind == WeaponMode.PEBBLE or p_kind == WeaponMode.BAIT:
 					p.rotate_object_local(Vector3(1.0, 0.4, 0.2).normalized(), 12.0 * delta)
-				elif kind == WeaponMode.KNIFE:
+				elif p_kind == WeaponMode.KNIFE:
 					var spin: float = float(p.get_meta("spin", 0.0)) + 16.0 * delta
 					p.set_meta("spin", spin)
 					_orient_projectile_to_dir(p, vel)
 					p.rotate_object_local(Vector3.RIGHT, spin)
 				else:
 					_orient_projectile_to_dir(p, vel)
-		elif int(p.get_meta("kind")) == WeaponMode.BAIT:
+		elif p_kind == WeaponMode.BAIT:
 			var bp: float = float(p.get_meta("bait_pulse_cd", 4.0)) - delta
 			if bp <= 0.0:
 				bp = 4.5
@@ -3072,7 +3130,7 @@ func start_skinning(carcass: Node3D) -> void:
 	skin_slice_count = 0
 	skin_prev_pitch = cam_pitch
 	skin_prev_weapon = weapon_mode
-	is_aiming = false
+	_clear_aim()
 	action_locked = true
 	throw_pending = false
 	melee_hit_pending = false
@@ -3239,6 +3297,9 @@ func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bo
 	elif weapon_mode == WeaponMode.PEBBLE:
 		base_pos = Vector3(0.27, -0.28, -0.44)
 		base_rot = Vector3(14.0, 12.0, 12.0)
+	elif weapon_mode == WeaponMode.BAIT:
+		base_pos = Vector3(0.28, -0.31, -0.48)
+		base_rot = Vector3(16.0, 16.0, 10.0)
 	elif weapon_mode == WeaponMode.TORCH:
 		base_pos = Vector3(0.30, -0.24, -0.48)
 		base_rot = Vector3(-10.0, 10.0, 8.0)
@@ -3256,7 +3317,7 @@ func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bo
 	# All 3 throwables raise high-right beside the head/cheek while the left open hand sights the target!
 	var aim_pos := base_pos
 	var aim_rot := base_rot
-	var aiming_throwable: bool = (is_aiming and ammo_in_hand and weapon_mode in [WeaponMode.SPEAR, WeaponMode.KNIFE, WeaponMode.PEBBLE])
+	var aiming_throwable: bool = (is_aiming and ammo_in_hand and weapon_mode in [WeaponMode.SPEAR, WeaponMode.KNIFE, WeaponMode.PEBBLE, WeaponMode.BAIT])
 	if aiming_throwable:
 		if weapon_mode == WeaponMode.SPEAR:
 			aim_pos = Vector3(0.35, 0.16, -0.12)
@@ -3265,7 +3326,7 @@ func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bo
 			# Far Cry 4 / Primal Throwing Shard cocked high-right, canted inward ready to whip!
 			aim_pos = Vector3(0.31, 0.08, -0.36)
 			aim_rot = Vector3(24.0, 26.0, 26.0)
-		elif weapon_mode == WeaponMode.PEBBLE:
+		elif weapon_mode == WeaponMode.PEBBLE or weapon_mode == WeaponMode.BAIT:
 			# Pulled back & raised over right shoulder ready to hurl!
 			aim_pos = Vector3(0.33, 0.10, -0.30)
 			aim_rot = Vector3(26.0, -10.0, -16.0)
@@ -3500,7 +3561,7 @@ func _update_fp_viewmodel(delta: float, move_speed_flat: float, is_sprinting: bo
 
 func _respawn() -> void:
 	is_dead = false
-	is_aiming = false
+	_clear_aim()
 	action_locked = false
 	throw_pending = false
 	melee_hit_pending = false
@@ -3627,7 +3688,7 @@ func try_start_takedown() -> bool:
 	takedown_timer = 0.0
 	takedown_did_kill = false
 	takedown_prev_weapon = weapon_mode
-	is_aiming = false
+	_clear_aim()
 	action_locked = true
 	throw_pending = false
 	melee_hit_pending = false
@@ -3770,6 +3831,21 @@ func _physics_process(delta: float) -> void:
 	if is_napping:
 		_update_power_nap(delta)
 		return
+	# Single-source debounced RMB aim state (zero polling/event fights, absorbs 15-100ms mouse switch micro-bounces!)
+	if not bot_active:
+		var blocked_aim: bool = is_dead or is_swimming or is_wheel_open or is_resting or is_skinning or is_takedown or is_napping
+		if blocked_aim:
+			_clear_aim()
+		elif rmb_down and not is_aiming:
+			# Sync if an external menu/overlay cleared is_aiming while tree was paused
+			_clear_aim()
+		elif not rmb_down and is_aiming:
+			if aim_release_grace > 0.0:
+				aim_release_grace -= delta
+				if aim_release_grace <= 0.0:
+					is_aiming = false
+			else:
+				is_aiming = false
 	# Hitstop pulse (classic Far Cry Primal impact weight!)
 	if hitstop_timer > 0.0:
 		hitstop_timer -= delta
@@ -3868,7 +3944,7 @@ func _physics_process(delta: float) -> void:
 	if is_swimming != prev_swimming:
 		if is_swimming:
 			AudioManager.play_sfx_2d("player/water_dive", -2.5, 0.08, 0.30)
-			is_aiming = false
+			_clear_aim()
 			throw_pending = false
 			melee_hit_pending = false
 			action_locked = false

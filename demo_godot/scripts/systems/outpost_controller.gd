@@ -550,6 +550,39 @@ func reset_if_uncaptured() -> void:
 	_set_state(State.HOSTILE)
 
 
+func force_reset_for_replay(hp_mult: float = 1.2) -> void:
+	clear_boss_reinforcements()
+	if not campfire_entry.is_empty() and game_flow != null:
+		campfire_entry["is_friendly"] = false
+		game_flow.call("set_campfire_lit", campfire_entry, false)
+	var count_alive: int = 0
+	for e in enemies:
+		if not is_instance_valid(e):
+			continue
+		var base_h: float = float(e.get_meta("base_max_hp", float(e.get("max_hp"))))
+		e.set_meta("base_max_hp", base_h)
+		var scaled_h: float = roundf(base_h * hp_mult)
+		e.set("max_hp", scaled_h)
+		e.set_meta("max_hp", scaled_h)
+		e.set("hp", scaled_h)
+		e.set_meta("hp", scaled_h)
+		e.set_meta("is_dead", false)
+		e.visible = true
+		e.set_physics_process(true)
+		if game_flow != null and game_flow.has_method("register_enemy"):
+			game_flow.call("register_enemy", e)
+		if e.has_method("revive_at_home"):
+			e.call("revive_at_home")
+		elif e.has_method("reset_to_home"):
+			e.call("reset_to_home")
+		count_alive += 1
+	alive_enemies = count_alive
+	alert_calm_timer = 0.0
+	was_alerted_before_clear = false
+	war_horn_used = false
+	_set_state(State.HOSTILE)
+
+
 func get_hud_status() -> Dictionary:
 	var killed: int = total_enemies - alive_enemies
 	match state:

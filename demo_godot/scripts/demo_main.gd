@@ -4217,6 +4217,12 @@ func _trigger_wheel_secondary_action() -> void:
 	elif id == "mat":
 		use_sleeping_mat()
 		return
+	elif id == "bait" or id == "club":
+		var wm_s: int = int(spec["weapon_mode"])
+		if wm_s >= 0:
+			player.call("_equip_weapon", wm_s)
+			toggle_inventory_wheel(0)
+		return
 	elif not (spec["recipe"] as Dictionary).is_empty():
 		player.call("craft_item", id)
 	_refresh_radial_wheel()
@@ -5281,6 +5287,8 @@ func _init_game_menu() -> void:
 	ending_director.set_script(EndingCutsceneScript)
 	add_child(ending_director)
 	ending_director.call("setup", self, player, game_flow, hud_canvas)
+	if ending_director.has_signal("cutscene_finished") and game_flow != null and game_flow.has_method("show_run_summary"):
+		ending_director.cutscene_finished.connect(game_flow.show_run_summary)
 
 	var cmd_all: PackedStringArray = OS.get_cmdline_args()
 	var cmd_usr: PackedStringArray = OS.get_cmdline_user_args()
@@ -5334,6 +5342,8 @@ func start_intro_trailer(mode: String = "new_game") -> void:
 
 
 func on_boss_defeated(boss_pos: Vector3 = Vector3.ZERO) -> void:
+	if game_flow != null and game_flow.has_method("on_boss_slain"):
+		game_flow.call("on_boss_slain")
 	if ending_director != null and bool(ending_director.call("has_played")):
 		return
 	ending_pending_boss_pos = boss_pos

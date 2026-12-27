@@ -27,8 +27,11 @@ var dim_mat: ShaderMaterial = null
 var title_fade_rect: ColorRect = null
 var main_box: VBoxContainer = null
 var options_box: VBoxContainer = null
+var mode_box: VBoxContainer = null
+var in_mode_select: bool = false
 var title_lbl: Label = null
 var subtitle_lbl: Label = null
+var records_lbl: Label = null
 var status_lbl: Label = null
 
 # Dynamic Title Screen Scenic Map Flythrough Camera
@@ -45,6 +48,7 @@ var title_shots: Array[Dictionary] = []
 var btn_continue: Button = null
 var btn_new_game: Button = null
 var btn_save_game: Button = null
+var btn_reset_outposts: Button = null
 var btn_watch_trailer: Button = null
 var btn_options: Button = null
 var btn_quit: Button = null
@@ -212,8 +216,15 @@ void fragment() {
 	_style_label(subtitle_lbl, 16, Color(0.88, 0.84, 0.74), 4)
 	center_vb.add_child(subtitle_lbl)
 
+	records_lbl = Label.new()
+	records_lbl.text = ""
+	records_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(records_lbl, 14, Color(1.0, 0.86, 0.42), 4)
+	records_lbl.visible = false
+	center_vb.add_child(records_lbl)
+
 	var spacer := Control.new()
-	spacer.custom_minimum_size = Vector2(0, 18)
+	spacer.custom_minimum_size = Vector2(0, 14)
 	center_vb.add_child(spacer)
 
 	# --- MAIN / PAUSE MENU BUTTONS ---
@@ -231,6 +242,11 @@ void fragment() {
 	btn_save_game = _make_menu_button("SAVE GAME", _on_save_game_pressed, 26)
 	main_box.add_child(btn_save_game)
 
+	btn_reset_outposts = _make_menu_button("RESET ALL OUTPOSTS", _on_reset_outposts_pressed, 24)
+	btn_reset_outposts.add_theme_color_override("font_color", Color(1.0, 0.84, 0.36))
+	btn_reset_outposts.visible = false
+	main_box.add_child(btn_reset_outposts)
+
 	btn_watch_trailer = _make_menu_button("WATCH TRAILER", _on_watch_trailer_pressed, 24)
 	main_box.add_child(btn_watch_trailer)
 
@@ -240,6 +256,36 @@ void fragment() {
 	btn_quit = _make_menu_button("QUIT", _on_quit_pressed, 24)
 	btn_quit.visible = not OS.has_feature("web")
 	main_box.add_child(btn_quit)
+
+	# --- NEW GAME DIFFICULTY MODE SUBMENU ---
+	mode_box = VBoxContainer.new()
+	mode_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	mode_box.add_theme_constant_override("separation", 10)
+	mode_box.visible = false
+	center_vb.add_child(mode_box)
+
+	var m_hdr := Label.new()
+	m_hdr.text = "CHOOSE GAME MODE"
+	m_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(m_hdr, 24, Color(1.0, 0.88, 0.48), 5)
+	mode_box.add_child(m_hdr)
+
+	var make_mode_entry := func(label_txt: String, desc_txt: String, col: Color, mode_id: String) -> void:
+		var b := _make_menu_button(label_txt, _start_new_game_with_mode.bind(mode_id), 23)
+		b.add_theme_color_override("font_color", col)
+		mode_box.add_child(b)
+		var d := Label.new()
+		d.text = desc_txt
+		d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_style_label(d, 13, Color(0.84, 0.80, 0.72), 3)
+		mode_box.add_child(d)
+
+	make_mode_entry.call("SURVIVOR  (STANDARD)", "Balanced prehistoric survival · Full minimap radar", Color(0.96, 0.92, 0.82), "survivor")
+	make_mode_entry.call("PRIMAL HARDCORE", "+35% enemy damage · Sharper vision · No red enemy radar", Color(1.0, 0.66, 0.34), "hardcore")
+	make_mode_entry.call("IRONMAN SLACKER  (1 LIFE)", "Hardcore rules + PERMADEATH · Death erases your save!", Color(1.0, 0.38, 0.30), "ironman")
+
+	var btn_mode_back := _make_menu_button("BACK", _on_mode_back_pressed, 22)
+	mode_box.add_child(btn_mode_back)
 
 	# --- OPTIONS SUBMENU (MUSIC + AUDIO MIXER) ---
 	options_box = VBoxContainer.new()
@@ -297,6 +343,7 @@ func open_menu(title_mode: bool = false) -> void:
 	is_open = true
 	is_title_mode = title_mode
 	in_options = false
+	in_mode_select = false
 	status_lbl.text = ""
 
 	if root_ctrl != null:
@@ -305,15 +352,35 @@ func open_menu(title_mode: bool = false) -> void:
 		main_box.visible = true
 	if options_box != null:
 		options_box.visible = false
+	if mode_box != null:
+		mode_box.visible = false
 	if hud_canvas != null:
 		hud_canvas.visible = false
 
 	title_lbl.text = "PRIMAL SLACKER" if title_mode else "PAUSED"
-	subtitle_lbl.text = "EXILED FOR NAPPING" if title_mode else "ESC  RESUME"
+	var mode_tag: String = String(game_flow.call("get_mode_label")) if (game_flow != null and game_flow.has_method("get_mode_label")) else "SURVIVOR"
+	subtitle_lbl.text = "EXILED FOR NAPPING" if title_mode else ("%s  ·  ESC RESUME" % mode_tag)
+
+	if records_lbl != null:
+		if title_mode and game_flow != null and game_flow.has_method("load_records"):
+			var rec: Dictionary = game_flow.call("load_records")
+			if int(rec.get("total_clears", 0)) > 0:
+				var bt: float = float(rec.get("best_time_sec", 0.0))
+				var bm: int = int(bt) / 60
+				var bs: int = int(bt) % 60
+				var im_tag: String = "  ·  IRONMAN CLEARED" if int(rec.get("ironman_clears", 0)) > 0 else ""
+				records_lbl.text = "BEST RUN: RANK %s  ·  %02d:%02d  ·  %s%s" % [String(rec.get("best_grade", "C")), bm, bs, String(rec.get("best_title", "")), im_tag]
+				records_lbl.visible = true
+			else:
+				records_lbl.visible = false
+		else:
+			records_lbl.visible = false
 
 	var can_save: bool = (not title_mode) and has_started_once and player != null and not bool(player.get("is_dead"))
 	btn_save_game.disabled = not can_save
 	btn_save_game.text = "SAVE GAME" if can_save else "SAVE GAME"
+	if btn_reset_outposts != null:
+		btn_reset_outposts.visible = (not title_mode) and game_flow != null and bool(game_flow.get("boss_defeated"))
 	if btn_watch_trailer != null:
 		btn_watch_trailer.visible = title_mode
 
@@ -569,15 +636,22 @@ func _input(event: InputEvent) -> void:
 			var cg: Variant = main.get("controls_guide")
 			if cg is Node and cg.has_method("is_guide_open") and bool(cg.call("is_guide_open")):
 				return
+		if game_flow != null and game_flow.has_method("is_run_summary_open") and bool(game_flow.call("is_run_summary_open")):
+			game_flow.call("close_run_summary")
+			get_viewport().set_input_as_handled()
+			return
 		if game_flow != null and game_flow.has_method("is_resting") and bool(game_flow.call("is_resting")):
 			return
 		open_menu(false)
 		get_viewport().set_input_as_handled()
 		return
 
-	# Menu is open: Options -> Back; Pause Menu -> Resume; Title Menu -> stay on Title
+	# Menu is open: Options/Mode -> Back; Pause Menu -> Resume; Title Menu -> stay on Title
 	if in_options:
 		_on_options_back_pressed()
+		get_viewport().set_input_as_handled()
+	elif in_mode_select:
+		_on_mode_back_pressed()
 		get_viewport().set_input_as_handled()
 	elif not is_title_mode:
 		close_menu(true)
@@ -600,18 +674,49 @@ func _on_continue_pressed() -> void:
 
 
 func _on_new_game_pressed() -> void:
+	in_mode_select = true
+	status_lbl.text = ""
+	if main_box != null:
+		main_box.visible = false
+	if mode_box != null:
+		mode_box.visible = true
+
+
+func _on_mode_back_pressed() -> void:
+	in_mode_select = false
+	if mode_box != null:
+		mode_box.visible = false
+	if main_box != null:
+		main_box.visible = true
+
+
+func _start_new_game_with_mode(mode_id: String) -> void:
+	in_mode_select = false
+	if mode_box != null:
+		mode_box.visible = false
+	if main_box != null:
+		main_box.visible = true
 	_stop_title_flythrough()
 	if is_title_mode and not has_started_once:
 		has_started_once = true
+		if game_flow != null:
+			game_flow.set("game_mode", mode_id)
 		if main != null and main.has_method("start_intro_trailer"):
 			main.call("start_intro_trailer", "new_game")
 		else:
 			close_menu(true)
 		return
-	# Clean full world reset -> plays cinematic intro trailer -> drops directly into Mountain Cave!
+	# Clean full world reset -> carries selected mode across reload -> plays intro -> drops into Mountain Cave!
+	AudioManager.set_meta("pending_game_mode", mode_id)
 	AudioManager.set_meta("play_intro_trailer_once", true)
 	get_tree().paused = false
 	get_tree().reload_current_scene()
+
+
+func _on_reset_outposts_pressed() -> void:
+	if game_flow != null and game_flow.has_method("reset_all_outposts"):
+		close_menu(true)
+		game_flow.call("reset_all_outposts")
 
 
 func _on_watch_trailer_pressed() -> void:
@@ -700,6 +805,14 @@ func save_game() -> bool:
 			"ghost_clears_count": int(game_flow.get("ghost_clears_count")),
 			"power_naps_count": int(game_flow.get("power_naps_count")),
 			"elder_kills_count": int(game_flow.get("elder_kills_count")),
+			"game_mode": String(game_flow.get("game_mode")),
+			"run_elapsed_seconds": float(game_flow.get("run_elapsed_seconds")),
+			"headshot_kills": int(game_flow.get("headshot_kills")),
+			"takedown_kills": int(game_flow.get("takedown_kills")),
+			"deaths_count": int(game_flow.get("deaths_count")),
+			"boss_defeated": bool(game_flow.get("boss_defeated")),
+			"boss_wards_at_kill": int(game_flow.get("boss_wards_at_kill")),
+			"outpost_reset_count": int(game_flow.get("outpost_reset_count")),
 			"active_checkpoint_pos": [cp_pos.x, cp_pos.y, cp_pos.z],
 			"active_checkpoint_name": String(game_flow.get("active_checkpoint_name")),
 		},
@@ -752,6 +865,14 @@ func load_game() -> bool:
 	game_flow.set("ghost_clears_count", int(w.get("ghost_clears_count", 0)))
 	game_flow.set("power_naps_count", int(w.get("power_naps_count", 0)))
 	game_flow.set("elder_kills_count", int(w.get("elder_kills_count", 0)))
+	game_flow.set("game_mode", String(w.get("game_mode", "survivor")))
+	game_flow.set("run_elapsed_seconds", float(w.get("run_elapsed_seconds", 0.0)))
+	game_flow.set("headshot_kills", int(w.get("headshot_kills", 0)))
+	game_flow.set("takedown_kills", int(w.get("takedown_kills", 0)))
+	game_flow.set("deaths_count", int(w.get("deaths_count", 0)))
+	game_flow.set("boss_defeated", bool(w.get("boss_defeated", false)))
+	game_flow.set("boss_wards_at_kill", int(w.get("boss_wards_at_kill", 0)))
+	game_flow.set("outpost_reset_count", int(w.get("outpost_reset_count", 0)))
 	var saved_perks: Variant = w.get("unlocked_perks", {})
 	if saved_perks is Dictionary:
 		game_flow.set("unlocked_perks", (saved_perks as Dictionary).duplicate())
