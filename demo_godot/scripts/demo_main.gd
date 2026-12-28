@@ -64,6 +64,7 @@ var zone_grass_exclusions: Array[Vector3] = []  # (godot_x, godot_z, radius) col
 var active_zone_areas: Array[Area3D] = []
 var flicker_lights: Array[Dictionary] = []  # {light: OmniLight3D, base_energy: float, phase: float}
 var campfire_entries: Array[Dictionary] = []
+var horizon_beacons: Array[Dictionary] = []
 var zone_particles: Array[CPUParticles3D] = []
 var hud_canvas: CanvasLayer = null
 var game_flow: Node = null
@@ -3372,11 +3373,122 @@ func _init_gameplay_systems() -> void:
 		})
 	_spawn_roaming_udam_patrols()
 	_spawn_cave_guards()
+	_spawn_horizon_smoke_beacons()
 	if population_director != null and population_director.has_method("force_refresh_now"):
 		population_director.call("force_refresh_now")
 	if fc_minimap != null and fc_minimap.has_method("setup"):
 		fc_minimap.call("setup", self, player, game_flow, base_terrain_mi)
 	print("ALL OUTPOSTS READY: total_outposts=", (game_flow.get("outposts") as Array).size(), " roaming_udam=", roaming_enemies.size(), " cave_guards=", cave_guards.size(), " total_udam=", (game_flow.get("enemies") as Array).size())
+
+
+func _make_crossed_plume_mesh(w: float, h: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw: float = w * 0.5
+	var quads := [
+		[Vector3(-hw, 0.0, 0.0), Vector3(hw, 0.0, 0.0), Vector3(hw, h, 0.0), Vector3(-hw, h, 0.0)],
+		[Vector3(0.0, 0.0, -hw), Vector3(0.0, 0.0, hw), Vector3(0.0, h, hw), Vector3(0.0, h, -hw)],
+	]
+	for q in quads:
+		st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(q[0])
+		st.set_uv(Vector2(1.0, 1.0)); st.add_vertex(q[1])
+		st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(q[2])
+		st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(q[0])
+		st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(q[2])
+		st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(q[3])
+	return st.commit()
+
+
+func _spawn_horizon_smoke_beacons() -> void:
+	# Breath of the Wild Sightlines: ultra-lightweight distant PS1 smoke plumes & northern Glacier Ice Spire
+	# so the player spots camps, Warlord strongholds, and Kravn's lair organically with their eyes!
+	horizon_beacons.clear()
+	if game_flow == null:
+		return
+	var ops: Variant = game_flow.get("outposts")
+	if not (ops is Array):
+		return
+
+	# Bake 1 shared wispy PS1 smoke column texture (32x128) — smoky upper plume with warm luminous base!
+	const TW := 32
+	const TH := 128
+	var smk_img := Image.create(TW, TH, false, Image.FORMAT_RGBA8)
+	for y in range(TH):
+		var vy: float = float(y) / float(TH - 1) # 0 = top, 1 = bottom
+		var h_fade: float = smoothstep(0.0, 0.42, vy) * smoothstep(1.0, 0.88, vy)
+		var drift: float = sin(vy * 8.5) * 0.18 + sin(vy * 17.0 + 1.1) * 0.08
+		var width_curve: float = lerpf(0.96, 0.34, vy) # Narrower near fire, wider smoky plume up high
+		for x in range(TW):
+			var vx: float = (float(x) / float(TW - 1) - 0.5) * 2.0 + drift
+			var radial: float = smoothstep(width_curve, 0.0, absf(vx))
+			var wisp: float = 0.62 + 0.38 * sin(vy * 26.0 + vx * 4.5) * cos(vy * 13.0 - vx * 3.0)
+			var a: float = clampf(h_fade * radial * radial * wisp, 0.0, 1.0)
+			# Darker charcoal-ash smoke higher up, brighter warm-lit glow near base
+			var lum: float = lerpf(0.42, 1.0, pow(vy, 1.6))
+			smk_img.set_pixel(x, y, Color(lum, lum * lerpf(0.96, 1.0, vy), lum * lerpf(0.94, 1.0, vy), a))
+	var smk_tex := ImageTexture.create_from_image(smk_img)
+
+	var root_b := Node3D.new()
+	root_b.name = "HorizonLandmarks"
+	add_child(root_b)
+
+	var is_web: bool = OS.has_feature("web")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 90421
+	for op in (ops as Array):
+		if not is_instance_valid(op):
+			continue
+		var oid: String = String(op.get("outpost_id"))
+		var cpos: Vector3 = op.get("campfire_pos")
+		if cpos == Vector3.ZERO:
+			cpos = op.get("center_pos")
+		var is_boss_site: bool = (oid == "glacier_canyon")
+		var is_warlord: bool = game_flow.has_method("is_warlord_stronghold") and bool(game_flow.call("is_warlord_stronghold", oid))
+
+		var w: float = 28.0 if is_boss_site else (16.0 if is_warlord else 8.0)
+		var h: float = 185.0 if is_boss_site else (98.0 if is_warlord else 48.0)
+		var base_col: Color = Color(0.46, 0.88, 1.0, 0.42) if is_boss_site else (Color(0.96, 0.44, 0.16, 0.44) if is_warlord else Color(0.72, 0.68, 0.62, 0.34))
+		var vis_end: float = (220.0 if is_web else 960.0) if is_boss_site else ((215.0 if is_web else 720.0) if is_warlord else (195.0 if is_web else 380.0))
+
+		var mi := MeshInstance3D.new()
+		mi.name = "LandmarkPlume_%s" % oid
+		mi.mesh = _make_crossed_plume_mesh(w, h)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = vis_end
+		mi.visibility_range_end_margin = 24.0
+		mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+		mat.albedo_texture = smk_tex
+		mat.albedo_color = base_col
+		# Let the northern Ice Citadel & Warlord war-smoke cut softly through distant valley mist!
+		mat.disable_fog = is_boss_site or is_warlord
+		if is_boss_site:
+			mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mi.material_override = mat
+
+		mi.position = cpos + Vector3(0.0, 3.0 if not is_boss_site else 8.0, 0.0)
+		var ph: float = rng.randf_range(0.0, TAU)
+		mi.rotation.y = ph
+		root_b.add_child(mi)
+
+		horizon_beacons.append({
+			"mesh": mi,
+			"mat": mat,
+			"outpost": op,
+			"oid": oid,
+			"pos": cpos,
+			"is_boss": is_boss_site,
+			"is_warlord": is_warlord,
+			"base_col": base_col,
+			"phase": ph,
+		})
+	print("HORIZON LANDMARKS READY: count=", horizon_beacons.size())
 
 
 func _spawn_cave_guards() -> void:
@@ -5200,6 +5312,45 @@ func _update_world_vfx_lod(ppos: Vector3) -> void:
 			var active_z: bool = (zd2 <= 125.0 * 125.0)
 			zp.visible = active_z
 			zp.emitting = active_z
+
+	# 4. Update distant 3D smoke plumes & northern Ice Citadel beacon (fade smoothly close-up!)
+	var wards_rem: int = int(game_flow.call("get_kravn_wards_remaining")) if (game_flow != null and game_flow.has_method("get_kravn_wards_remaining")) else 4
+	var boss_dead_all: bool = (game_flow != null and bool(game_flow.get("boss_defeated")))
+	for hb in horizon_beacons:
+		var mi: MeshInstance3D = hb["mesh"]
+		var mat: StandardMaterial3D = hb["mat"]
+		var op: Node = hb["outpost"]
+		if not is_instance_valid(mi) or mat == null:
+			continue
+		var d_flat: float = Vector2((hb["pos"] as Vector3).x - ppos.x, (hb["pos"] as Vector3).z - ppos.z).length()
+		var near_fade: float = smoothstep(22.0, 56.0, d_flat)
+		var col: Color = hb["base_col"] as Color
+		var y_sc: float = 1.0
+		var is_b: bool = bool(hb["is_boss"])
+		var is_w: bool = bool(hb["is_warlord"])
+		if is_b:
+			if boss_dead_all:
+				mi.visible = false
+				continue
+			# Shimmering glacial ward beacon dims as player shatters each of the 4 Ice Wards!
+			var ward_frac: float = clampf(0.32 + 0.68 * (float(wards_rem) / 4.0), 0.30, 1.0)
+			var shimmer: float = 0.86 + 0.14 * sin(fire_time * 1.8 + float(hb["phase"]))
+			col.a *= near_fade * ward_frac * shimmer
+			y_sc = lerpf(0.62, 1.0, float(wards_rem) / 4.0)
+		else:
+			var captured: bool = is_instance_valid(op) and int(op.get("state")) == 3
+			var ward_gone: bool = is_w and game_flow != null and game_flow.has_method("is_warlord_defeated") and bool(game_flow.call("is_warlord_defeated", String(hb["oid"])))
+			if captured or ward_gone:
+				col = Color(0.76, 0.84, 0.80, 0.22 * near_fade)
+				y_sc = 0.44
+			else:
+				col.a *= near_fade
+		mi.visible = (col.a > 0.015)
+		if mi.visible:
+			mat.albedo_color = col
+			var sway_x: float = 1.0 + 0.08 * sin(fire_time * 0.75 + float(hb["phase"]))
+			mi.scale = Vector3(sway_x, y_sc, sway_x)
+			mi.rotation.y = float(hb["phase"]) + sin(fire_time * 0.35 + float(hb["phase"])) * 0.18
 
 
 func _process(delta: float) -> void:

@@ -104,6 +104,11 @@ func _process(delta: float) -> void:
 				cur_hp = clampf(float(active_target.get_meta("hp", max_hp)), 0.0, max_hp)
 				display_hp = cur_hp
 				lag_hp = cur_hp
+				if bool(active_target.get_meta("is_outpost_boss", false)):
+					var gf_d: Variant = active_target.get("game_flow")
+					var op_d: Variant = active_target.get("outpost")
+					if gf_d != null and op_d != null and is_instance_valid(op_d) and gf_d.has_method("discover_warlord"):
+						gf_d.call("discover_warlord", String(op_d.get("outpost_id")), false)
 
 	var should_show: bool = false
 	if active_target != null and is_instance_valid(active_target) and player_node != null and is_instance_valid(player_node):

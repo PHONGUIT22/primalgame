@@ -46,6 +46,9 @@ var active_waypoint: Dictionary = {}   # {pos: Vector3, name: String, outpost_id
 var hovered_marker: Dictionary = {}
 var mouse_pos_vp: Vector2 = Vector2(-9999.0, -9999.0)
 var soft_shadow_tex: ImageTexture = null
+var fog_img: Image = null
+var fog_tex: ImageTexture = null
+var fog_dirty: bool = true
 
 
 func _ready() -> void:
@@ -134,10 +137,51 @@ func clear_waypoint(silent: bool = false) -> void:
 		map_canvas.queue_redraw()
 
 
+func mark_fog_dirty() -> void:
+	fog_dirty = true
+
+
+func _rebuild_fog_texture() -> void:
+	fog_dirty = false
+	const FSZ := 128
+	if fog_img == null:
+		fog_img = Image.create(FSZ, FSZ, false, Image.FORMAT_RGBA8)
+	var stamps: Array = []
+	if game_flow != null:
+		var fs_v: Variant = game_flow.get("fog_stamps")
+		if fs_v is Array:
+			stamps = fs_v
+	for y in range(FSZ):
+		var wz: float = (float(y) / float(FSZ - 1)) * WORLD_SIZE - WORLD_HALF
+		for x in range(FSZ):
+			var wx: float = (float(x) / float(FSZ - 1)) * WORLD_SIZE - WORLD_HALF
+			var min_fog: float = 1.0
+			for s in stamps:
+				var sv: Vector3 = s as Vector3
+				var d: float = Vector2(wx - sv.x, wz - sv.y).length()
+				var r: float = maxf(24.0, sv.z)
+				if d < r:
+					var f_val: float = smoothstep(r * 0.56, r, d)
+					if f_val < min_fog:
+						min_fog = f_val
+						if min_fog <= 0.001:
+							break
+			# Veiled aged charcoal-parchment shroud: faintly hints mountain ridges while hiding details
+			var grain: float = sin(float(x) * 0.42 + sin(float(y) * 0.27) * 1.9) * 0.012
+			var col := Color(0.052 + grain, 0.044 + grain * 0.8, 0.036 + grain * 0.6, min_fog * 0.78)
+			fog_img.set_pixel(x, y, col)
+	if fog_tex == null:
+		fog_tex = ImageTexture.create_from_image(fog_img)
+	else:
+		fog_tex.update(fog_img)
+
+
 func open_map() -> void:
 	if is_open:
 		return
 	is_open = true
+	if fog_dirty:
+		_rebuild_fog_texture()
 	if map_root != null:
 		map_root.visible = true
 	if player != null:
@@ -290,9 +334,16 @@ func _collect_map_markers() -> Array[Dictionary]:
 				var is_warlord_site: bool = (game_flow != null and game_flow.has_method("is_warlord_stronghold") and bool(game_flow.call("is_warlord_stronghold", oid)))
 				var warlord_spec: Dictionary = game_flow.call("get_warlord_spec", oid) if is_warlord_site else {}
 				var ward_broken: bool = (game_flow != null and game_flow.has_method("is_warlord_defeated") and bool(game_flow.call("is_warlord_defeated", oid))) if is_warlord_site else false
+				var warlord_known: bool = (game_flow != null and game_flow.has_method("is_warlord_discovered") and bool(game_flow.call("is_warlord_discovered", oid))) if is_warlord_site else true
+				var is_discovered: bool = is_boss_site or is_warlord_site or (ost == 3) or (game_flow != null and game_flow.has_method("is_outpost_discovered") and bool(game_flow.call("is_outpost_discovered", oid)))
+				if not is_discovered:
+					continue
+				var disp_name: String = oname
+				if is_warlord_site and not warlord_known and not ward_broken:
+					disp_name = "%s STRONGHOLD" % String(warlord_spec.get("region", "UNKNOWN"))
 				markers.append({
 					"id": oid,
-					"name": oname,
+					"name": disp_name,
 					"pos": cpos,
 					"kind": "outpost",
 					"state": ost,
@@ -301,6 +352,7 @@ func _collect_map_markers() -> Array[Dictionary]:
 					"is_warlord_site": is_warlord_site,
 					"warlord_spec": warlord_spec,
 					"ward_broken": ward_broken,
+					"warlord_known": warlord_known,
 				})
 	return markers
 
@@ -489,6 +541,12 @@ func _draw_full_map() -> void:
 	else:
 		map_canvas.draw_rect(map_rect_px, Color(0.16, 0.19, 0.14, 1.0), true)
 
+	# Fog of War shroud over unexplored territory (cleared by walking or lighting outpost bonfires!)
+	if fog_dirty or fog_tex == null:
+		_rebuild_fog_texture()
+	if fog_tex != null:
+		map_canvas.draw_texture_rect(fog_tex, map_rect_px, false, Color.WHITE)
+
 	# Subtle aged compass grid lines & cardinal N/S/E/W letters
 	var mid_x: float = map_rect_px.position.x + map_rect_px.size.x * 0.5
 	var mid_y: float = map_rect_px.position.y + map_rect_px.size.y * 0.5
@@ -499,21 +557,31 @@ func _draw_full_map() -> void:
 	_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x + 8.0, mid_y + 5.0), "W", 14, Color(0.90, 0.84, 0.70, 0.65))
 	_draw_text_shadow(map_canvas, Vector2(map_rect_px.end.x - 18.0, mid_y + 5.0), "E", 14, Color(0.90, 0.84, 0.70, 0.65))
 
-	# Header & Outpost capture progress
+	# Header & Outpost discovery / capture progress (shows total scale 22 to invite curiosity!)
 	var markers: Array[Dictionary] = _collect_map_markers()
 	var total_ops: int = 0
 	var claimed_ops: int = 0
-	for mk in markers:
-		if String(mk["kind"]) == "outpost":
-			total_ops += 1
-			if int(mk["state"]) == 3:
-				claimed_ops += 1
+	var discovered_ops: int = 0
+	if game_flow != null:
+		var all_ops: Variant = game_flow.get("outposts")
+		if all_ops is Array:
+			for op_c in all_ops:
+				if not is_instance_valid(op_c):
+					continue
+				total_ops += 1
+				var st_c: int = int(op_c.get("state"))
+				var oid_c: String = String(op_c.get("outpost_id"))
+				if st_c == 3:
+					claimed_ops += 1
+					discovered_ops += 1
+				elif game_flow.has_method("is_outpost_discovered") and bool(game_flow.call("is_outpost_discovered", oid_c)):
+					discovered_ops += 1
 
 	var hdr_y: float = maxf(28.0, map_rect_px.position.y - 24.0)
 	_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, hdr_y), "KARGOR VALLEY — WORLD MAP", 22, Color(0.98, 0.90, 0.64, 1.0))
-	var prog_txt: String = "OUTPOSTS CLAIMED · %d / %d" % [claimed_ops, total_ops]
-	var psz: Vector2 = ui_font.get_string_size(prog_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
-	_draw_text_shadow(map_canvas, Vector2(map_rect_px.end.x - psz.x, hdr_y - 2.0), prog_txt, 16, Color(0.74, 0.92, 0.78, 0.96))
+	var prog_txt: String = "CLAIMED %d/%d  ·  DISCOVERED %d/%d" % [claimed_ops, total_ops, discovered_ops, total_ops]
+	var psz: Vector2 = ui_font.get_string_size(prog_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 15)
+	_draw_text_shadow(map_canvas, Vector2(map_rect_px.end.x - psz.x, hdr_y - 2.0), prog_txt, 15, Color(0.74, 0.92, 0.78, 0.96))
 
 	# Active Waypoint dashed golden route line (drawn underneath icons so icons stay crisp!)
 	var ppos: Vector3 = player.global_position if player != null else Vector3.ZERO
@@ -565,27 +633,37 @@ func _draw_full_map() -> void:
 				if hpt_chk.distance_to(pt) < 165.0:
 					hide_perm_lbl = true
 			if not hide_perm_lbl:
-				_draw_text_shadow(map_canvas, pt + Vector2(18.0, 5.0), "ICE CAVE CITADEL", 12, Color(1.0, 0.84, 0.46, 0.96))
+				_draw_text_shadow(map_canvas, pt + Vector2(-54.0, -16.0), "ICE CAVE CITADEL", 12, Color(1.0, 0.84, 0.46, 0.96))
 		elif is_warlord_site:
-			# Distinct Crowned Warlord Stronghold marker for the 4 Kravn Ice Ward Captains!
+			# Distinct Crowned Warlord Stronghold marker (anonymous '?' Rumor until actually encountered!)
 			var wp: float = 0.5 + 0.5 * sin(anim_t * 4.4)
 			var w_sc: float = 1.18 if (is_hov or is_sel) else 1.02
-			var crown_c: Color = Color(0.28, 0.82, 0.64, 1.0) if (ost == 3 or ward_broken) else Color(1.0, 0.78, 0.24, 1.0)
-			var body_c: Color = Color(0.18, 0.58, 0.48, 0.98) if (ost == 3) else (Color(0.94, 0.72, 0.16, 0.98) if ost == 2 else Color(0.84, 0.16, 0.14, 0.98))
-			var gem_c: Color = Color(0.54, 1.0, 0.78, 1.0) if ward_broken else Color(0.46, 0.92, 1.0, 1.0)
-			if not ward_broken:
-				map_canvas.draw_circle(pt, 13.0 + wp * 2.2, Color(0.36, 0.84, 1.0, 0.18 + 0.10 * wp))
-			_draw_stronghold_crown(pt, w_sc, body_c, crown_c, gem_c)
+			var warlord_known: bool = bool(mk.get("warlord_known", true))
 			var hide_w_lbl: bool = false
 			if not hovered_marker.is_empty():
 				var hpt_w: Vector2 = _world_to_map_px(hovered_marker["pos"], map_rect_px)
 				if hpt_w.distance_to(pt) < 135.0:
 					hide_w_lbl = true
-			if not hide_w_lbl:
-				var wspec_l: Dictionary = mk.get("warlord_spec", {})
-				var sname: String = String(wspec_l.get("short_name", "WARLORD"))
-				var lbl_c: Color = Color(0.62, 0.94, 0.82, 0.90) if ward_broken else Color(1.0, 0.86, 0.42, 0.96)
-				_draw_text_shadow(map_canvas, pt + Vector2(13.0, 4.0), sname, 11, lbl_c)
+			if not warlord_known and not ward_broken:
+				# Mysterious frosted Ice Ward rumor crest (Information Gap: know a Ward exists, not who guards it!)
+				map_canvas.draw_circle(pt, 12.8 + wp * 2.4, Color(0.40, 0.84, 1.0, 0.14 + 0.08 * wp))
+				map_canvas.draw_circle(pt, 9.2 * w_sc, Color(0.05, 0.07, 0.09, 0.94))
+				map_canvas.draw_arc(pt, 9.2 * w_sc, 0.0, TAU, 24, Color(0.56, 0.90, 1.0, 0.88), 1.8, true)
+				_draw_text_shadow(map_canvas, pt + Vector2(-4.2 * w_sc, 5.2 * w_sc), "?", int(roundf(14.0 * w_sc)), Color(0.84, 0.96, 1.0, 0.96))
+				if not hide_w_lbl:
+					_draw_text_shadow(map_canvas, pt + Vector2(13.0, 4.0), "ICE WARD ?", 11, Color(0.68, 0.90, 0.98, 0.86))
+			else:
+				var crown_c: Color = Color(0.28, 0.82, 0.64, 1.0) if (ost == 3 or ward_broken) else Color(1.0, 0.78, 0.24, 1.0)
+				var body_c: Color = Color(0.18, 0.58, 0.48, 0.98) if (ost == 3) else (Color(0.94, 0.72, 0.16, 0.98) if ost == 2 else Color(0.84, 0.16, 0.14, 0.98))
+				var gem_c: Color = Color(0.54, 1.0, 0.78, 1.0) if ward_broken else Color(0.46, 0.92, 1.0, 1.0)
+				if not ward_broken:
+					map_canvas.draw_circle(pt, 13.0 + wp * 2.2, Color(0.36, 0.84, 1.0, 0.18 + 0.10 * wp))
+				_draw_stronghold_crown(pt, w_sc, body_c, crown_c, gem_c)
+				if not hide_w_lbl:
+					var wspec_l: Dictionary = mk.get("warlord_spec", {})
+					var sname: String = String(wspec_l.get("short_name", "WARLORD"))
+					var lbl_c: Color = Color(0.62, 0.94, 0.82, 0.90) if ward_broken else Color(1.0, 0.86, 0.42, 0.96)
+					_draw_text_shadow(map_canvas, pt + Vector2(13.0, 4.0), sname, 11, lbl_c)
 		else:
 			var r_ic: float = 7.4 if (is_hov or is_sel) else 6.4
 			map_canvas.draw_circle(pt, r_ic + 1.5, Color(0.04, 0.02, 0.02, 0.94))
@@ -648,12 +726,16 @@ func _draw_full_map() -> void:
 		elif bool(hovered_marker.get("is_warlord_site", false)):
 			var hw_spec: Dictionary = hovered_marker.get("warlord_spec", {})
 			var hw_broken: bool = bool(hovered_marker.get("ward_broken", false))
+			var hw_known: bool = bool(hovered_marker.get("warlord_known", true))
 			if st_i == 3:
 				hstatus = "ICE WARD BROKEN · CLAIMED · %dM" % hdist
 				hcol = Color(0.56, 0.96, 0.78, 1.0)
 			elif hw_broken:
 				hstatus = "WARD BROKEN · LIGHT BONFIRE · %dM" % hdist
 				hcol = Color(1.0, 0.88, 0.34, 1.0)
+			elif not hw_known:
+				hstatus = "RUMORED ICE WARD · UNKNOWN WARLORD · %dM" % hdist
+				hcol = Color(0.68, 0.92, 1.0, 1.0)
 			else:
 				hstatus = "ICE WARD · %s · %dM" % [String(hw_spec.get("title", "WARLORD CAPTAIN")), hdist]
 				hcol = Color(0.56, 0.94, 1.0, 1.0)
@@ -690,8 +772,8 @@ func _draw_full_map() -> void:
 		var wp_txt: String = "WAYPOINT · %s · %dM" % [String(active_waypoint["name"]).to_upper(), wdist_f]
 		_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, foot_y), wp_txt, 14, Color(1.0, 0.88, 0.34, 1.0))
 		hint_y += 19.0
-	var hint_txt: String = "LMB FAST TRAVEL (CAPTURED) · RMB WAYPOINT · M OR ESC CLOSE"
-	_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, hint_y), hint_txt, 12, Color(0.84, 0.80, 0.70, 0.90))
+	var hint_txt: String = "LMB FAST TRAVEL · RMB WAYPOINT · M / ESC CLOSE"
+	_draw_text_shadow(map_canvas, Vector2(map_rect_px.position.x, hint_y), hint_txt, 11, Color(0.84, 0.80, 0.70, 0.90))
 
 	# Tiny right-aligned icon legend (Boss Skull / Hostile / Claimed)
 	var leg_y: float = foot_y - 3.0

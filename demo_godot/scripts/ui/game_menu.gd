@@ -1195,6 +1195,13 @@ func save_game() -> bool:
 	var cp_pos: Vector3 = game_flow.get("active_checkpoint_pos")
 	var inv_dict: Dictionary = (player.get("inv") as Dictionary).duplicate()
 
+	var fog_arr: Array = []
+	var fg_raw: Variant = game_flow.get("fog_stamps")
+	if fg_raw is Array:
+		for sv in fg_raw:
+			var v3: Vector3 = sv as Vector3
+			fog_arr.append([v3.x, v3.y, v3.z])
+
 	var payload := {
 		"version": 1,
 		"player": {
@@ -1226,6 +1233,9 @@ func save_game() -> bool:
 			"unlocked_perks": (game_flow.get("unlocked_perks") as Dictionary).duplicate(),
 			"defeated_warlords": (game_flow.get("defeated_warlords") as Dictionary).duplicate(),
 			"unlocked_warlord_buffs": (game_flow.get("unlocked_warlord_buffs") as Dictionary).duplicate(),
+			"discovered_outposts": (game_flow.get("discovered_outposts") as Dictionary).duplicate(),
+			"discovered_warlords": (game_flow.get("discovered_warlords") as Dictionary).duplicate(),
+			"fog_stamps": fog_arr,
 			"ghost_clears_count": int(game_flow.get("ghost_clears_count")),
 			"power_naps_count": int(game_flow.get("power_naps_count")),
 			"elder_kills_count": int(game_flow.get("elder_kills_count")),
@@ -1306,6 +1316,35 @@ func load_game() -> bool:
 	game_flow.set("defeated_warlords", (saved_dw as Dictionary).duplicate() if saved_dw is Dictionary else {})
 	var saved_wb: Variant = w.get("unlocked_warlord_buffs", {})
 	game_flow.set("unlocked_warlord_buffs", (saved_wb as Dictionary).duplicate() if saved_wb is Dictionary else {})
+	if game_flow.has_method("init_default_discovery"):
+		game_flow.call("init_default_discovery")
+	var saved_do: Variant = w.get("discovered_outposts", {})
+	if saved_do is Dictionary:
+		game_flow.set("discovered_outposts", (saved_do as Dictionary).duplicate())
+	var saved_dwl: Variant = w.get("discovered_warlords", {})
+	if saved_dwl is Dictionary:
+		game_flow.set("discovered_warlords", (saved_dwl as Dictionary).duplicate())
+	var saved_fog: Variant = w.get("fog_stamps", [])
+	if saved_fog is Array and not (saved_fog as Array).is_empty():
+		var restored_fog: Array[Vector3] = []
+		for item in (saved_fog as Array):
+			if item is Array and (item as Array).size() == 3:
+				restored_fog.append(Vector3(float(item[0]), float(item[1]), float(item[2])))
+		game_flow.set("fog_stamps", restored_fog)
+	# Ensure captured outposts from older saves also reveal their camp & surrounding region!
+	if outposts is Array:
+		for op_r in outposts:
+			if is_instance_valid(op_r) and op_r.has_method("is_captured") and bool(op_r.call("is_captured")):
+				var oid_r: String = String(op_r.get("outpost_id"))
+				if game_flow.has_method("discover_outpost"):
+					game_flow.call("discover_outpost", oid_r, false)
+				if game_flow.has_method("reveal_region_around"):
+					var rpos: Vector3 = op_r.get("campfire_pos")
+					if rpos == Vector3.ZERO:
+						rpos = op_r.get("center_pos")
+					game_flow.call("reveal_region_around", rpos, 265.0, false)
+	if game_flow.has_method("_notify_world_map_fog_dirty"):
+		game_flow.call("_notify_world_map_fog_dirty")
 	if game_flow.has_method("sync_player_max_hp"):
 		game_flow.call("sync_player_max_hp", false)
 	if is_hostile:

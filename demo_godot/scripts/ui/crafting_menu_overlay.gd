@@ -70,6 +70,7 @@ const ITEM_META := {
 		"kind": "weapon_upgrade",
 		"current_txt": "Stone Knife: 28 dmg, standard takedown",
 		"upgrade_txt": "+25% dmg & takedown heals +20 HP",
+		"lore_teaser": "A wicked fang-bound blade whispered to drink vigor from every silent kill.",
 		"recipe": {"predator_fang": 2, "stone": 2},
 	},
 	"horned_spear": {
@@ -80,6 +81,7 @@ const ITEM_META := {
 		"kind": "weapon_upgrade",
 		"current_txt": "Stone Spear: 42 dmg, normal armor hit",
 		"upgrade_txt": "+35% dmg, pierces 50% boss armor",
+		"lore_teaser": "Carved from rhino horn — hunters swear it punches clean through warlord ice.",
 		"recipe": {"rhino_horn": 2, "branch": 2},
 	},
 	"heavy_club": {
@@ -90,6 +92,7 @@ const ITEM_META := {
 		"kind": "weapon_upgrade",
 		"current_txt": "Slot 5 empty: no stagger weapon",
 		"upgrade_txt": "68 dmg, cracks Krag & armor (Key 5)",
+		"lore_teaser": "Bear-bound oak crusher feared by Krok captains — unlocks Weapon Slot 5.",
 		"recipe": {"bear_pelt": 2, "branch": 2},
 	},
 	"pouch": {
@@ -110,6 +113,7 @@ const ITEM_META := {
 		"kind": "armor",
 		"current_txt": "No Mammoth hide shield equipped",
 		"upgrade_txt": "Adds +30 armor shield absorbing incoming blows",
+		"lore_teaser": "Thick shaggy mammoth pelt stitched to shrug off Krok spears and fangs.",
 		"recipe": {"mammoth_hide": 2},
 	},
 	"armor_elder": {
@@ -120,6 +124,7 @@ const ITEM_META := {
 		"kind": "armor",
 		"current_txt": "Standard hide defense against Warlords",
 		"upgrade_txt": "Adds +60 elite tusk shield for Kravn & Captains",
+		"lore_teaser": "Ancient ivory-tusk warplate forged to endure Kravn's heaviest blows.",
 		"recipe": {"elder_mammoth_hide": 1, "mammoth_tusk": 2},
 	},
 	"spear": {
@@ -584,6 +589,26 @@ func _draw_text_shadow(pos: Vector2, txt: String, fsize: int, col: Color, align_
 	sheet_canvas.draw_string(ui_font, draw_pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
 
 
+func _draw_wrapped_text_shadow(pos: Vector2, txt: String, fsize: int, col: Color, max_w: float, line_h: float = 19.0) -> float:
+	if ui_font == null:
+		return pos.y
+	var words: PackedStringArray = txt.split(" ")
+	var cur_line: String = ""
+	var y: float = pos.y
+	for w in words:
+		var cand: String = w if cur_line == "" else (cur_line + " " + w)
+		if cur_line != "" and ui_font.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w:
+			_draw_text_shadow(Vector2(pos.x, y), cur_line, fsize, col)
+			y += line_h
+			cur_line = w
+		else:
+			cur_line = cand
+	if cur_line != "":
+		_draw_text_shadow(Vector2(pos.x, y), cur_line, fsize, col)
+		y += line_h
+	return y
+
+
 func _draw_icon_fitted(center: Vector2, box_sz: float, tex: Texture2D, mod_col: Color) -> void:
 	if tex == null:
 		return
@@ -708,9 +733,12 @@ func _draw_menu() -> void:
 	var sel_st: Dictionary = _get_item_state(selected_id)
 
 	var title_y: float = hdr_y + 14.0
+	var sel_meta_hdr: Dictionary = ITEM_META.get(selected_id, {})
+	var is_teased_hdr: bool = (String(sel_st["state_kind"]) == "missing" and String(sel_meta_hdr.get("lore_teaser", "")) != "")
+	var disp_tier_txt: String = "Unforged Relic" if is_teased_hdr else String(sel_st["tier_text"])
 	_draw_text_shadow(Vector2(rx, title_y), String(sel_st["name"]), 28, Color(1.0, 0.96, 0.90))
 	_draw_text_shadow(Vector2(rx, title_y + 26.0), String(sel_st["status_text"]), 16, sel_st["status_col"] as Color)
-	_draw_text_shadow(Vector2(rx, title_y + 49.0), String(sel_st["tier_text"]), 17, Color(0.92, 0.78, 0.50))
+	_draw_text_shadow(Vector2(rx, title_y + 49.0), disp_tier_txt, 17, Color(0.92, 0.78, 0.50))
 
 	# Large floating item preview icon with soft amber spotlight halo
 	var hero_ctr := Vector2(rcx, title_y + clampf(vp.y * 0.21, 128.0, 168.0))
@@ -718,14 +746,21 @@ func _draw_menu() -> void:
 		sheet_canvas.draw_texture_rect(halo_tex, Rect2(hero_ctr - Vector2(124, 124), Vector2(248, 248)), false, Color.WHITE)
 	_draw_icon_fitted(hero_ctr, clampf(vp.y * 0.20, 118.0, 154.0), _get_item_icon(selected_id), Color.WHITE)
 
-	# Bullet effects (matching Far Cry Primal "• CURRENT:" / "• UPGRADE:")
-	var desc_y: float = hero_ctr.y + clampf(vp.y * 0.14, 88.0, 112.0)
-	_draw_text_shadow(Vector2(rx, desc_y), "• CURRENT: " + String(sel_st["current_txt"]), 13, Color(0.86, 0.82, 0.74))
-	_draw_text_shadow(Vector2(rx, desc_y + 23.0), "• UPGRADE: " + String(sel_st["upgrade_txt"]), 13, Color(0.98, 0.92, 0.78))
+	# Bullet effects (Information Gap: locked endgame gear teases tribal lore; unlocked/ready reveals exact stats!)
+	var desc_y: float = hero_ctr.y + clampf(vp.y * 0.135, 84.0, 108.0)
+	var sel_meta: Dictionary = ITEM_META.get(selected_id, {})
+	var sel_lore: String = String(sel_meta.get("lore_teaser", ""))
+	var is_teased: bool = (String(sel_st["state_kind"]) == "missing" and sel_lore != "")
+	var after_desc_y: float = desc_y
+	if is_teased:
+		after_desc_y = _draw_wrapped_text_shadow(Vector2(rx, desc_y), "• RUMOR: \"" + sel_lore + "\"", 13, Color(0.96, 0.86, 0.62), rw, 19.0)
+	else:
+		after_desc_y = _draw_wrapped_text_shadow(Vector2(rx, desc_y), "• CURRENT: " + String(sel_st["current_txt"]), 13, Color(0.86, 0.82, 0.74), rw, 18.0)
+		after_desc_y = _draw_wrapped_text_shadow(Vector2(rx, after_desc_y + 3.0), "• UPGRADE: " + String(sel_st["upgrade_txt"]), 13, Color(0.98, 0.92, 0.78), rw, 18.0)
 
 	# Requirements section (circular green / crimson medallions centered neatly under hero icon!)
 	var rec: Dictionary = sel_st["recipe"]
-	var req_hdr_y: float = desc_y + 60.0
+	var req_hdr_y: float = maxf(desc_y + 58.0, after_desc_y + 22.0)
 	if not rec.is_empty():
 		_draw_text_shadow(Vector2(rx, req_hdr_y), "Requirements", 17, Color(0.96, 0.92, 0.84))
 		var req_keys: Array = rec.keys()

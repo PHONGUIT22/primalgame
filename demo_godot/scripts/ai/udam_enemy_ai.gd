@@ -203,6 +203,7 @@ var loot_dropped: bool = false
 var lod_sleep_timer: float = 0.0
 var is_lod_culled: bool = false
 var sector_shadows_on: bool = true
+static var _animal_head_mesh_cache: Dictionary = {}
 var cached_meshes: Array[MeshInstance3D] = []
 
 
@@ -623,6 +624,214 @@ func _apply_captain_visuals(inst: Node3D, skel: Skeleton3D, weapon_inst: Node3D)
 			if weapon_inst != null:
 				weapon_inst.scale = Vector3.ONE * 1.20
 				_tint_meshes_custom(weapon_inst, Color(0.72, 0.94, 1.15), Color(0.28, 0.78, 1.0), 0.48)
+
+	# Attach authentic PS1 Animal Head onto each of the 4 Warlord Lieutenants (human body + beast head!)
+	_attach_captain_animal_head(inst, skel)
+
+
+func _get_or_extract_animal_head_mesh(mob_path: String) -> ArrayMesh:
+	if _animal_head_mesh_cache.has(mob_path):
+		return _animal_head_mesh_cache[mob_path] as ArrayMesh
+	var ps := _load_cached(mob_path) as PackedScene
+	if ps == null:
+		return null
+	var tmp := ps.instantiate() as Node3D
+	var skel := _find_first_type(tmp, "Skeleton3D") as Skeleton3D
+	var mi := _find_first_type(tmp, "MeshInstance3D") as MeshInstance3D
+	if skel == null or mi == null or mi.mesh == null:
+		tmp.free()
+		return null
+
+	var head_idx: int = skel.find_bone("Head")
+	if head_idx == -1:
+		tmp.free()
+		return null
+	var head_ids: Array[int] = [head_idx]
+	var jaw_idx: int = skel.find_bone("Jaw")
+	if jaw_idx != -1:
+		head_ids.append(jaw_idx)
+	var head_orig: Vector3 = skel.get_bone_global_pose(head_idx).origin
+
+	var out_mesh := ArrayMesh.new()
+	for si in range(mi.mesh.get_surface_count()):
+		var arr: Array = mi.mesh.surface_get_arrays(si)
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var norms: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if arr[Mesh.ARRAY_NORMAL] != null else PackedVector3Array()
+		var uvs: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV] if arr[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+		var cols: PackedColorArray = arr[Mesh.ARRAY_COLOR] if arr[Mesh.ARRAY_COLOR] != null else PackedColorArray()
+		var bones: PackedInt32Array = arr[Mesh.ARRAY_BONES]
+		var weights: PackedFloat32Array = arr[Mesh.ARRAY_WEIGHTS]
+		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+		if verts.is_empty() or bones.is_empty() or weights.is_empty():
+			continue
+		var stride: int = bones.size() / maxi(1, verts.size())
+		var tri_n: int = (idx.size() if not idx.is_empty() else verts.size()) / 3
+
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var added_tris: int = 0
+		for t in range(tri_n):
+			var i0: int = idx[t * 3] if not idx.is_empty() else t * 3
+			var i1: int = idx[t * 3 + 1] if not idx.is_empty() else t * 3 + 1
+			var i2: int = idx[t * 3 + 2] if not idx.is_empty() else t * 3 + 2
+			var keep: bool = true
+			for vi in [i0, i1, i2]:
+				var hw: float = 0.0
+				for k in range(stride):
+					if head_ids.has(bones[vi * stride + k]):
+						hw += weights[vi * stride + k]
+				if hw < 0.35:
+					keep = false
+					break
+			if not keep:
+				continue
+			added_tris += 1
+			for vi in [i0, i1, i2]:
+				if not norms.is_empty():
+					st.set_normal(norms[vi])
+				if not uvs.is_empty():
+					st.set_uv(uvs[vi])
+				if not cols.is_empty():
+					st.set_color(cols[vi])
+				st.add_vertex(verts[vi] - head_orig)
+		if added_tris > 0:
+			var orig_mat: Material = mi.get_active_material(si)
+			if orig_mat is StandardMaterial3D:
+				var sm := (orig_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				sm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+				sm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+				sm.roughness = 0.94
+				st.set_material(sm)
+			elif orig_mat != null:
+				st.set_material(orig_mat)
+			st.commit(out_mesh)
+
+	tmp.free()
+	if out_mesh.get_surface_count() > 0:
+		_animal_head_mesh_cache[mob_path] = out_mesh
+		return out_mesh
+	return null
+
+
+func _hide_human_head_triangles(inst: Node3D, skel: Skeleton3D) -> void:
+	if inst == null or skel == null:
+		return
+	var head_idx: int = skel.find_bone("mixamorig_Head")
+	if head_idx == -1:
+		head_idx = skel.find_bone("mixamorig:Head")
+	if head_idx == -1:
+		return
+	var top_idx: int = skel.find_bone("mixamorig_HeadTop_End")
+	if top_idx == -1:
+		top_idx = skel.find_bone("mixamorig:HeadTop_End")
+	var stack: Array[Node] = [inst]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if not (n is MeshInstance3D):
+			continue
+		var mi := n as MeshInstance3D
+		if mi.mesh == null or mi.name == "CaptainAnimalHead":
+			continue
+		var src_mesh: Mesh = mi.mesh
+		var new_mesh := ArrayMesh.new()
+		var any_changed: bool = false
+		for si in range(src_mesh.get_surface_count()):
+			var arr: Array = src_mesh.surface_get_arrays(si)
+			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var bones: PackedInt32Array = arr[Mesh.ARRAY_BONES] if arr[Mesh.ARRAY_BONES] != null else PackedInt32Array()
+			var weights: PackedFloat32Array = arr[Mesh.ARRAY_WEIGHTS] if arr[Mesh.ARRAY_WEIGHTS] != null else PackedFloat32Array()
+			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+			if not verts.is_empty() and not bones.is_empty() and not weights.is_empty() and not idx.is_empty():
+				var stride: int = bones.size() / maxi(1, verts.size())
+				var idx_copy := idx.duplicate()
+				var tri_n: int = idx_copy.size() / 3
+				for t in range(tri_n):
+					var i0: int = idx_copy[t * 3]
+					var i1: int = idx_copy[t * 3 + 1]
+					var i2: int = idx_copy[t * 3 + 2]
+					var is_head_tri: bool = false
+					for vi in [i0, i1, i2]:
+						var hw: float = 0.0
+						for k in range(stride):
+							var b_id: int = bones[vi * stride + k]
+							if b_id == head_idx or (top_idx != -1 and b_id == top_idx):
+								hw += weights[vi * stride + k]
+						if hw >= 0.45:
+							is_head_tri = true
+							break
+					if is_head_tri:
+						idx_copy[t * 3 + 1] = i0
+						idx_copy[t * 3 + 2] = i0
+						any_changed = true
+				arr[Mesh.ARRAY_INDEX] = idx_copy
+			new_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+			var ov_mat: Material = mi.get_surface_override_material(si)
+			var base_mat: Material = src_mesh.surface_get_material(si)
+			new_mesh.surface_set_material(si, ov_mat if ov_mat != null else base_mat)
+		if any_changed:
+			mi.mesh = new_mesh
+			for si2 in range(new_mesh.get_surface_count()):
+				mi.set_surface_override_material(si2, null)
+
+
+func _attach_captain_animal_head(inst: Node3D, skel: Skeleton3D) -> void:
+	if skel == null:
+		return
+	var head_bone := "mixamorig_Head"
+	if skel.find_bone(head_bone) == -1:
+		head_bone = "mixamorig:Head"
+	if skel.find_bone(head_bone) == -1:
+		return
+
+	# Map each of the 4 Warlord Captains to its iconic prehistoric animal head!
+	var head_specs := {
+		"beastmaster":    {"path": "res://assets/mobs/mob_sabertooth.glb",    "scale": 0.72, "pos": Vector3(0.0, 0.22, 0.04), "rot": Vector3(-6.0, 0.0, 0.0), "neck_col": Color(0.68, 0.44, 0.22)},
+		"pyromancer":     {"path": "res://assets/mobs/mob_mountain_goat.glb", "scale": 1.32, "pos": Vector3(0.0, 0.13, 0.03), "rot": Vector3(-4.0, 0.0, 0.0), "neck_col": Color(0.84, 0.82, 0.78)},
+		"horn_chieftain": {"path": "res://assets/mobs/mob_grizzly_bear.glb",  "scale": 0.56, "pos": Vector3(0.0, 0.17, 0.04), "rot": Vector3(-5.0, 0.0, 0.0), "neck_col": Color(0.36, 0.24, 0.15)},
+		"shield_breaker": {"path": "res://assets/mobs/mob_rhino.glb",         "scale": 0.64, "pos": Vector3(0.0, 0.08, 0.01), "rot": Vector3(-6.0, 0.0, 0.0), "neck_col": Color(0.46, 0.40, 0.36)},
+	}
+	if not head_specs.has(captain_archetype):
+		return
+	var spec: Dictionary = head_specs[captain_archetype]
+	var head_mesh: ArrayMesh = _get_or_extract_animal_head_mesh(String(spec["path"]))
+	if head_mesh == null:
+		return
+
+	# Collapse the original human head/hair/helmet triangles cleanly so ZERO clipping occurs!
+	_hide_human_head_triangles(inst, skel)
+
+	var head_ba := BoneAttachment3D.new()
+	head_ba.name = "CaptainAnimalHeadSocket"
+	head_ba.bone_name = head_bone
+	head_ba.override_pose = false
+	skel.add_child(head_ba)
+
+	# Short matching low-poly neck bridge so the animal head seats seamlessly into human shoulders (zero gap!)
+	var neck_mi := MeshInstance3D.new()
+	neck_mi.name = "CaptainAnimalNeck"
+	var ncm := CylinderMesh.new()
+	ncm.top_radius = 0.125
+	ncm.bottom_radius = 0.145
+	ncm.height = 0.26
+	ncm.radial_segments = 7
+	neck_mi.mesh = ncm
+	var nmat := StandardMaterial3D.new()
+	nmat.albedo_color = spec["neck_col"] as Color
+	nmat.roughness = 0.95
+	nmat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	neck_mi.material_override = nmat
+	neck_mi.position = Vector3(0.0, 0.04, -0.01)
+	head_ba.add_child(neck_mi)
+
+	var head_mi := MeshInstance3D.new()
+	head_mi.name = "CaptainAnimalHead"
+	head_mi.mesh = head_mesh
+	head_mi.position = spec["pos"] as Vector3
+	head_mi.rotation_degrees = spec["rot"] as Vector3
+	head_mi.scale = Vector3.ONE * float(spec["scale"])
+	head_ba.add_child(head_mi)
 
 
 func _setup_boss_weapons(skel: Skeleton3D, hand_bone: String) -> void:

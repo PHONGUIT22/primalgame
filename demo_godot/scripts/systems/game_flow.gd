@@ -106,16 +106,21 @@ const WARLORD_STRONGHOLDS := {
 }
 const TOTEM_PERKS := {
 	"shadow_1": {"branch": "SHADOW SLACKER", "name": "SILENT FEET",     "tier": 1, "cost": 1, "req": "",         "desc": "• -55% footstep noise\n• +30% crouch speed\n• +25% night damage"},
-	"shadow_2": {"branch": "SHADOW SLACKER", "name": "CHAIN TAKEDOWN",  "tier": 2, "cost": 2, "req": "shadow_1", "desc": "• Takedown auto-throws\n  a lethal knife at a 2nd\n  enemy within 10m"},
+	"shadow_2": {"branch": "SHADOW SLACKER", "name": "CHAIN TAKEDOWN",  "tier": 2, "cost": 2, "req": "shadow_1", "desc": "• Takedown auto-throws\n  a lethal knife at a 2nd\n  enemy within 10m", "teaser": "\"One whisper in the grass — two Krok guards drop before a horn can draw breath.\""},
 	"hunter_1": {"branch": "APEX HUNTER",    "name": "MASTER SKINNER",  "tier": 1, "cost": 1, "req": "",         "desc": "• 2x rare hides, horns,\n  fangs & tusks\n• 40% faster skinning"},
-	"hunter_2": {"branch": "APEX HUNTER",    "name": "BEAST CALLER",    "tier": 2, "cost": 2, "req": "hunter_1", "desc": "• 2x Meat Bait & Pebble\n  attract range\n• +25% dmg vs Beasts & Boss"},
+	"hunter_2": {"branch": "APEX HUNTER",    "name": "BEAST CALLER",    "tier": 2, "cost": 2, "req": "hunter_1", "desc": "• 2x Meat Bait & Pebble\n  attract range\n• +25% dmg vs Beasts & Boss", "teaser": "\"One tossed scrap on the wind turns the valley's apex beasts into your personal hounds.\""},
 	"brute_1":  {"branch": "KROK BREAKER",   "name": "THICK HIDE",      "tier": 1, "cost": 1, "req": "",         "desc": "• +40 Max HP (140 HP)\n• +50 HP per meat eaten\n• Instant +40 HP heal"},
-	"brute_2":  {"branch": "KROK BREAKER",   "name": "BONE CRUSHER",    "tier": 2, "cost": 2, "req": "brute_1",  "desc": "• 2x Club/Spear stagger\n• Club AoE knockback\n• Spears pierce warriors"},
+	"brute_2":  {"branch": "KROK BREAKER",   "name": "BONE CRUSHER",    "tier": 2, "cost": 2, "req": "brute_1",  "desc": "• 2x Club/Spear stagger\n• Club AoE knockback\n• Spears pierce warriors", "teaser": "\"The last slacker who woke up with this strength cracked a warlord's ribs in one swing.\""},
 }
 var totem_points: int = 0
 var unlocked_perks: Dictionary = {}
 var defeated_warlords: Dictionary = {}
 var unlocked_warlord_buffs: Dictionary = {}
+var discovered_outposts: Dictionary = {}
+var discovered_warlords: Dictionary = {}
+var fog_stamps: Array[Vector3] = [] # x=world_x, y=world_z, z=radius_m
+var _last_fog_pos: Vector2 = Vector2(99999.0, 99999.0)
+var _discovery_scan_cd: float = 0.0
 var ghost_clears_count: int = 0
 var power_naps_count: int = 0
 var elder_kills_count: int = 0
@@ -160,10 +165,7 @@ var rest_panel: Control = null
 var rest_dim: ColorRect = null
 var rest_subtitle: Label = null
 var rest_main_vb: VBoxContainer = null
-var totem_vb: VBoxContainer = null
-var totem_pts_label: Label = null
-var totem_wards_label: Label = null
-var totem_btn_map: Dictionary = {}
+var totem_tree: Control = null
 var in_totem_view: bool = false
 
 # Player Death Overlay
@@ -184,6 +186,7 @@ func setup(demo_main: Node3D, player_node: CharacterBody3D, hud_canvas: CanvasLa
 		"name": "Mountain Cave",
 		"pos": active_checkpoint_pos,
 	})
+	init_default_discovery()
 	var pend_mode: String = String(AudioManager.get_meta("pending_game_mode", ""))
 	if pend_mode in ["survivor", "hardcore", "ironman"]:
 		game_mode = pend_mode
@@ -358,144 +361,13 @@ func _build_rest_panel(canvas: CanvasLayer) -> void:
 	btn_exit.pressed.connect(close_campfire_rest)
 	vb.add_child(btn_exit)
 
-	# Tribal Totem Perks — Clear 3-Column Skill Tree Layout (Shadow / Hunter / Brute)
-	totem_vb = VBoxContainer.new()
-	totem_vb.set_anchors_preset(Control.PRESET_CENTER)
-	totem_vb.position = Vector2(-460, -295)
-	totem_vb.custom_minimum_size = Vector2(920, 0)
-	totem_vb.add_theme_constant_override("separation", 14)
-	totem_vb.visible = false
-	rest_panel.add_child(totem_vb)
-
-	var t_hdr := Label.new()
-	t_hdr.text = "TRIBAL TOTEMS"
-	t_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	t_hdr.add_theme_font_size_override("font_size", 32)
-	t_hdr.add_theme_color_override("font_color", Color(1.0, 0.88, 0.44))
-	t_hdr.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.98))
-	t_hdr.add_theme_constant_override("outline_size", 6)
-	totem_vb.add_child(t_hdr)
-
-	var stats_hb := HBoxContainer.new()
-	stats_hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	stats_hb.add_theme_constant_override("separation", 34)
-	totem_vb.add_child(stats_hb)
-
-	totem_pts_label = Label.new()
-	totem_pts_label.text = "TOTEM POINTS: 0"
-	totem_pts_label.add_theme_font_size_override("font_size", 18)
-	totem_pts_label.add_theme_color_override("font_color", Color(1.0, 0.90, 0.40))
-	totem_pts_label.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.98))
-	totem_pts_label.add_theme_constant_override("outline_size", 5)
-	stats_hb.add_child(totem_pts_label)
-
-	totem_wards_label = Label.new()
-	totem_wards_label.text = "KRAVN ICE WARDS: 4/4"
-	totem_wards_label.add_theme_font_size_override("font_size", 16)
-	totem_wards_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0))
-	totem_wards_label.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.98))
-	totem_wards_label.add_theme_constant_override("outline_size", 4)
-	stats_hb.add_child(totem_wards_label)
-
-	var cols_hb := HBoxContainer.new()
-	cols_hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	cols_hb.add_theme_constant_override("separation", 20)
-	totem_vb.add_child(cols_hb)
-
-	totem_btn_map.clear()
-	var branch_defs := [
-		{"title": "SHADOW SLACKER", "sub": "STEALTH & TAKEDOWN", "col": Color(0.64, 0.84, 1.0), "ids": ["shadow_1", "shadow_2"]},
-		{"title": "APEX HUNTER",    "sub": "HUNTING & BEASTS",   "col": Color(1.0, 0.76, 0.34), "ids": ["hunter_1", "hunter_2"]},
-		{"title": "KROK BREAKER",   "sub": "HP & HEAVY COMBAT",  "col": Color(1.0, 0.46, 0.38), "ids": ["brute_1", "brute_2"]},
-	]
-	for bdef in branch_defs:
-		var col_vb := VBoxContainer.new()
-		col_vb.custom_minimum_size = Vector2(288, 0)
-		col_vb.add_theme_constant_override("separation", 8)
-		cols_hb.add_child(col_vb)
-
-		var bh := Label.new()
-		bh.text = String(bdef["title"])
-		bh.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		bh.add_theme_font_size_override("font_size", 20)
-		bh.add_theme_color_override("font_color", bdef["col"])
-		bh.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.98))
-		bh.add_theme_constant_override("outline_size", 5)
-		col_vb.add_child(bh)
-
-		var bs := Label.new()
-		bs.text = String(bdef["sub"])
-		bs.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		bs.add_theme_font_size_override("font_size", 12)
-		bs.add_theme_color_override("font_color", Color(0.76, 0.72, 0.64))
-		bs.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
-		bs.add_theme_constant_override("outline_size", 3)
-		col_vb.add_child(bs)
-
-		var pids: Array = bdef["ids"]
-		for idx_p in range(pids.size()):
-			var pid: String = String(pids[idx_p])
-			var spec: Dictionary = TOTEM_PERKS[pid]
-			if idx_p > 0:
-				var arr := Label.new()
-				arr.text = "▼"
-				arr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-				arr.add_theme_font_size_override("font_size", 16)
-				arr.add_theme_color_override("font_color", Color(0.82, 0.74, 0.54, 0.9))
-				col_vb.add_child(arr)
-
-			var card := PanelContainer.new()
-			card.custom_minimum_size = Vector2(288, 152)
-			var card_sb := StyleBoxFlat.new()
-			card_sb.bg_color = Color(0.075, 0.062, 0.050, 0.94)
-			card_sb.border_color = Color(0.36, 0.31, 0.25, 0.85)
-			card_sb.set_border_width_all(2)
-			card_sb.set_corner_radius_all(6)
-			card_sb.content_margin_left = 14
-			card_sb.content_margin_right = 14
-			card_sb.content_margin_top = 10
-			card_sb.content_margin_bottom = 10
-			card.add_theme_stylebox_override("panel", card_sb)
-			card.mouse_filter = Control.MOUSE_FILTER_STOP
-			card.gui_input.connect(func(ev: InputEvent) -> void:
-				if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
-					_on_totem_perk_pressed(pid)
-			)
-			col_vb.add_child(card)
-
-			var cvb := VBoxContainer.new()
-			cvb.add_theme_constant_override("separation", 6)
-			card.add_child(cvb)
-
-			var pbtn := _make_rest_button("TIER %d · %s" % [int(spec["tier"]), String(spec["name"])])
-			pbtn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-			pbtn.add_theme_font_size_override("font_size", 16)
-			pbtn.pressed.connect(_on_totem_perk_pressed.bind(pid))
-			cvb.add_child(pbtn)
-
-			var pdesc := Label.new()
-			pdesc.text = String(spec["desc"])
-			pdesc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			pdesc.add_theme_font_size_override("font_size", 13)
-			pdesc.add_theme_color_override("font_color", Color(0.92, 0.89, 0.82))
-			pdesc.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
-			pdesc.add_theme_constant_override("outline_size", 3)
-			cvb.add_child(pdesc)
-
-			var pstat := Label.new()
-			pstat.text = "COST: %d PT" % int(spec["cost"])
-			pstat.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-			pstat.add_theme_font_size_override("font_size", 12)
-			pstat.add_theme_color_override("font_color", Color(0.86, 0.80, 0.66))
-			pstat.add_theme_color_override("font_outline_color", Color(0.02, 0.015, 0.01, 0.96))
-			pstat.add_theme_constant_override("outline_size", 3)
-			cvb.add_child(pstat)
-
-			totem_btn_map[pid] = {"btn": pbtn, "desc": pdesc, "stat": pstat, "card": card, "sb": card_sb}
-
-	var btn_back := _make_rest_button("ESC   BACK TO CAMPFIRE")
-	btn_back.pressed.connect(close_totem_view)
-	totem_vb.add_child(btn_back)
+	# Visual Branching Tribal Totem Skill Tree (frameless Far Cry Primal / PS1 medallions!)
+	var TotemTreeScript := load("res://scripts/ui/totem_tree_overlay.gd")
+	if TotemTreeScript != null:
+		totem_tree = Control.new()
+		totem_tree.set_script(TotemTreeScript)
+		rest_panel.add_child(totem_tree)
+		totem_tree.call("setup", self)
 
 
 func _make_rest_button(label_text: String) -> Button:
@@ -830,6 +702,7 @@ func reset_all_outposts() -> void:
 	close_run_summary()
 	outpost_reset_count += 1
 	defeated_warlords.clear()
+	init_default_discovery()
 	var hp_mult: float = 1.0 + 0.20 * float(outpost_reset_count)
 	for op in outposts:
 		if is_instance_valid(op) and op.has_method("force_reset_for_replay"):
@@ -1026,20 +899,21 @@ func unlock_perk(perk_id: String) -> bool:
 func open_totem_view() -> void:
 	in_totem_view = true
 	if rest_dim != null:
-		rest_dim.color = Color(0.03, 0.024, 0.018, 0.84)
+		rest_dim.visible = false
 	if rest_main_vb != null:
 		rest_main_vb.visible = false
-	if totem_vb != null:
-		totem_vb.visible = true
+	if totem_tree != null:
+		totem_tree.visible = true
 	_refresh_totem_ui()
 
 
 func close_totem_view() -> void:
 	in_totem_view = false
 	if rest_dim != null:
+		rest_dim.visible = true
 		rest_dim.color = Color(0.04, 0.03, 0.02, 0.62)
-	if totem_vb != null:
-		totem_vb.visible = false
+	if totem_tree != null:
+		totem_tree.visible = false
 	if rest_main_vb != null:
 		rest_main_vb.visible = true
 
@@ -1058,42 +932,8 @@ func _on_totem_perk_pressed(perk_id: String) -> void:
 
 
 func _refresh_totem_ui() -> void:
-	if totem_pts_label != null:
-		totem_pts_label.text = "TOTEM POINTS: %d   ·   GHOST CLEARS: %d" % [totem_points, ghost_clears_count]
-	if totem_wards_label != null:
-		var wards_left: int = get_kravn_wards_remaining()
-		totem_wards_label.text = ("KRAVN ICE WARDS: %d/%d · SLAY 4 WARLORD CAPTAINS" % [wards_left, KRAVN_TOTAL_WARDS]) if wards_left > 0 else "KRAVN ICE WARDS: ALL 4 BROKEN"
-		totem_wards_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0) if wards_left > 0 else Color(0.56, 1.0, 0.64))
-	for pid in totem_btn_map.keys():
-		var row: Dictionary = totem_btn_map[pid]
-		var btn := row["btn"] as Button
-		var stat := row["stat"] as Label
-		var sb := row["sb"] as StyleBoxFlat
-		var spec: Dictionary = TOTEM_PERKS[pid]
-		var cost: int = int(spec["cost"])
-		var req: String = String(spec.get("req", ""))
-		btn.text = "T%d · %s" % [int(spec["tier"]), String(spec["name"])]
-		if has_perk(pid):
-			btn.add_theme_color_override("font_color", Color(0.56, 1.0, 0.56))
-			stat.text = "★ ACTIVE"
-			stat.add_theme_color_override("font_color", Color(0.56, 1.0, 0.56))
-			sb.bg_color = Color(0.06, 0.14, 0.08, 0.95)
-			sb.border_color = Color(0.45, 0.95, 0.48, 0.95)
-		elif can_unlock_perk(pid):
-			btn.add_theme_color_override("font_color", Color(1.0, 0.90, 0.40))
-			stat.text = "CLICK TO UNLOCK  ·  %d PT" % cost
-			stat.add_theme_color_override("font_color", Color(1.0, 0.88, 0.36))
-			sb.bg_color = Color(0.14, 0.11, 0.05, 0.95)
-			sb.border_color = Color(1.0, 0.82, 0.30, 0.95)
-		else:
-			btn.add_theme_color_override("font_color", Color(0.70, 0.66, 0.60))
-			if req != "" and not has_perk(req):
-				stat.text = "LOCKED  ·  UNLOCK TIER 1 FIRST"
-			else:
-				stat.text = "NEED %d PT" % cost
-			stat.add_theme_color_override("font_color", Color(0.66, 0.58, 0.52))
-			sb.bg_color = Color(0.07, 0.06, 0.05, 0.88)
-			sb.border_color = Color(0.30, 0.26, 0.22, 0.72)
+	if totem_tree != null and totem_tree.has_method("refresh"):
+		totem_tree.call("refresh")
 
 
 func is_warlord_stronghold(outpost_id: String) -> bool:
@@ -1106,6 +946,120 @@ func get_warlord_spec(outpost_id: String) -> Dictionary:
 
 func is_warlord_defeated(outpost_id: String) -> bool:
 	return bool(defeated_warlords.get(outpost_id, false))
+
+
+func init_default_discovery() -> void:
+	discovered_outposts.clear()
+	discovered_warlords.clear()
+	fog_stamps.clear()
+	_last_fog_pos = Vector2(99999.0, 99999.0)
+	# Breath of the Wild Information Gap: reveal your Cave exit, former Kargor Village,
+	# and a distant misty glimpse of Kravn's northern Ice Cave Citadel — leave the rest veiled!
+	fog_stamps.append(Vector3(-278.8, 59.3, 172.0))   # Mountain Cave valley overlook
+	fog_stamps.append(Vector3(110.0, 70.0, 152.0))    # Kargor Village (from intro)
+	fog_stamps.append(Vector3(-113.2, -397.0, 96.0))  # Faint silhouette of northern Citadel
+	_notify_world_map_fog_dirty()
+
+
+func _notify_world_map_fog_dirty() -> void:
+	if main != null:
+		var wm: Variant = main.get("world_map")
+		if wm != null and wm.has_method("mark_fog_dirty"):
+			wm.call("mark_fog_dirty")
+
+
+func stamp_map_fog(world_x: float, world_z: float, radius_m: float) -> void:
+	for s in fog_stamps:
+		if Vector2(s.x - world_x, s.y - world_z).length() < 16.0 and s.z >= radius_m - 2.0:
+			return
+	fog_stamps.append(Vector3(world_x, world_z, radius_m))
+	_notify_world_map_fog_dirty()
+
+
+func is_outpost_discovered(outpost_id: String) -> bool:
+	if outpost_id == "glacier_canyon":
+		return true
+	return bool(discovered_outposts.get(outpost_id, false))
+
+
+func is_warlord_discovered(outpost_id: String) -> bool:
+	return bool(discovered_warlords.get(outpost_id, false)) or is_warlord_defeated(outpost_id)
+
+
+func discover_outpost(outpost_id: String, announce: bool = true) -> bool:
+	if outpost_id == "" or bool(discovered_outposts.get(outpost_id, false)):
+		return false
+	discovered_outposts[outpost_id] = true
+	if announce and main != null and main.has_method("show_toast"):
+		var dname: String = outpost_id.to_upper()
+		for op in outposts:
+			if is_instance_valid(op) and String(op.get("outpost_id")) == outpost_id:
+				dname = String(op.get("display_name")).to_upper()
+				break
+		main.call("show_toast", "DISCOVERED · %s" % dname, Color(0.96, 0.90, 0.66))
+	return true
+
+
+func discover_warlord(outpost_id: String, announce: bool = true) -> bool:
+	if not WARLORD_STRONGHOLDS.has(outpost_id):
+		return false
+	discovered_outposts[outpost_id] = true
+	if bool(discovered_warlords.get(outpost_id, false)):
+		return false
+	discovered_warlords[outpost_id] = true
+	if announce and main != null and main.has_method("show_toast"):
+		var wspec: Dictionary = WARLORD_STRONGHOLDS[outpost_id]
+		main.call("show_toast", "WARLORD REVEALED · %s" % String(wspec.get("title", "WARLORD")), Color(0.58, 0.94, 1.0))
+	return true
+
+
+func reveal_region_around(center_pos: Vector3, radius_m: float = 265.0, announce: bool = true) -> int:
+	stamp_map_fog(center_pos.x, center_pos.z, radius_m)
+	var newly_found: int = 0
+	for op in outposts:
+		if not is_instance_valid(op):
+			continue
+		var oid: String = String(op.get("outpost_id"))
+		if oid == "glacier_canyon" or is_warlord_stronghold(oid):
+			continue
+		var opos: Vector3 = op.get("campfire_pos")
+		if opos == Vector3.ZERO:
+			opos = op.get("center_pos")
+		if Vector2(opos.x - center_pos.x, opos.z - center_pos.z).length() <= radius_m:
+			if discover_outpost(oid, false):
+				newly_found += 1
+	if announce and newly_found > 0 and main != null and main.has_method("show_toast"):
+		var sfx_s: String = "S" if newly_found > 1 else ""
+		main.call("show_toast", "BONFIRE SCOUTED · %d NEARBY CAMP%s REVEALED ON MAP [M]" % [newly_found, sfx_s], Color(0.76, 0.96, 0.72))
+	return newly_found
+
+
+func _tick_world_discovery(delta: float) -> void:
+	if player == null or not is_instance_valid(player) or session_state != SessionState.EXPLORE:
+		return
+	_discovery_scan_cd -= delta
+	if _discovery_scan_cd > 0.0:
+		return
+	_discovery_scan_cd = 0.35
+	var ppos: Vector3 = player.global_position
+	var pxz := Vector2(ppos.x, ppos.z)
+	if pxz.distance_to(_last_fog_pos) >= 22.0:
+		_last_fog_pos = pxz
+		stamp_map_fog(ppos.x, ppos.z, 132.0)
+	for op in outposts:
+		if not is_instance_valid(op):
+			continue
+		var oid: String = String(op.get("outpost_id"))
+		var opos: Vector3 = op.get("campfire_pos")
+		if opos == Vector3.ZERO:
+			opos = op.get("center_pos")
+		var d: float = Vector2(opos.x - ppos.x, opos.z - ppos.z).length()
+		if is_warlord_stronghold(oid):
+			if not is_warlord_discovered(oid) and d <= 68.0:
+				discover_warlord(oid, true)
+		elif oid != "glacier_canyon":
+			if not is_outpost_discovered(oid) and d <= 145.0:
+				discover_outpost(oid, true)
 
 
 func has_warlord_buff(buff_id: String) -> bool:
@@ -1199,8 +1153,14 @@ func notify_outpost_captured(outpost: Node, silent: bool = false) -> void:
 		if player != null:
 			player.set("spawn_point", active_checkpoint_pos)
 	var oid_n: String = String(outpost.get("outpost_id"))
+	discover_outpost(oid_n, false)
 	if is_warlord_stronghold(oid_n):
+		discover_warlord(oid_n, false)
 		notify_warlord_defeated(oid_n, silent)
+	var cap_reveal_pos: Vector3 = outpost.get("campfire_pos")
+	if cap_reveal_pos == Vector3.ZERO:
+		cap_reveal_pos = outpost.get("center_pos")
+	reveal_region_around(cap_reveal_pos, 265.0, not silent)
 	if not silent:
 		var ghost_clear: bool = not bool(outpost.get("was_alerted_before_clear"))
 		var pts: int = 2 if ghost_clear else 1
@@ -1328,10 +1288,12 @@ func open_campfire_rest(cf: Dictionary) -> bool:
 		rest_subtitle.text = "%s  |  HP: %.0f/%.0f  |  TOTEM PTS: %d" % [cf_name, cur_hp, max_hp_v, totem_points]
 
 	in_totem_view = false
+	if rest_dim != null:
+		rest_dim.visible = true
 	if rest_main_vb != null:
 		rest_main_vb.visible = true
-	if totem_vb != null:
-		totem_vb.visible = false
+	if totem_tree != null:
+		totem_tree.visible = false
 	if rest_panel != null:
 		rest_panel.visible = true
 	set_session_state(SessionState.CAMPFIRE_REST)
@@ -1340,8 +1302,10 @@ func open_campfire_rest(cf: Dictionary) -> bool:
 
 func close_campfire_rest(relock_mouse: bool = true) -> void:
 	in_totem_view = false
-	if totem_vb != null:
-		totem_vb.visible = false
+	if rest_dim != null:
+		rest_dim.visible = true
+	if totem_tree != null:
+		totem_tree.visible = false
 	if rest_main_vb != null:
 		rest_main_vb.visible = true
 	if rest_panel != null:
@@ -1428,6 +1392,8 @@ func handle_rest_key(keycode: int) -> bool:
 	if Engine.get_process_frames() == rest_opened_frame:
 		return true
 	if in_totem_view:
+		if totem_tree != null and totem_tree.has_method("handle_key"):
+			return bool(totem_tree.call("handle_key", keycode))
 		if keycode == KEY_ESCAPE:
 			close_totem_view()
 		return true
@@ -1622,6 +1588,7 @@ func _process(delta: float) -> void:
 
 	if session_state == SessionState.EXPLORE and not run_summary_open:
 		run_elapsed_seconds += delta
+		_tick_world_discovery(delta)
 
 	# Auto-respawn countdown when PLAYER_DEAD (or return to Title Menu on IRONMAN permadeath!)
 	if session_state == SessionState.PLAYER_DEAD:
