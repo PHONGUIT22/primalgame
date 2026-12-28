@@ -25,9 +25,24 @@ var root_ctrl: Control = null
 var dim_rect: ColorRect = null
 var dim_mat: ShaderMaterial = null
 var title_fade_rect: ColorRect = null
+var center_vb_ref: VBoxContainer = null
 var main_box: VBoxContainer = null
 var options_box: VBoxContainer = null
-var mode_box: VBoxContainer = null
+var mode_box: Control = null
+var mode_canvas: Control = null
+var mode_back_btn: Button = null
+var mode_hover_idx: int = -1
+var mode_hover_blends: Array[float] = [0.0, 0.0, 0.0]
+var mode_col_rects: Array[Rect2] = []
+var mode_anim_t: float = 0.0
+var mode_font: Font = null
+var mode_glow_tex: ImageTexture = null
+var mode_wash_tex: ImageTexture = null
+var mode_brush_h_tex: ImageTexture = null
+var mode_brush_v_tex: ImageTexture = null
+var mode_emblem_texs: Array[Texture2D] = []
+var mode_emblem_nodes: Array[TextureRect] = []
+var mode_embers: Array[Dictionary] = []
 var web_demo_box: VBoxContainer = null
 var in_mode_select: bool = false
 var in_web_demo_notice: bool = false
@@ -201,6 +216,7 @@ void fragment() {
 	root_ctrl.add_child(dim_rect)
 
 	var center_vb := VBoxContainer.new()
+	center_vb_ref = center_vb
 	center_vb.set_anchors_preset(Control.PRESET_CENTER)
 	center_vb.position = Vector2(-280, -230)
 	center_vb.custom_minimum_size = Vector2(560, 460)
@@ -261,35 +277,57 @@ void fragment() {
 	btn_quit.visible = not OS.has_feature("web")
 	main_box.add_child(btn_quit)
 
-	# --- NEW GAME DIFFICULTY MODE SUBMENU ---
-	mode_box = VBoxContainer.new()
-	mode_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	mode_box.add_theme_constant_override("separation", 10)
+	# --- NEW GAME DIFFICULTY MODE SUBMENU (FRAMELESS 3-COLUMN FAR CRY PRIMAL STYLE) ---
+	if ResourceLoader.exists("res://assets/ui/fonts/SpecialElite-Regular.ttf"):
+		mode_font = load("res://assets/ui/fonts/SpecialElite-Regular.ttf") as Font
+	if mode_font == null:
+		mode_font = ThemeDB.fallback_font
+
+	mode_box = Control.new()
+	mode_box.name = "ModeSelectOverlay"
+	mode_box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	mode_box.mouse_filter = Control.MOUSE_FILTER_STOP
 	mode_box.visible = false
-	center_vb.add_child(mode_box)
+	root_ctrl.add_child(mode_box)
 
-	var m_hdr := Label.new()
-	m_hdr.text = "CHOOSE GAME MODE"
-	m_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_style_label(m_hdr, 24, Color(1.0, 0.88, 0.48), 5)
-	mode_box.add_child(m_hdr)
+	mode_canvas = Control.new()
+	mode_canvas.name = "ModeSelectCanvas"
+	mode_canvas.set_anchors_preset(Control.PRESET_FULL_RECT)
+	mode_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	mode_canvas.mouse_filter = Control.MOUSE_FILTER_STOP
+	mode_canvas.draw.connect(_draw_mode_select)
+	mode_canvas.gui_input.connect(_on_mode_canvas_input)
+	mode_box.add_child(mode_canvas)
+	_ensure_mode_textures()
 
-	var make_mode_entry := func(label_txt: String, desc_txt: String, col: Color, mode_id: String) -> void:
-		var b := _make_menu_button(label_txt, _start_new_game_with_mode.bind(mode_id), 23)
-		b.add_theme_color_override("font_color", col)
-		mode_box.add_child(b)
-		var d := Label.new()
-		d.text = desc_txt
-		d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_style_label(d, 13, Color(0.84, 0.80, 0.72), 3)
-		mode_box.add_child(d)
+	# Crisp nearest-neighbor PS1 stone-ring medallion sprites (syncs 1:1 with boot_splash & app_icon!)
+	mode_emblem_nodes.clear()
+	for ei in range(3):
+		var tr := TextureRect.new()
+		tr.name = "ModeEmblem_%d" % ei
+		tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if ei < mode_emblem_texs.size() and mode_emblem_texs[ei] != null:
+			tr.texture = mode_emblem_texs[ei]
+		mode_box.add_child(tr)
+		mode_emblem_nodes.append(tr)
 
-	make_mode_entry.call("SURVIVOR  (STANDARD)", "Balanced prehistoric survival · Full minimap radar", Color(0.96, 0.92, 0.82), "survivor")
-	make_mode_entry.call("PRIMAL HARDCORE", "+35% enemy damage · Sharper vision · No red enemy radar", Color(1.0, 0.66, 0.34), "hardcore")
-	make_mode_entry.call("IRONMAN SLACKER  (1 LIFE)", "Hardcore rules + PERMADEATH · Death erases your save!", Color(1.0, 0.38, 0.30), "ironman")
-
-	var btn_mode_back := _make_menu_button("BACK", _on_mode_back_pressed, 22)
-	mode_box.add_child(btn_mode_back)
+	mode_back_btn = _make_menu_button("BACK", _on_mode_back_pressed, 20)
+	mode_back_btn.add_theme_color_override("font_color", Color(0.86, 0.80, 0.70, 0.84))
+	mode_back_btn.add_theme_color_override("font_hover_color", Color(1.0, 0.90, 0.62, 0.98))
+	mode_back_btn.add_theme_color_override("font_outline_color", Color(0.03, 0.02, 0.015, 0.45))
+	mode_back_btn.add_theme_constant_override("outline_size", 2)
+	mode_back_btn.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.48))
+	mode_back_btn.add_theme_constant_override("shadow_offset_x", 0)
+	mode_back_btn.add_theme_constant_override("shadow_offset_y", 2)
+	mode_back_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	mode_back_btn.offset_left = -90.0
+	mode_back_btn.offset_right = 90.0
+	mode_back_btn.offset_top = -76.0
+	mode_back_btn.offset_bottom = -34.0
+	mode_box.add_child(mode_back_btn)
 
 	# --- OPTIONS SUBMENU (MUSIC + AUDIO MIXER) ---
 	options_box = VBoxContainer.new()
@@ -387,6 +425,8 @@ func open_menu(title_mode: bool = false) -> void:
 
 	if root_ctrl != null:
 		root_ctrl.visible = true
+	if center_vb_ref != null:
+		center_vb_ref.visible = true
 	if main_box != null:
 		main_box.visible = not show_web_notice
 	if options_box != null:
@@ -636,6 +676,13 @@ func _update_title_flythrough(delta: float, snap_atmo: bool = false) -> void:
 func _process(delta: float) -> void:
 	if is_open and is_title_mode and title_fly_active:
 		_update_title_flythrough(delta, false)
+	if is_open and in_mode_select and mode_canvas != null:
+		mode_anim_t += delta
+		var blend_spd: float = clampf(delta * 9.5, 0.0, 1.0)
+		for i in range(mode_hover_blends.size()):
+			var target_b: float = 1.0 if i == mode_hover_idx else 0.0
+			mode_hover_blends[i] = lerpf(mode_hover_blends[i], target_b, blend_spd)
+		mode_canvas.queue_redraw()
 
 
 func _sync_option_sliders() -> void:
@@ -680,6 +727,9 @@ func _input(event: InputEvent) -> void:
 				return
 			var cg: Variant = main.get("controls_guide")
 			if cg is Node and cg.has_method("is_guide_open") and bool(cg.call("is_guide_open")):
+				return
+			var cm: Variant = main.get("crafting_menu")
+			if cm is Node and cm.has_method("is_crafting_open") and bool(cm.call("is_crafting_open")):
 				return
 		if game_flow != null and game_flow.has_method("is_run_summary_open") and bool(game_flow.call("is_run_summary_open")):
 			game_flow.call("close_run_summary")
@@ -731,25 +781,341 @@ func _on_continue_pressed() -> void:
 
 func _on_new_game_pressed() -> void:
 	in_mode_select = true
+	mode_hover_idx = -1
+	mode_hover_blends = [0.0, 0.0, 0.0]
 	status_lbl.text = ""
+	if center_vb_ref != null:
+		center_vb_ref.visible = false
 	if main_box != null:
 		main_box.visible = false
 	if mode_box != null:
 		mode_box.visible = true
+	if dim_mat != null:
+		dim_mat.set_shader_parameter("overlay_strength", 0.78)
+	if mode_canvas != null:
+		mode_canvas.queue_redraw()
 
 
 func _on_mode_back_pressed() -> void:
 	in_mode_select = false
+	mode_hover_idx = -1
 	if mode_box != null:
 		mode_box.visible = false
+	if center_vb_ref != null:
+		center_vb_ref.visible = true
 	if main_box != null:
 		main_box.visible = true
+	if dim_mat != null:
+		dim_mat.set_shader_parameter("overlay_strength", 0.0 if is_title_mode else 1.0)
+
+
+const MODE_CARDS := [
+	{
+		"id": "survivor",
+		"title": "SURVIVOR",
+		"tag": "STANDARD",
+		"pips": 1,
+		"accent": Color(0.96, 0.90, 0.68),
+		"cta": "PLAY SURVIVOR",
+		"bullets": [
+			"Balanced combat & survival",
+			"Full minimap enemy radar",
+			"Respawn at claimed fires",
+		],
+	},
+	{
+		"id": "hardcore",
+		"title": "PRIMAL HARDCORE",
+		"tag": "HARD",
+		"pips": 2,
+		"accent": Color(1.0, 0.62, 0.24),
+		"cta": "PLAY HARDCORE",
+		"bullets": [
+			"+35% enemy & beast damage",
+			"+22% sharper enemy sight",
+			"No red enemy radar arrows",
+		],
+	},
+	{
+		"id": "ironman",
+		"title": "IRONMAN SLACKER",
+		"tag": "1 LIFE",
+		"pips": 3,
+		"accent": Color(0.98, 0.30, 0.24),
+		"cta": "PLAY IRONMAN",
+		"bullets": [
+			"All Hardcore rules active",
+			"ONE LIFE · PERMADEATH",
+			"Death erases your save!",
+		],
+	},
+]
+
+
+func _on_mode_canvas_input(event: InputEvent) -> void:
+	if not in_mode_select or mode_canvas == null:
+		return
+	if event is InputEventMouseMotion:
+		var mp: Vector2 = (event as InputEventMouseMotion).position
+		var hit_i: int = -1
+		for i in range(mode_col_rects.size()):
+			if mode_col_rects[i].has_point(mp):
+				hit_i = i
+				break
+		if hit_i != mode_hover_idx:
+			mode_hover_idx = hit_i
+			mode_canvas.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if hit_i >= 0 else Control.CURSOR_ARROW
+			mode_canvas.queue_redraw()
+			if hit_i >= 0:
+				AudioManager.play_sfx_2d("ui/ui_wheel_tick", -6.0, 0.05, 0.04)
+	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		var mp_c: Vector2 = (event as InputEventMouseButton).position
+		for i in range(mode_col_rects.size()):
+			if mode_col_rects[i].has_point(mp_c):
+				_start_new_game_with_mode(String(MODE_CARDS[i]["id"]))
+				return
+
+
+func _ensure_mode_textures() -> void:
+	if mode_glow_tex != null:
+		return
+
+	# 1. Ultra-smooth radial glow (zero banding) tinted per column accent
+	const GS := 128
+	var g_img := Image.create(GS, GS, false, Image.FORMAT_RGBA8)
+	for y in range(GS):
+		for x in range(GS):
+			var dx: float = (float(x) / float(GS - 1) - 0.5) * 2.0
+			var dy: float = (float(y) / float(GS - 1) - 0.5) * 2.0
+			var d: float = sqrt(dx * dx + dy * dy)
+			var t: float = clampf(1.0 - d, 0.0, 1.0)
+			# Smooth Gaussian-like bell falloff with zero harsh perimeter
+			var a: float = t * t * (3.0 - 2.0 * t) * pow(t, 0.85)
+			g_img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a))
+	mode_glow_tex = ImageTexture.create_from_image(g_img)
+
+	# 2. Load authentic PS1 low-poly stone-ring medallion PNGs
+	mode_emblem_texs.clear()
+	for p in [
+		"res://assets/ui/mode_survivor.png",
+		"res://assets/ui/mode_hardcore.png",
+		"res://assets/ui/mode_ironman.png",
+	]:
+		var tex: Texture2D = null
+		if ResourceLoader.exists(p):
+			tex = load(p) as Texture2D
+		elif FileAccess.file_exists(p):
+			var raw_img := Image.load_from_file(ProjectSettings.globalize_path(p))
+			if raw_img != null and not raw_img.is_empty():
+				tex = ImageTexture.create_from_image(raw_img)
+		mode_emblem_texs.append(tex)
+
+	# 3. Soft warm atmospheric cave-hearth backdrop wash (no stark flat black void!)
+	const BW := 192
+	const BH := 108
+	var b_img := Image.create(BW, BH, false, Image.FORMAT_RGBA8)
+	for y in range(BH):
+		var vy: float = float(y) / float(BH - 1)
+		for x in range(BW):
+			var vx: float = float(x) / float(BW - 1)
+			var dx: float = (vx - 0.5) * 1.65
+			var dy: float = (vy - 0.46) * 1.55
+			var rad: float = sqrt(dx * dx + dy * dy)
+			var center_warmth: float = exp(-rad * rad * 1.45)
+			var hearth_bot: float = exp(-pow((vx - 0.5) * 1.8, 2.0)) * smoothstep(0.45, 1.08, vy)
+			var grain: float = sin(vx * 36.0 + sin(vy * 9.0) * 1.8) * 0.5 + 0.5
+			var r: float = 0.048 + center_warmth * 0.088 + hearth_bot * 0.115 + grain * 0.012
+			var g: float = 0.036 + center_warmth * 0.056 + hearth_bot * 0.058 + grain * 0.009
+			var b: float = 0.028 + center_warmth * 0.036 + hearth_bot * 0.024 + grain * 0.007
+			var vig_a: float = clampf(0.48 + smoothstep(0.18, 1.15, rad) * 0.42, 0.42, 0.88)
+			b_img.set_pixel(x, y, Color(r, g, b, vig_a))
+	mode_wash_tex = ImageTexture.create_from_image(b_img)
+
+	# 4. Soft tapered brush strokes (horizontal & vertical) with gentle feathered tips
+	const BL := 128
+	const BT := 12
+	var bh_img := Image.create(BL, BT, false, Image.FORMAT_RGBA8)
+	var bv_img := Image.create(BT, BL, false, Image.FORMAT_RGBA8)
+	for i in range(BL):
+		var u: float = float(i) / float(BL - 1)
+		var end_fade: float = pow(sin(u * PI), 1.35)
+		var texture_wave: float = 0.88 + 0.12 * sin(u * 19.0 + 0.6)
+		for j in range(BT):
+			var v: float = (float(j) / float(BT - 1) - 0.5) * 2.0
+			var half_w: float = maxf(0.18, end_fade * 0.92)
+			var core: float = smoothstep(half_w, 0.0, absf(v))
+			var a: float = core * end_fade * texture_wave
+			bh_img.set_pixel(i, j, Color(1.0, 1.0, 1.0, a))
+			bv_img.set_pixel(j, i, Color(1.0, 1.0, 1.0, a))
+	mode_brush_h_tex = ImageTexture.create_from_image(bh_img)
+	mode_brush_v_tex = ImageTexture.create_from_image(bv_img)
+
+	# 5. Gentle floating warm ash/ember motes
+	mode_embers.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 420817
+	for _i in range(18):
+		mode_embers.append({
+			"x": rng.randf_range(0.06, 0.94),
+			"y": rng.randf_range(0.05, 0.98),
+			"spd": rng.randf_range(0.010, 0.028),
+			"sway": rng.randf_range(0.008, 0.022),
+			"ph": rng.randf_range(0.0, TAU),
+			"sz": rng.randf_range(8.0, 22.0),
+			"a": rng.randf_range(0.06, 0.17),
+		})
+
+
+func _draw_brush_line_h(cx: float, y: float, half_w: float, thickness: float, col: Color) -> void:
+	if mode_brush_h_tex != null:
+		mode_canvas.draw_texture_rect(mode_brush_h_tex, Rect2(cx - half_w, y - thickness * 0.5, half_w * 2.0, thickness), false, col)
+
+
+func _draw_brush_line_v(x: float, y0: float, y1: float, thickness: float, col: Color) -> void:
+	if mode_brush_v_tex != null:
+		mode_canvas.draw_texture_rect(mode_brush_v_tex, Rect2(x - thickness * 0.5, y0, thickness, y1 - y0), false, col)
+
+
+func _draw_mode_text_centered(cx: float, y: float, txt: String, fsize: int, col: Color, halo_strength: float = 0.55) -> void:
+	if mode_font == null:
+		return
+	var tw: float = mode_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x
+	var pos := Vector2(cx - tw * 0.5, y)
+	# Soft diffused drop shadow & light warm charcoal halo (NO harsh rigid black stamp!)
+	var soft_sh := Color(0.02, 0.014, 0.01, 0.36 * halo_strength)
+	var deep_sh := Color(0.015, 0.01, 0.008, 0.52 * halo_strength)
+	mode_canvas.draw_string(mode_font, pos + Vector2(0.0, 2.4), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, deep_sh)
+	mode_canvas.draw_string(mode_font, pos + Vector2(-1.1, 0.8), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, soft_sh)
+	mode_canvas.draw_string(mode_font, pos + Vector2(1.1, 0.8), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, soft_sh)
+	mode_canvas.draw_string(mode_font, pos + Vector2(0.0, -1.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, soft_sh * 0.7)
+	mode_canvas.draw_string(mode_font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
+
+
+func _update_mode_emblem_sprite(ctr: Vector2, sz: float, idx: int, accent: Color, hover_b: float, dim_other: float) -> void:
+	# Silky radial backlight bloom directly behind the PS1 stone medallion
+	if mode_glow_tex != null:
+		var glow_r: float = sz * lerpf(0.95, 1.32, hover_b)
+		var glow_a: float = lerpf(0.14, 0.42, hover_b)
+		mode_canvas.draw_texture_rect(mode_glow_tex, Rect2(ctr - Vector2(glow_r, glow_r), Vector2(glow_r * 2.0, glow_r * 2.0)), false, Color(accent.r, accent.g, accent.b, glow_a))
+
+	# Position crisp nearest-neighbor PS1 medallion TextureRect directly over the glow
+	if idx < mode_emblem_nodes.size() and is_instance_valid(mode_emblem_nodes[idx]):
+		var tr: TextureRect = mode_emblem_nodes[idx]
+		if tr.texture == null and idx < mode_emblem_texs.size() and mode_emblem_texs[idx] != null:
+			tr.texture = mode_emblem_texs[idx]
+		tr.position = ctr - Vector2(sz * 0.5, sz * 0.5)
+		tr.size = Vector2(sz, sz)
+		var bright: float = lerpf(0.94, 1.12, hover_b) - dim_other * 0.28
+		tr.modulate = Color(bright, bright, bright, lerpf(0.94, 1.0, hover_b) - dim_other * 0.14)
+
+
+func _draw_mode_select() -> void:
+	_ensure_mode_textures()
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	var cx_all: float = vp.x * 0.5
+
+	# Warm smoky atmospheric cave-hearth wash (replaces stark dead black void!)
+	if mode_wash_tex != null:
+		mode_canvas.draw_texture_rect(mode_wash_tex, Rect2(Vector2.ZERO, vp), false, Color(1.0, 1.0, 1.0, 0.90))
+
+	# Gentle slow-drifting ambient ember/ash motes
+	if mode_glow_tex != null:
+		for e in mode_embers:
+			var ey: float = fposmod(float(e["y"]) - mode_anim_t * float(e["spd"]), 1.06) - 0.03
+			var ex: float = float(e["x"]) + sin(mode_anim_t * 0.55 + float(e["ph"])) * float(e["sway"])
+			var edge_fade: float = smoothstep(0.0, 0.14, ey) * smoothstep(1.02, 0.76, ey)
+			var esz: float = float(e["sz"])
+			var ea: float = float(e["a"]) * edge_fade * (0.72 + 0.28 * sin(mode_anim_t * 1.9 + float(e["ph"])))
+			mode_canvas.draw_texture_rect(mode_glow_tex, Rect2(ex * vp.x - esz * 0.5, ey * vp.y - esz * 0.5, esz, esz), false, Color(1.0, 0.76, 0.42, ea))
+
+	# Frameless Header with soft tapered brush-stroke flourishes
+	var hdr_y: float = clampf(vp.y * 0.15, 86.0, 122.0)
+	_draw_mode_text_centered(cx_all, hdr_y, "CHOOSE GAME MODE", 34, Color(0.98, 0.87, 0.56, 0.96), 0.72)
+	_draw_mode_text_centered(cx_all, hdr_y + 29.0, "SELECT YOUR SURVIVAL CHALLENGE", 13, Color(0.84, 0.79, 0.70, 0.78), 0.48)
+	_draw_brush_line_h(cx_all - 274.0, hdr_y - 10.0, 88.0, 4.2, Color(0.92, 0.76, 0.44, 0.44))
+	_draw_brush_line_h(cx_all + 274.0, hdr_y - 10.0, 88.0, 4.2, Color(0.92, 0.76, 0.44, 0.44))
+
+	# 3 open frameless columns separated by feather-faded vertical brush dividers
+	var span_w: float = clampf(vp.x * 0.80, 760.0, 1060.0)
+	var col_w: float = span_w / 3.0
+	var x0: float = cx_all - span_w * 0.5
+	var top_y: float = hdr_y + 72.0
+	var bot_y: float = vp.y - 110.0
+	mode_col_rects.clear()
+
+	for i in range(MODE_CARDS.size()):
+		var card: Dictionary = MODE_CARDS[i]
+		var rx: float = x0 + float(i) * col_w
+		var col_rect := Rect2(Vector2(rx + 12.0, top_y), Vector2(col_w - 24.0, bot_y - top_y))
+		mode_col_rects.append(col_rect)
+		var ccx: float = rx + col_w * 0.5
+		var accent: Color = card["accent"] as Color
+		var hover_b: float = mode_hover_blends[i] if i < mode_hover_blends.size() else (1.0 if i == mode_hover_idx else 0.0)
+		var dim_other: float = 0.0
+		if mode_hover_idx >= 0 and i != mode_hover_idx:
+			dim_other = 0.22
+
+		# Feathered vertical brush divider (softly fades into nothing at top & bottom!)
+		if i > 0:
+			_draw_brush_line_v(rx, top_y + 18.0, bot_y - 18.0, 4.4, Color(0.90, 0.76, 0.48, 0.36))
+
+		# Wide silky radial column wash behind hovered column (zero banding!)
+		if mode_glow_tex != null and hover_b > 0.01:
+			var wash_rx: float = minf(col_w * 0.56, 178.0)
+			var wash_ry: float = (bot_y - top_y) * 0.56
+			var wctr := Vector2(ccx, (top_y + bot_y) * 0.46)
+			mode_canvas.draw_texture_rect(mode_glow_tex, Rect2(wctr - Vector2(wash_rx, wash_ry), Vector2(wash_rx * 2.0, wash_ry * 2.0)), false, Color(accent.r, accent.g, accent.b, 0.11 * hover_b))
+
+		# 1. Authentic PS1 stone-ring medallion sprite (nearest-neighbor pixel crispness + subtle hover lift)
+		var lift_y: float = -5.0 * hover_b
+		var emb_sz: float = lerpf(118.0, 132.0, hover_b)
+		var emb_accent: Color = accent.lerp(Color(0.68, 0.62, 0.56), dim_other)
+		_update_mode_emblem_sprite(Vector2(ccx, top_y + 82.0 + lift_y), emb_sz, i, emb_accent, hover_b, dim_other)
+
+		# 2. Mode title & soft glowing difficulty pips
+		var t_y: float = top_y + 180.0 + lift_y * 0.40
+		var title_col: Color = emb_accent.lerp(Color(1.0, 0.96, 0.90), hover_b * 0.28)
+		title_col.a = lerpf(0.90, 1.0, hover_b) - dim_other * 0.35
+		_draw_mode_text_centered(ccx, t_y, String(card["title"]), 21, title_col, 0.58)
+
+		var pips_n: int = int(card["pips"])
+		var pip_y: float = t_y + 24.0
+		for p_i in range(3):
+			var px: float = ccx - 17.0 + float(p_i) * 17.0
+			if p_i < pips_n:
+				if mode_glow_tex != null:
+					var pr: float = lerpf(9.5, 13.0, hover_b)
+					mode_canvas.draw_texture_rect(mode_glow_tex, Rect2(px - pr, pip_y - pr, pr * 2.0, pr * 2.0), false, Color(emb_accent.r, emb_accent.g, emb_accent.b, lerpf(0.32, 0.58, hover_b)))
+				mode_canvas.draw_circle(Vector2(px, pip_y), 4.0, Color(emb_accent.r, emb_accent.g, emb_accent.b, 0.92))
+			else:
+				mode_canvas.draw_circle(Vector2(px, pip_y), 3.6, Color(0.62, 0.56, 0.50, 0.22))
+				mode_canvas.draw_arc(Vector2(px, pip_y), 3.8, 0.0, TAU, 24, Color(0.76, 0.70, 0.62, 0.36), 1.0, true)
+		_draw_mode_text_centered(ccx, pip_y + 23.0, String(card["tag"]), 12, Color(emb_accent.r, emb_accent.g, emb_accent.b, lerpf(0.74, 0.94, hover_b)), 0.45)
+
+		# 3. 3 airy concise bullets with soft glowing dot markers
+		var by: float = pip_y + 58.0
+		var bullets: Array = card["bullets"]
+		for bi in range(bullets.size()):
+			var btxt: String = String(bullets[bi])
+			var bcol := Color(0.90, 0.85, 0.78, lerpf(0.78, 0.95, hover_b) - dim_other * 0.28)
+			_draw_mode_text_centered(ccx, by + float(bi) * 28.0, btxt, 14, bcol, 0.42)
+
+		# 4. Frameless soft-underlined action text
+		var cta_y: float = bot_y - 34.0
+		var cta_col: Color = emb_accent.lerp(Color(1.0, 0.97, 0.92), hover_b * 0.32)
+		cta_col.a = lerpf(0.76, 0.98, hover_b) - dim_other * 0.30
+		_draw_mode_text_centered(ccx, cta_y, String(card["cta"]), 16, cta_col, 0.52)
+		var u_hw: float = lerpf(58.0, 96.0, hover_b)
+		_draw_brush_line_h(ccx, cta_y + 10.0, u_hw, lerpf(3.2, 5.2, hover_b), Color(emb_accent.r, emb_accent.g, emb_accent.b, lerpf(0.36, 0.90, hover_b)))
 
 
 func _start_new_game_with_mode(mode_id: String) -> void:
 	in_mode_select = false
+	mode_hover_idx = -1
 	if mode_box != null:
 		mode_box.visible = false
+	if center_vb_ref != null:
+		center_vb_ref.visible = true
 	if main_box != null:
 		main_box.visible = true
 	_stop_title_flythrough()

@@ -17,6 +17,7 @@ const FarCryMinimapScript := preload("res://scripts/ui/far_cry_minimap.gd")
 const FarCryBossBarScript := preload("res://scripts/ui/far_cry_boss_bar.gd")
 const WorldMapOverlayScript := preload("res://scripts/ui/world_map_overlay.gd")
 const ControlsGuideScript := preload("res://scripts/ui/controls_guide.gd")
+const CraftingMenuOverlayScript := preload("res://scripts/ui/crafting_menu_overlay.gd")
 const GameMenuScript := preload("res://scripts/ui/game_menu.gd")
 const TrailerDirectorScript := preload("res://scripts/systems/trailer_director.gd")
 const MarketingTrailerScript := preload("res://scripts/systems/marketing_trailer_director.gd")
@@ -118,6 +119,7 @@ var fc_minimap: Control = null
 var fc_boss_bar: Control = null
 var world_map: CanvasLayer = null
 var controls_guide: CanvasLayer = null
+var crafting_menu: CanvasLayer = null
 var game_menu: CanvasLayer = null
 var trailer_director: Node = null
 var ending_director: Node = null
@@ -136,15 +138,6 @@ var wheel_craft_btn: Button
 var wheel_req_box: VBoxContainer
 var wheel_hint_label: Label
 var wheel_icon_textures: Dictionary = {}
-var gear_mat_labels: Dictionary = {}
-var gear_pouch_btn: Button = null
-var gear_pouch_desc: Label = null
-var gear_armor1_btn: Button = null
-var gear_armor1_desc: Label = null
-var gear_armor2_btn: Button = null
-var gear_armor2_desc: Label = null
-var gear_armor_status: Label = null
-var gear_wupg_rows: Dictionary = {}
 var wheel_slot_bg_tex: Texture2D
 var wheel_select_bg_tex: Texture2D
 var wheel_banner_bg_tex: Texture2D
@@ -211,7 +204,7 @@ var pickup_shared_mat_branch: StandardMaterial3D = null
 
 func _set_web_loader_status(lbl: Label, pct: int, msg: String) -> void:
 	if lbl != null and is_instance_valid(lbl):
-		lbl.text = "LOADING OROS VALLEY  ·  %d%%\n%s" % [pct, msg]
+		lbl.text = "LOADING PRIMAL SLACKER  ·  %d%%\n%s" % [pct, msg]
 
 
 func _ready() -> void:
@@ -4046,126 +4039,10 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 			"center_rel": slot_center,
 		})
 
-	# Floating left-side borderless HUNTER GEAR column (zero rectangular boxes!)
-	var gear_panel := VBoxContainer.new()
-	gear_panel.name = "HunterGearPanel"
-	gear_panel.position = Vector2(-628, -328)
-	gear_panel.custom_minimum_size = Vector2(416, 0)
-	gear_panel.add_theme_constant_override("separation", 7)
-	gear_panel.mouse_filter = Control.MOUSE_FILTER_PASS
-	hub.add_child(gear_panel)
-
-	var empty_gear_sb := StyleBoxEmpty.new()
-
-	var gear_hdr := Label.new()
-	gear_hdr.text = "HUNTER GEAR & WEAPON FORGE"
-	_style_crisp_text(gear_hdr, 20, Color(1.0, 0.92, 0.58), 4)
-	gear_hdr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	gear_panel.add_child(gear_hdr)
-
-	# Compact 2-column grid of all 7 hunting materials with live counts
-	var mat_grid := GridContainer.new()
-	mat_grid.columns = 2
-	mat_grid.add_theme_constant_override("h_separation", 14)
-	mat_grid.add_theme_constant_override("v_separation", 4)
-	mat_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	gear_panel.add_child(mat_grid)
-	gear_mat_labels.clear()
-	var mat_defs := [
-		["goat_hide", "GOAT HIDE"],
-		["mammoth_hide", "MAMMOTH HIDE"],
-		["elder_mammoth_hide", "ELDER HIDE"],
-		["mammoth_tusk", "TUSK"],
-		["rhino_horn", "RHINO HORN"],
-		["predator_fang", "FANG"],
-		["bear_pelt", "BEAR PELT"],
-	]
-	for md in mat_defs:
-		var mid: String = String(md[0])
-		var m_lbl_txt: String = String(md[1])
-		var mh := HBoxContainer.new()
-		mh.add_theme_constant_override("separation", 6)
-		mh.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var mic := TextureRect.new()
-		mic.texture = wheel_icon_textures.get(mid, null)
-		mic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		mic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		mic.custom_minimum_size = Vector2(30, 30)
-		mic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		mh.add_child(mic)
-		var mlbl := Label.new()
-		mlbl.text = "%s: 0" % m_lbl_txt
-		_style_crisp_text(mlbl, 13, Color(0.86, 0.82, 0.76), 3)
-		mlbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		mh.add_child(mlbl)
-		mat_grid.add_child(mh)
-		gear_mat_labels[mid] = mlbl
-
-	# Helper to build borderless icon + flat button + description row
-	var make_gear_row := func(icon_key: String, btn_text: String, cb: Callable) -> Dictionary:
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 10)
-		row.mouse_filter = Control.MOUSE_FILTER_PASS
-		var ic := TextureRect.new()
-		ic.texture = wheel_icon_textures.get(icon_key, null)
-		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		ic.custom_minimum_size = Vector2(46, 46)
-		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(ic)
-		var vb := VBoxContainer.new()
-		vb.add_theme_constant_override("separation", 2)
-		vb.mouse_filter = Control.MOUSE_FILTER_PASS
-		var btn := Button.new()
-		btn.text = btn_text
-		btn.flat = true
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.mouse_filter = Control.MOUSE_FILTER_STOP
-		_style_crisp_text(btn, 18, Color(1.0, 0.90, 0.50), 4)
-		btn.add_theme_color_override("font_hover_color", Color(1.0, 0.98, 0.80))
-		btn.add_theme_color_override("font_disabled_color", Color(0.90, 0.87, 0.80, 0.94))
-		btn.add_theme_stylebox_override("normal", empty_gear_sb)
-		btn.add_theme_stylebox_override("hover", empty_gear_sb)
-		btn.add_theme_stylebox_override("pressed", empty_gear_sb)
-		btn.add_theme_stylebox_override("disabled", empty_gear_sb)
-		btn.add_theme_stylebox_override("focus", empty_gear_sb)
-		btn.pressed.connect(cb)
-		vb.add_child(btn)
-		var desc := Label.new()
-		_style_crisp_text(desc, 14, Color(0.94, 0.90, 0.82), 3)
-		desc.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		vb.add_child(desc)
-		row.add_child(vb)
-		gear_panel.add_child(row)
-		return {"btn": btn, "desc": desc}
-
-	var pouch_row: Dictionary = make_gear_row.call("pouch", "UPGRADE POUCH  LV.0 -> 1", _on_gear_upgrade_pouch_pressed)
-	gear_pouch_btn = pouch_row["btn"]
-	gear_pouch_desc = pouch_row["desc"]
-
-	var a1_row: Dictionary = make_gear_row.call("armor_mammoth", "MAMMOTH ARMOR  +30", _on_gear_craft_armor_pressed.bind("armor_mammoth"))
-	gear_armor1_btn = a1_row["btn"]
-	gear_armor1_desc = a1_row["desc"]
-
-	var a2_row: Dictionary = make_gear_row.call("armor_elder", "ELDER TUSK ARMOR  +60", _on_gear_craft_armor_pressed.bind("armor_elder"))
-	gear_armor2_btn = a2_row["btn"]
-	gear_armor2_desc = a2_row["desc"]
-
-	gear_wupg_rows.clear()
-	gear_wupg_rows["fang_knife"] = make_gear_row.call("predator_fang", "FORGE FANG KNIFE", _on_gear_weapon_upgrade_pressed.bind("fang_knife"))
-	gear_wupg_rows["horned_spear"] = make_gear_row.call("rhino_horn", "FORGE HORNED SPEAR", _on_gear_weapon_upgrade_pressed.bind("horned_spear"))
-	gear_wupg_rows["heavy_club"] = make_gear_row.call("club", "CRAFT HEAVY CLUB", _on_gear_weapon_upgrade_pressed.bind("heavy_club"))
-
-	gear_armor_status = Label.new()
-	gear_armor_status.text = "ARMOR SHIELD: 0 / 0"
-	_style_crisp_text(gear_armor_status, 16, Color(0.88, 0.85, 0.78), 3)
-	gear_armor_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	gear_panel.add_child(gear_armor_status)
-
-	# Floating top-right borderless Craft / Action cluster (zero rectangular boxes!)
+	# Clean Far Cry Primal Weapon Wheel: gear/pouch/armor upgrades moved to dedicated [I] Crafting Menu!
+	# Floating top-right borderless Craft / Action cluster (shows ONLY the hovered weapon/consumable!)
 	wheel_craft_panel = VBoxContainer.new()
-	wheel_craft_panel.position = Vector2(268, -226)
+	wheel_craft_panel.position = Vector2(280, -86)
 	wheel_craft_panel.add_theme_constant_override("separation", 6)
 	wheel_craft_panel.mouse_filter = Control.MOUSE_FILTER_PASS
 	hub.add_child(wheel_craft_panel)
@@ -4193,10 +4070,10 @@ func _build_radial_wheel_ui(canvas: CanvasLayer) -> void:
 	wheel_craft_panel.add_child(wheel_req_box)
 
 	wheel_hint_label = Label.new()
-	wheel_hint_label.text = "LMB EQUIP   ·   E OR RMB CRAFT   ·   TAB CLOSE"
+	wheel_hint_label.text = "LMB EQUIP   ·   E / RMB CRAFT   ·   I CRAFTING   ·   TAB CLOSE"
 	wheel_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	wheel_hint_label.position = Vector2(-300, 248)
-	wheel_hint_label.size = Vector2(600, 28)
+	wheel_hint_label.position = Vector2(-360, 256)
+	wheel_hint_label.size = Vector2(720, 28)
 	_style_crisp_text(wheel_hint_label, 16, Color(0.98, 0.95, 0.88, 0.96), 3)
 	wheel_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hub.add_child(wheel_hint_label)
@@ -4317,134 +4194,15 @@ func _refresh_radial_wheel() -> void:
 	elif sel_id == "club":
 		var has_c: bool = bool(player.get("has_heavy_club"))
 		wheel_craft_panel.visible = true
-		wheel_craft_btn.text = "EQUIP HEAVY CLUB (KEY 5)" if has_c else "CRAFT ON LEFT (2 BEAR PELT)"
-		wheel_craft_btn.disabled = not has_c
-		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if has_c else Color(0.75, 0.62, 0.58, 0.85)
+		wheel_craft_btn.text = "EQUIP HEAVY CLUB (KEY 5)" if has_c else "PRESS [I] TO CRAFT CLUB"
+		wheel_craft_btn.disabled = false
+		wheel_craft_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if has_c else Color(1.0, 0.86, 0.44, 0.96)
 	else:
 		wheel_craft_panel.visible = false
-
-	# Refresh left-side Hunter Gear panel (materials, Pouch Upgrade, Armor & Weapon Forge)
-	var mat_titles := {
-		"goat_hide": "GOAT HIDE",
-		"mammoth_hide": "MAMMOTH HIDE",
-		"elder_mammoth_hide": "ELDER HIDE",
-		"mammoth_tusk": "TUSK",
-		"rhino_horn": "RHINO HORN",
-		"predator_fang": "FANG",
-		"bear_pelt": "BEAR PELT",
-	}
-	for mid in mat_titles.keys():
-		if gear_mat_labels.has(mid):
-			var mc: int = int(player.call("get_item_count", mid))
-			var ml := gear_mat_labels[mid] as Label
-			ml.text = "%s: %d" % [String(mat_titles[mid]), mc]
-			ml.add_theme_color_override("font_color", Color(0.98, 0.96, 0.90) if mc > 0 else Color(0.82, 0.78, 0.72))
-
-	if gear_pouch_btn != null and gear_pouch_desc != null:
-		var plv: int = int(player.get("pouch_level"))
-		var pmax: int = 3
-		if plv >= pmax:
-			gear_pouch_btn.text = "POUCH MAX  LV.%d" % plv
-			gear_pouch_btn.disabled = true
-			gear_pouch_desc.text = "SPR %d · STN %d · KNF %d · MT %d" % [
-				int(player.call("get_item_max", "spear")),
-				int(player.call("get_item_max", "stone")),
-				int(player.call("get_item_max", "knife")),
-				int(player.call("get_item_max", "meat")),
-			]
-			gear_pouch_desc.add_theme_color_override("font_color", Color(1.0, 0.90, 0.56))
-		else:
-			var cost: int = int(player.call("get_next_pouch_cost"))
-			var have_gh: int = int(player.call("get_item_count", "goat_hide"))
-			var ok_p: bool = bool(player.call("can_upgrade_pouch"))
-			gear_pouch_btn.text = "UPGRADE POUCH  LV.%d -> %d" % [plv, plv + 1]
-			gear_pouch_btn.disabled = not ok_p
-			var next_caps := {"spear": [3, 5, 7, 9][plv + 1], "stone": [7, 11, 15, 20][plv + 1], "knife": [5, 8, 11, 14][plv + 1], "meat": [7, 11, 15, 20][plv + 1]}
-			gear_pouch_desc.text = "%d/%d GOAT HIDE\nNEXT: SPR %d · STN %d · KNF %d · MT %d" % [
-				have_gh, cost, next_caps["spear"], next_caps["stone"], next_caps["knife"], next_caps["meat"]
-			]
-			gear_pouch_desc.add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if ok_p else Color(1.0, 0.72, 0.56))
-
-	if gear_armor1_btn != null and gear_armor1_desc != null:
-		var have_mh: int = int(player.call("get_item_count", "mammoth_hide"))
-		var ok_a1: bool = bool(player.call("can_craft_armor", "armor_mammoth"))
-		var cur_a: float = float(player.get("player_armor"))
-		gear_armor1_btn.disabled = not ok_a1
-		gear_armor1_btn.text = "MAMMOTH ARMOR  +30" if cur_a < 29.9 else "MAMMOTH ARMOR  ACTIVE"
-		gear_armor1_desc.text = "%d/2 MAMMOTH HIDE · +30 SHIELD" % have_mh
-		gear_armor1_desc.add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if ok_a1 else (Color(1.0, 0.88, 0.52) if cur_a >= 29.9 else Color(1.0, 0.72, 0.56)))
-
-	if gear_armor2_btn != null and gear_armor2_desc != null:
-		var have_eh: int = int(player.call("get_item_count", "elder_mammoth_hide"))
-		var have_tk: int = int(player.call("get_item_count", "mammoth_tusk"))
-		var ok_a2: bool = bool(player.call("can_craft_armor", "armor_elder"))
-		var cur_a2: float = float(player.get("player_armor"))
-		gear_armor2_btn.disabled = not ok_a2
-		gear_armor2_btn.text = "ELDER TUSK ARMOR  +60" if cur_a2 < 59.9 else "ELDER TUSK ARMOR  ACTIVE"
-		gear_armor2_desc.text = "%d/1 ELDER HIDE · %d/2 TUSK · +60 SHIELD" % [have_eh, have_tk]
-		gear_armor2_desc.add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if ok_a2 else (Color(0.86, 0.96, 1.0) if cur_a2 >= 59.9 else Color(1.0, 0.72, 0.56)))
-
-	if gear_wupg_rows.has("fang_knife"):
-		var fk_r: Dictionary = gear_wupg_rows["fang_knife"]
-		var fk_owned: bool = int(player.get("knife_tier")) >= 1
-		var fk_ok: bool = bool(player.call("can_craft_weapon_upgrade", "fang_knife"))
-		(fk_r["btn"] as Button).disabled = not fk_ok
-		(fk_r["btn"] as Button).text = "FANG KNIFE  FORGED" if fk_owned else "FORGE FANG KNIFE"
-		(fk_r["desc"] as Label).text = "+25% DMG · TAKEDOWN +20 HP" if fk_owned else "%d/2 FANG · %d/2 STONE" % [int(player.call("get_item_count", "predator_fang")), int(player.call("get_item_count", "stone"))]
-		(fk_r["desc"] as Label).add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if fk_ok else (Color(1.0, 0.88, 0.52) if fk_owned else Color(1.0, 0.72, 0.56)))
-	if gear_wupg_rows.has("horned_spear"):
-		var hs_r: Dictionary = gear_wupg_rows["horned_spear"]
-		var hs_owned: bool = int(player.get("spear_tier")) >= 1
-		var hs_ok: bool = bool(player.call("can_craft_weapon_upgrade", "horned_spear"))
-		(hs_r["btn"] as Button).disabled = not hs_ok
-		(hs_r["btn"] as Button).text = "HORNED SPEAR  FORGED" if hs_owned else "FORGE HORNED SPEAR"
-		(hs_r["desc"] as Label).text = "+35% DMG · PIERCES BOSS ARMOR" if hs_owned else "%d/2 RHINO HORN · %d/2 WOOD" % [int(player.call("get_item_count", "rhino_horn")), int(player.call("get_item_count", "branch"))]
-		(hs_r["desc"] as Label).add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if hs_ok else (Color(0.84, 0.96, 1.0) if hs_owned else Color(1.0, 0.72, 0.56)))
-	if gear_wupg_rows.has("heavy_club"):
-		var hc_r: Dictionary = gear_wupg_rows["heavy_club"]
-		var hc_owned: bool = bool(player.get("has_heavy_club"))
-		var hc_ok: bool = bool(player.call("can_craft_weapon_upgrade", "heavy_club"))
-		(hc_r["btn"] as Button).disabled = not hc_ok
-		(hc_r["btn"] as Button).text = "HEAVY CLUB  READY (KEY 5)" if hc_owned else "CRAFT HEAVY CLUB"
-		(hc_r["desc"] as Label).text = "HEAVY STAGGER & ARMOR BREAKER" if hc_owned else "%d/2 BEAR PELT · %d/2 WOOD" % [int(player.call("get_item_count", "bear_pelt")), int(player.call("get_item_count", "branch"))]
-		(hc_r["desc"] as Label).add_theme_color_override("font_color", Color(0.56, 1.0, 0.52) if hc_ok else (Color(1.0, 0.84, 0.46) if hc_owned else Color(1.0, 0.72, 0.56)))
-
-	if gear_armor_status != null:
-		var ca: float = float(player.get("player_armor"))
-		var ma: float = float(player.get("player_max_armor"))
-		var atier: int = int(player.get("armor_tier"))
-		if ca > 0.1:
-			var a_lbl: String = "ELDER TUSK" if atier >= 2 else "MAMMOTH HIDE"
-			gear_armor_status.text = "ARMOR SHIELD: %.0f / %.0f · %s" % [ca, ma, a_lbl]
-			gear_armor_status.add_theme_color_override("font_color", Color(0.86, 0.96, 1.0) if atier >= 2 else Color(1.0, 0.84, 0.46))
-		else:
-			gear_armor_status.text = "ARMOR SHIELD: 0 / 0"
-			gear_armor_status.add_theme_color_override("font_color", Color(0.88, 0.85, 0.78))
 
 
 func _on_wheel_craft_button_pressed() -> void:
 	_trigger_wheel_secondary_action()
-
-
-func _on_gear_upgrade_pouch_pressed() -> void:
-	if player == null:
-		return
-	player.call("upgrade_pouch")
-	_refresh_radial_wheel()
-
-
-func _on_gear_craft_armor_pressed(armor_id: String) -> void:
-	if player == null:
-		return
-	player.call("craft_armor", armor_id)
-	_refresh_radial_wheel()
-
-
-func _on_gear_weapon_upgrade_pressed(upg_id: String) -> void:
-	if player == null:
-		return
-	player.call("craft_weapon_upgrade", upg_id)
-	_refresh_radial_wheel()
 
 
 func use_sleeping_mat() -> bool:
@@ -4515,7 +4273,15 @@ func _trigger_wheel_secondary_action() -> void:
 	elif id == "mat":
 		use_sleeping_mat()
 		return
-	elif id == "bait" or id == "club":
+	elif id == "club":
+		if bool(player.get("has_heavy_club")):
+			player.call("_equip_weapon", int(spec["weapon_mode"]))
+			toggle_inventory_wheel(0)
+		elif crafting_menu != null and crafting_menu.has_method("open_menu"):
+			toggle_inventory_wheel(0)
+			crafting_menu.call("open_menu", "heavy_club")
+		return
+	elif id == "bait":
 		var wm_s: int = int(spec["weapon_mode"])
 		if wm_s >= 0:
 			player.call("_equip_weapon", wm_s)
@@ -5578,6 +5344,12 @@ func _init_game_menu() -> void:
 	add_child(controls_guide)
 	controls_guide.call("setup", self, player, hud_canvas)
 
+	crafting_menu = CanvasLayer.new()
+	crafting_menu.name = "CraftingMenuOverlay"
+	crafting_menu.set_script(CraftingMenuOverlayScript)
+	add_child(crafting_menu)
+	crafting_menu.call("setup", self, player, hud_canvas, wheel_icon_textures)
+
 	game_menu = CanvasLayer.new()
 	game_menu.set_script(GameMenuScript)
 	add_child(game_menu)
@@ -5672,7 +5444,21 @@ func _input(event: InputEvent) -> void:
 			return
 		if game_flow != null and game_flow.has_method("is_resting") and bool(game_flow.call("is_resting")):
 			return
+		if event.keycode == KEY_I:
+			if controls_guide != null and bool(controls_guide.call("is_guide_open")):
+				controls_guide.call("close_guide")
+			if world_map != null and bool(world_map.call("is_map_open")):
+				world_map.call("close_map")
+			if wheel_open:
+				toggle_inventory_wheel(0)
+			if crafting_menu != null and crafting_menu.has_method("toggle_menu"):
+				get_viewport().gui_release_focus()
+				crafting_menu.call("toggle_menu")
+				get_viewport().set_input_as_handled()
+			return
 		if event.keycode == KEY_T:
+			if crafting_menu != null and bool(crafting_menu.call("is_crafting_open")):
+				crafting_menu.call("close_menu")
 			if wheel_open:
 				toggle_inventory_wheel(0)
 			if world_map != null and bool(world_map.call("is_map_open")):
@@ -5683,6 +5469,8 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			return
 		if event.keycode == KEY_M:
+			if crafting_menu != null and bool(crafting_menu.call("is_crafting_open")):
+				crafting_menu.call("close_menu")
 			if controls_guide != null and bool(controls_guide.call("is_guide_open")):
 				controls_guide.call("close_guide")
 			if wheel_open:
@@ -5693,6 +5481,8 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			return
 		if event.keycode == KEY_TAB or event.keycode == KEY_Q:
+			if crafting_menu != null and bool(crafting_menu.call("is_crafting_open")):
+				crafting_menu.call("close_menu")
 			if world_map != null and bool(world_map.call("is_map_open")):
 				world_map.call("close_map")
 				get_viewport().set_input_as_handled()
