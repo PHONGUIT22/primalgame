@@ -22,6 +22,7 @@ const KNIFE_PATH := "res://assets/weapons/weapon_stone_knife.glb"
 const SPEAR_PATH := "res://assets/weapons/weapon_stone_spear.glb"
 const PEBBLE_PATH := "res://assets/weapons/weapon_pebble.glb"
 const CLUB_PATH := "res://assets/weapons/weapon_heavy_club.glb"
+const FlameFX := preload("res://scripts/systems/flame_fx.gd")
 
 # Movement speeds (m/s)
 const PRONE_SPEED := 1.45
@@ -567,24 +568,10 @@ func _setup_fp_viewmodel() -> void:
 	# Exact local point further up the wooden shaft (just below lashing) where the left hand grips!
 	if fp_spear_node != null:
 		fp_spear_front_grip = fp_spear_node.transform * Vector3(0.0, 0.48, 0.0)
-		fp_spear_flame = Node3D.new()
+		fp_spear_flame = FlameFX.build_spear_flame(0.28, 0.48, 0.7, true)
 		fp_spear_flame.name = "FP_SpearFlame"
-		fp_spear_flame.position = Vector3(0.0, 1.04, 0.0)
+		fp_spear_flame.position = Vector3(0.0, 0.86, 0.0)
 		fp_spear_flame.visible = false
-		var fcone := MeshInstance3D.new()
-		var fc_m := CylinderMesh.new()
-		fc_m.top_radius = 0.005
-		fc_m.bottom_radius = 0.085
-		fc_m.height = 0.28
-		fc_m.radial_segments = 6
-		fcone.mesh = fc_m
-		var fc_mat := StandardMaterial3D.new()
-		fc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		fc_mat.albedo_color = Color(1.0, 0.56, 0.14, 0.92)
-		fc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		fcone.material_override = fc_mat
-		fcone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		fp_spear_flame.add_child(fcone)
 		fp_spear_node.add_child(fp_spear_flame)
 
 	fp_club_node = _load_weapon_into(

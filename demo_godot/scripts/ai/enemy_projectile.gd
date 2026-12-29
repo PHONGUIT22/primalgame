@@ -7,12 +7,11 @@ extends Node3D
 # ==============================================================================
 
 const SPEAR_GLB_PATH := "res://assets/weapons/weapon_stone_spear.glb"
+const FlameFX := preload("res://scripts/systems/flame_fx.gd")
 const GRAVITY := 18.0
 const GRAV_MULT := 0.52
 
 static var _cached_spear_ps: PackedScene = null
-static var _cached_flame_mesh: SphereMesh = null
-static var _cached_flame_mat: StandardMaterial3D = null
 static var _cached_spark_mesh: SphereMesh = null
 static var _cached_spark_mat: StandardMaterial3D = null
 
@@ -50,21 +49,9 @@ func launch(origin: Vector3, target_pos: Vector3, speed: float, dmg: float, p_sh
 			mesh_inst.scale = Vector3.ONE * (1.14 if is_boss_spear else 1.08)
 			_apply_warlord_spear_tint(mesh_inst)
 		if is_fire_spear:
-			if _cached_flame_mesh == null:
-				_cached_flame_mesh = SphereMesh.new()
-				_cached_flame_mesh.radius = 0.14
-				_cached_flame_mesh.height = 0.34
-				_cached_flame_mesh.radial_segments = 6
-				_cached_flame_mesh.rings = 4
-			if _cached_flame_mat == null:
-				_cached_flame_mat = StandardMaterial3D.new()
-				_cached_flame_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-				_cached_flame_mat.albedo_color = Color(1.0, 0.56, 0.12)
-			var f_out := MeshInstance3D.new()
-			f_out.mesh = _cached_flame_mesh
-			f_out.material_override = _cached_flame_mat
-			f_out.position = Vector3(0.0, 1.05, 0.0)
-			add_child(f_out)
+			var f_fx := FlameFX.build_spear_flame(0.28, 0.50, randf() * 6.28, false)
+			f_fx.position = Vector3(0.0, 0.86, 0.0)
+			add_child(f_fx)
 
 	global_position = origin
 	exclude_rids.clear()

@@ -18,6 +18,7 @@ extends CharacterBody3D
 
 const EnemyProjectileScript := preload("res://scripts/ai/enemy_projectile.gd")
 const AnimSmoother := preload("res://scripts/systems/anim_smoother.gd")
+const FlameFX := preload("res://scripts/systems/flame_fx.gd")
 
 static var _res_cache: Dictionary = {}
 static var _shock_torus: TorusMesh = null
@@ -89,6 +90,7 @@ var war_horn_called: bool = false
 var war_horn_windup: float = 0.0
 var burn_timer: float = 0.0
 var burn_tick_cd: float = 0.0
+var water_drown_timer: float = 0.0
 var boss_club_stagger: float = 0.0
 var boss_title: String = "KRAVN — ICE CAVE WARLORD"
 var boss_mode: int = 0                # 0 = HEAVY CLUB, 1 = INFINITE SPEARS
@@ -543,39 +545,16 @@ func _apply_captain_visuals(inst: Node3D, skel: Skeleton3D, weapon_inst: Node3D)
 					horn.rotation_degrees = Vector3(-16.0, 0.0, -34.0 * side)
 					spine_ba.add_child(horn)
 		"pyromancer":
-			# Grug: ember-charcoal warpaint + flaming Stone Spear tip (reusing PS1 unshaded flame spheres)
+			# Grug: ember-charcoal warpaint + volumetric animated Fire Spear flame hugging the stone blade (tip y=1.24)
 			_tint_meshes_custom(inst, Color(0.96, 0.52, 0.36), Color(0.75, 0.22, 0.06), 0.22)
 			_tint_meshes_custom(weapon_inst, Color(1.15, 0.60, 0.36), Color(0.95, 0.32, 0.08), 0.55)
 			if weapon_inst != null:
-				var fl_out := MeshInstance3D.new()
-				var fm := SphereMesh.new()
-				fm.radius = 0.13
-				fm.height = 0.34
-				fm.radial_segments = 6
-				fm.rings = 4
-				fl_out.mesh = fm
-				var fmat := StandardMaterial3D.new()
-				fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-				fmat.albedo_color = Color(1.0, 0.48, 0.08)
-				fl_out.material_override = fmat
-				fl_out.position = Vector3(0.0, 1.52, 0.0)
-				weapon_inst.add_child(fl_out)
-				var fl_in := MeshInstance3D.new()
-				var fm2 := SphereMesh.new()
-				fm2.radius = 0.075
-				fm2.height = 0.20
-				fm2.radial_segments = 5
-				fm2.rings = 3
-				fl_in.mesh = fm2
-				var fmat2 := StandardMaterial3D.new()
-				fmat2.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-				fmat2.albedo_color = Color(1.0, 0.90, 0.42)
-				fl_in.material_override = fmat2
-				fl_in.position = Vector3(0.0, 1.52, 0.0)
-				weapon_inst.add_child(fl_in)
+				var fl_fx := FlameFX.build_spear_flame(0.32, 0.58, 1.3, false)
+				fl_fx.position = Vector3(0.0, 0.86, 0.0)
+				weapon_inst.add_child(fl_fx)
 				if not OS.has_feature("web"):
 					var gl := OmniLight3D.new()
-					gl.position = Vector3(0.0, 1.55, 0.0)
+					gl.position = Vector3(0.0, 1.16, 0.0)
 					gl.light_color = Color(1.0, 0.52, 0.16)
 					gl.light_energy = 1.6
 					gl.omni_range = 5.5
@@ -1215,6 +1194,7 @@ func reset_to_home() -> void:
 	leash_reaggro_cd = 0.0
 	knockback_vel = Vector3.ZERO
 	velocity = Vector3.ZERO
+	water_drown_timer = 0.0
 	global_position = home_pos
 	rotation = Vector3(0.0, home_yaw, 0.0)
 	smoothed_steer_dir = Vector3(sin(home_yaw), 0.0, cos(home_yaw))
@@ -1278,6 +1258,7 @@ func revive_at_home() -> void:
 	can_see_target = false
 	knockback_vel = Vector3.ZERO
 	velocity = Vector3.ZERO
+	water_drown_timer = 0.0
 	global_position = home_pos
 	rotation = Vector3(0.0, home_yaw, 0.0)
 	smoothed_steer_dir = Vector3(sin(home_yaw), 0.0, cos(home_yaw))
@@ -1881,17 +1862,18 @@ func _handle_death() -> void:
 
 	# Squad Alert & Search: when an Udam is killed (especially by thrown knife/spear/melee),
 	# nearby allies & camp squadmates become alert and actively SEARCH the area (without psychic lock)!
-	if game_flow != null and game_flow.has_method("emit_noise"):
-		var search_r: float = 11.0 if last_hit_weapon_kind == "takedown" else 36.0
-		game_flow.call("emit_noise", global_position, search_r, self, "ally_killed")
-	if outpost != null and is_instance_valid(outpost) and last_hit_weapon_kind != "takedown":
-		var op_enemies: Variant = outpost.get("enemies")
-		if op_enemies is Array:
-			for mate in op_enemies:
-				if mate != self and is_instance_valid(mate) and not bool(mate.get_meta("is_dead", false)):
-					if global_position.distance_to((mate as Node3D).global_position) <= 56.0:
-						if mate.has_method("trigger_squad_search"):
-							mate.call("trigger_squad_search", global_position, "KROK ALERTED — SEARCHING THE AREA")
+	if last_hit_weapon_kind != "drown":
+		if game_flow != null and game_flow.has_method("emit_noise"):
+			var search_r: float = 11.0 if last_hit_weapon_kind == "takedown" else 36.0
+			game_flow.call("emit_noise", global_position, search_r, self, "ally_killed")
+		if outpost != null and is_instance_valid(outpost) and last_hit_weapon_kind != "takedown":
+			var op_enemies: Variant = outpost.get("enemies")
+			if op_enemies is Array:
+				for mate in op_enemies:
+					if mate != self and is_instance_valid(mate) and not bool(mate.get_meta("is_dead", false)):
+						if global_position.distance_to((mate as Node3D).global_position) <= 56.0:
+							if mate.has_method("trigger_squad_search"):
+								mate.call("trigger_squad_search", global_position, "KROK ALERTED — SEARCHING THE AREA")
 
 
 func trigger_squad_search(death_pos: Vector3, toast_msg: String = "KROK ALERTED — SEARCHING THE AREA") -> void:
@@ -2643,12 +2625,63 @@ func _execute_attack_hit() -> void:
 # MAIN PHYSICS LOOP
 # ==============================================================================
 
+func _check_water_drowning(delta: float) -> bool:
+	# Mountain/cliff outpost soldiers who fall into rivers, lakes or hot springs drown automatically
+	# so they never get stuck underwater or softlock outpost liberation!
+	if state == State.DEAD or is_boss:
+		return false
+	if global_position.y < -8.0:
+		_drown_in_water(global_position.y)
+		return true
+	if main == null or not main.has_method("get_water_info"):
+		return false
+	var winfo: Dictionary = main.call("get_water_info", global_position)
+	var wy: float = float(winfo.get("y", -9999.0))
+	if wy <= -900.0:
+		water_drown_timer = 0.0
+		return false
+	var depth: float = wy - global_position.y
+	if depth >= 1.40:
+		_drown_in_water(wy)
+		return true
+	if depth >= 0.85:
+		water_drown_timer += delta
+		if water_drown_timer >= 0.65:
+			_drown_in_water(wy)
+			return true
+	else:
+		water_drown_timer = maxf(0.0, water_drown_timer - delta * 2.0)
+	return false
+
+
+func _drown_in_water(water_y: float) -> void:
+	if state == State.DEAD:
+		return
+	water_drown_timer = 0.0
+	hp = 0.0
+	set_meta("hp", 0.0)
+	set_meta("is_dead", true)
+	last_hit_weapon_kind = "drown"
+	AudioManager.play_sfx_3d("player/water_dive", Vector3(global_position.x, water_y, global_position.z), 0.5, 0.08, 60.0, 0.25)
+	var hp_bar := get_node_or_null("MobHPBar")
+	if hp_bar is Node3D:
+		(hp_bar as Node3D).visible = false
+	if player != null and is_instance_valid(player) and main != null and main.has_method("show_toast"):
+		if global_position.distance_to(player.global_position) <= 95.0:
+			main.call("show_toast", "%s DROWNED IN WATER" % display_name.to_upper(), Color(0.56, 0.88, 1.0))
+	_enter_state(State.DEAD)
+
+
 func _physics_process(delta: float) -> void:
 	if state == State.DEAD or is_takedown_locked:
 		return
 
 	# Respect manual [Y] animation preview pause!
 	if game_flow != null and game_flow.has_method("is_ai_paused") and bool(game_flow.call("is_ai_paused")):
+		return
+
+	# Even if LOD-sleeping, drown immediately if an enemy fell off a cliff into water!
+	if global_position.y < 14.0 and _check_water_drowning(delta):
 		return
 
 	var d2_player: float = 999999.0
@@ -2775,6 +2808,10 @@ func _physics_process(delta: float) -> void:
 
 	_update_perception(delta)
 	_update_alert_indicator()
+
+	# Water drowning check (also catches hot springs at higher elevation!)
+	if _check_water_drowning(delta):
+		return
 
 	# Burn DoT tick (Fire Spear / Fire Torch)
 	if burn_timer > 0.0 and state != State.DEAD:
